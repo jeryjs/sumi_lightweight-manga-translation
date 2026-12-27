@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 import time
 from pathlib import Path
 
@@ -19,6 +20,10 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def main(argv=None):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
     ap = argparse.ArgumentParser(description="Local light manga translation pipeline (JP->EN)")
     ap.add_argument("inputs", nargs="+", help="input page images")
     ap.add_argument("-o", "--out", default=str(ROOT / "outputs"), help="output directory")
