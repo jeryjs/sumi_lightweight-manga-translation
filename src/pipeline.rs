@@ -652,7 +652,11 @@ impl Pipeline {
         raw.push(("typeset", dt));
 
         if verbose() {
-            let parts: Vec<String> = raw.items.iter().map(|(k, v)| format!("{k}={v:.4}")).collect();
+            let parts: Vec<String> = raw
+                .items
+                .iter()
+                .map(|(k, v)| format!("{k}={v:.4}"))
+                .collect();
             eprintln!("[{stem}] raw timings: {}", parts.join(" "));
         }
 

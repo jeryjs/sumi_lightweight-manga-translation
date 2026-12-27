@@ -1,4 +1,6 @@
-//! `sumi` CLI:
+//! `sumi` CLI (bare `sumi` in a terminal opens the TUI):
+//!   sumi [tui] [INPUT...]          interactive mouse TUI
+//!   sumi config                    edit sumi.toml in a TUI
 //!   sumi [--config FILE] [-v] INPUT... [-o OUTDIR] [PIPELINE FLAGS]
 //!   sumi serve [--host 127.0.0.1] [--port 7878] [--threads 4] [PIPELINE FLAGS]
 //!   sumi download-models [KEY...]
@@ -22,6 +24,8 @@ use sumi::pipeline::{PageInfo, Pipeline, PipelineOptions, default_out_dir};
 use sumi::runtime::{DevicePref, project_root};
 use sumi::server::{self, ServeOptions};
 
+mod tui;
+
 #[derive(Parser, Debug)]
 #[command(
     name = "sumi",
@@ -41,8 +45,7 @@ struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
 
-    /// input page images (JPEG or PNG)
-    #[arg(required = true)]
+    /// input page images or folders (searched recursively); none = open the TUI
     inputs: Vec<PathBuf>,
 
     /// output directory
@@ -55,6 +58,18 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
+    /// Interactive mouse TUI (default when `sumi` runs without inputs in a terminal)
+    Tui {
+        /// pre-load these pages / folders
+        inputs: Vec<PathBuf>,
+        /// output directory
+        #[arg(short = 'o', long = "out")]
+        out: Option<PathBuf>,
+        #[command(flatten)]
+        pipe: PipelineArgs,
+    },
+    /// Edit sumi.toml in a TUI
+    Config,
     /// Serve the pipeline over a local HTTP API (models load once)
     Serve(ServeArgs),
     /// Download the free ONNX model stack from Hugging Face into `models/`
@@ -190,15 +205,48 @@ fn run() -> Result<()> {
             };
             return server::serve(pipeline, opts, pref, &so);
         }
+        Some(Command::Tui { inputs, out, pipe }) => {
+            let (opts, pref) = pipe.resolve(cfg)?;
+            return tui::run(cfg, opts, pref, out, inputs);
+        }
+        Some(Command::Config) => {
+            return tui::config_editor::run(
+                &config::config_path(cli.config.as_deref()),
+                cfg.clone(),
+            );
+        }
         None => {}
     }
+
+    if cli.inputs.is_empty() {
+        if tui::interactive() {
+            let (opts, pref) = cli.pipe.resolve(cfg)?;
+            return tui::run(cfg, opts, pref, cli.out, Vec::new());
+        }
+        use clap::CommandFactory;
+        Cli::command().print_help()?;
+        return Ok(());
+    }
+    // folders expand to their images (recursive, sorted); plain files pass through
+    let inputs: Vec<PathBuf> = cli
+        .inputs
+        .iter()
+        .flat_map(|p| {
+            if p.is_dir() {
+                tui::collect_images(p)
+            } else {
+                vec![p.clone()]
+            }
+        })
+        .collect();
+    anyhow::ensure!(!inputs.is_empty(), "no images found in the given inputs");
 
     let (opts, pref) = cli.pipe.resolve(cfg)?;
     let out_dir = cli.out.unwrap_or_else(default_out_dir);
     let mut pipeline = load(&opts, pref)?;
     println!("{}", pipeline.device_summary(pref));
 
-    for inp in &cli.inputs {
+    for inp in &inputs {
         let t0 = Instant::now();
         let info: PageInfo = pipeline.process_page(inp, &out_dir, &opts)?;
         let dt = t0.elapsed().as_secs_f64();

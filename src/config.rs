@@ -27,9 +27,9 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub paths: Paths,
@@ -37,7 +37,7 @@ pub struct Config {
     pub translate: Translate,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Paths {
     /// Project root holding `models/`, `assets/`, `runtime/`.
@@ -52,7 +52,7 @@ pub struct Paths {
     pub hf_token: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Runtime {
     /// Default device: `auto` | `cuda` | `cpu` (`--device` overrides).
@@ -73,7 +73,7 @@ impl Default for Runtime {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Translate {
     /// `local` (Fume ONNX) | `openai` (any OpenAI-compatible endpoint); `--backend` overrides.
@@ -141,6 +141,11 @@ fn bootstrap_root() -> PathBuf {
 
 fn default_config_path() -> PathBuf {
     bootstrap_root().join("sumi.toml")
+}
+
+/// The config file in effect: `explicit` if given, else `<root>/sumi.toml` (may not exist yet).
+pub fn config_path(explicit: Option<&Path>) -> PathBuf {
+    explicit.map_or_else(default_config_path, Path::to_path_buf)
 }
 
 /// Load the config: `explicit` path (must exist) or `<root>/sumi.toml` when present, else

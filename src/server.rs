@@ -180,7 +180,10 @@ fn translate(state: &State, req: &mut Request, query: &str) -> Result<Resp, (u16
     if want_json {
         return Ok(json_resp(200, &out.info));
     }
-    let png = out.image.to_png_bytes().map_err(|e| (500, format!("{e:#}")))?;
+    let png = out
+        .image
+        .to_png_bytes()
+        .map_err(|e| (500, format!("{e:#}")))?;
     let timings = serde_json::to_string(&out.info.timings_s).unwrap_or_default();
     Ok(Response::from_data(png)
         .with_header(header("Content-Type", "image/png"))
