@@ -57,6 +57,11 @@ struct Cli {
     #[arg(short = 'o', long = "out")]
     out: Option<PathBuf>,
 
+    /// machine-readable output: one JSON object per page on stdout (NDJSON), logs on stderr.
+    /// Exit codes: 0 ok, 1 fatal error, 2 bad arguments, 3 some pages failed
+    #[arg(long)]
+    json: bool,
+
     #[command(flatten)]
     pipe: PipelineArgs,
 }
@@ -175,8 +180,12 @@ impl PipelineArgs {
     }
 }
 
+/// Set when at least one page failed in a batch run (exit code 3).
+static PAGE_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn main() -> ExitCode {
     match run() {
+        Ok(()) if PAGE_FAILED.load(std::sync::atomic::Ordering::Relaxed) => ExitCode::from(3),
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: {e:#}");
@@ -255,32 +264,74 @@ fn run() -> Result<()> {
 
     let (opts, pref) = cli.pipe.resolve(cfg)?;
     let out_dir = cli.out.unwrap_or_else(default_out_dir);
+    let json = cli.json;
     let mut pipeline = load(&opts, pref)?;
-    println!("{}", pipeline.device_summary(pref));
+    eprintln!("{}", pipeline.device_summary(pref));
 
+    let t_all = Instant::now();
+    let (mut ok, mut failed) = (0usize, 0usize);
     for inp in &inputs {
         let t0 = Instant::now();
-        let info: PageInfo = pipeline.process_page(inp, &out_dir, &opts)?;
-        let dt = t0.elapsed().as_secs_f64();
-        println!(
-            "\n=== {} -> {}  ({dt:.1}s, {}x{})",
-            inp.file_name().and_then(|s| s.to_str()).unwrap_or("?"),
-            info.output,
-            info.size[0],
-            info.size[1]
-        );
-        println!("   timings: {}", serde_json::to_string(&info.timings_s)?);
-        for (i, b) in info.blocks.iter().enumerate() {
-            if !b.text.is_empty() {
-                println!(
-                    "   #{i:<2} [{:6}] {:?} -> {:?}",
-                    b.kind, b.text, b.translation
-                );
-            } else {
-                println!("   #{i:<2} [{:6}] (skipped: no japanese text)", b.kind);
+        let name = inp.file_name().and_then(|s| s.to_str()).unwrap_or("?");
+        match pipeline.process_page(inp, &out_dir, &opts) {
+            Ok(info) => {
+                ok += 1;
+                let dt = t0.elapsed().as_secs_f64();
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::json!({ "ok": true, "secs": (dt * 100.0).round() / 100.0, "page": info })
+                    );
+                } else {
+                    print_page(name, &info, dt)?;
+                }
+            }
+            Err(e) => {
+                failed += 1;
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::json!({ "ok": false, "input": inp.display().to_string(), "error": format!("{e:#}") })
+                    );
+                } else {
+                    eprintln!("\n=== {name}: FAILED: {e:#}");
+                }
             }
         }
     }
-    println!("\nJSON: {}", out_dir.display());
+    let secs = t_all.elapsed().as_secs_f64();
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({ "done": true, "ok": ok, "failed": failed, "secs": (secs * 100.0).round() / 100.0, "out_dir": out_dir.display().to_string() })
+        );
+    } else {
+        println!(
+            "\n{ok} ok, {failed} failed in {secs:.1}s -> {}",
+            out_dir.display()
+        );
+    }
+    if failed > 0 {
+        PAGE_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    Ok(())
+}
+
+fn print_page(name: &str, info: &PageInfo, dt: f64) -> Result<()> {
+    println!(
+        "\n=== {name} -> {}  ({dt:.1}s, {}x{})",
+        info.output, info.size[0], info.size[1]
+    );
+    println!("   timings: {}", serde_json::to_string(&info.timings_s)?);
+    for (i, b) in info.blocks.iter().enumerate() {
+        if !b.text.is_empty() {
+            println!(
+                "   #{i:<2} [{:6}] {:?} -> {:?}",
+                b.kind, b.text, b.translation
+            );
+        } else {
+            println!("   #{i:<2} [{:6}] (skipped: no japanese text)", b.kind);
+        }
+    }
     Ok(())
 }

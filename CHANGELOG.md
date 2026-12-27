@@ -6,9 +6,12 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 ### Added
+- `--json`: one JSON line per page on stdout, logs on stderr. Handy for scripts and agents.
+- Exit codes: 0 ok, 1 error, 2 bad arguments, 3 some pages failed.
 - `[runtime] threads` to set CPU threads per model (0 keeps the tuned defaults).
 
 ### Changed
+- A broken page no longer stops the batch; the rest still run.
 - Models load in parallel: startup 4.2 s → 1.8 s.
 - Layout masks and SFX detection run alongside detect/OCR/translate: ~18% faster per page.
 
