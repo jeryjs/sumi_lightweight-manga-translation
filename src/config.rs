@@ -1,0 +1,259 @@
+//! Configuration: an optional `sumi.toml` at the project root (or any file passed with
+//! `--config`). Every field is optional; a missing file or field falls back to the default.
+//! CLI flags override the corresponding config values. No environment variables are used.
+//!
+//! ```toml
+//! [paths]
+//! root = "Y:/manga"            # project root holding models/, assets/, runtime/
+//! ort_dylib = "..."            # default: <root>/runtime/ort/onnxruntime.dll
+//! cudnn_bin = "..."            # default: <root>/runtime/nvidia/cudnn/bin
+//! hf_token = "hf_..."          # optional, only needed for gated/private model repos
+//!
+//! [runtime]
+//! device = "auto"              # auto | cuda | cpu
+//! gpu_mem_mb = 0               # CUDA arena cap in MiB; 0 = no cap
+//! verbose = false              # model load time, unrounded stage timings, non-fatal errors
+//!
+//! [translate]
+//! backend = "local"            # local (Fume ONNX) | openai (OpenAI-compatible endpoint)
+//! base_url = "https://api.openai.com/v1"
+//! api_key = ""
+//! model = "gpt-4o-mini"
+//! ```
+
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub paths: Paths,
+    pub runtime: Runtime,
+    pub translate: Translate,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Paths {
+    /// Project root holding `models/`, `assets/`, `runtime/`.
+    /// Relative paths are resolved against the bootstrap root (exe dir with `models/`, else
+    /// the crate directory).
+    pub root: Option<PathBuf>,
+    /// ONNX Runtime DLL override (default `<root>/runtime/ort/onnxruntime.dll`).
+    pub ort_dylib: Option<PathBuf>,
+    /// cuDNN bin directory override (default `<root>/runtime/nvidia/cudnn/bin`).
+    pub cudnn_bin: Option<PathBuf>,
+    /// Optional Hugging Face token for `download-models`.
+    pub hf_token: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Runtime {
+    /// Default device: `auto` | `cuda` | `cpu` (`--device` overrides).
+    pub device: String,
+    /// CUDA arena memory cap in MiB (0 = no cap).
+    pub gpu_mem_mb: f64,
+    /// Print model load time, unrounded stage timings and non-fatal errors.
+    pub verbose: bool,
+}
+
+impl Default for Runtime {
+    fn default() -> Self {
+        Self {
+            device: "auto".to_string(),
+            gpu_mem_mb: 0.0,
+            verbose: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Translate {
+    /// `local` (Fume ONNX) | `openai` (any OpenAI-compatible endpoint); `--backend` overrides.
+    pub backend: String,
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+}
+
+impl Default for Translate {
+    fn default() -> Self {
+        Self {
+            backend: "local".to_string(),
+            base_url: "https://api.openai.com/v1".to_string(),
+            api_key: String::new(),
+            model: "gpt-4o-mini".to_string(),
+        }
+    }
+}
+
+impl Config {
+    /// Parse and validate TOML text.
+    pub fn parse(text: &str) -> Result<Self> {
+        let cfg: Config = toml::from_str(text).context("parsing sumi.toml")?;
+        if !matches!(cfg.runtime.device.as_str(), "auto" | "cuda" | "cpu") {
+            bail!(
+                "runtime.device must be \"auto\", \"cuda\" or \"cpu\" (got {:?})",
+                cfg.runtime.device
+            );
+        }
+        if !matches!(cfg.translate.backend.as_str(), "local" | "openai") {
+            bail!(
+                "translate.backend must be \"local\" or \"openai\" (got {:?})",
+                cfg.translate.backend
+            );
+        }
+        if cfg.runtime.gpu_mem_mb < 0.0 || !cfg.runtime.gpu_mem_mb.is_finite() {
+            bail!("runtime.gpu_mem_mb must be a non-negative number");
+        }
+        Ok(cfg)
+    }
+
+    /// Read and parse a config file (must exist).
+    pub fn load(path: &Path) -> Result<Self> {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("reading config {}", path.display()))?;
+        Self::parse(&text).with_context(|| format!("in {}", path.display()))
+    }
+}
+
+static CONFIG: OnceLock<Config> = OnceLock::new();
+static VERBOSE_OVERRIDE: AtomicBool = AtomicBool::new(false);
+
+/// Root used before the config file is applied: the executable's directory when it contains
+/// `models/` (relocated release layout), otherwise the crate directory at build time.
+fn bootstrap_root() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+        && dir.join("models").is_dir()
+    {
+        return dir.to_path_buf();
+    }
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn default_config_path() -> PathBuf {
+    bootstrap_root().join("sumi.toml")
+}
+
+/// Load the config: `explicit` path (must exist) or `<root>/sumi.toml` when present, else
+/// defaults. Idempotent; call once at startup (the CLI does).
+pub fn init(explicit: Option<&Path>) -> Result<&'static Config> {
+    if let Some(c) = CONFIG.get() {
+        return Ok(c);
+    }
+    let cfg = match explicit {
+        Some(p) => Config::load(p)?,
+        None => {
+            let p = default_config_path();
+            if p.is_file() {
+                Config::load(&p)?
+            } else {
+                Config::default()
+            }
+        }
+    };
+    let _ = CONFIG.set(cfg);
+    Ok(CONFIG.get().expect("config was just set"))
+}
+
+/// The active configuration; lazily loads `<root>/sumi.toml` if `init` was not called.
+pub fn get() -> &'static Config {
+    CONFIG.get_or_init(|| {
+        let p = default_config_path();
+        if p.is_file() {
+            match Config::load(&p) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("warning: ignoring invalid config: {e:#}");
+                    Config::default()
+                }
+            }
+        } else {
+            Config::default()
+        }
+    })
+}
+
+/// `--verbose` / `-v` CLI override for `runtime.verbose`.
+pub fn set_verbose_override() {
+    VERBOSE_OVERRIDE.store(true, Ordering::Relaxed);
+}
+
+/// Verbose diagnostics enabled?
+pub fn verbose() -> bool {
+    VERBOSE_OVERRIDE.load(Ordering::Relaxed) || get().runtime.verbose
+}
+
+/// Resolved project root (`[paths].root`, relative paths resolved against the bootstrap root).
+pub fn project_root() -> PathBuf {
+    match &get().paths.root {
+        Some(r) if r.is_absolute() => r.clone(),
+        Some(r) => bootstrap_root().join(r),
+        None => bootstrap_root(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_offline_auto() {
+        let c = Config::parse("").unwrap();
+        assert_eq!(c.runtime.device, "auto");
+        assert_eq!(c.translate.backend, "local");
+        assert_eq!(c.translate.model, "gpt-4o-mini");
+        assert_eq!(c.translate.base_url, "https://api.openai.com/v1");
+        assert!(!c.runtime.verbose);
+        assert_eq!(c.runtime.gpu_mem_mb, 0.0);
+        assert!(c.paths.root.is_none());
+    }
+
+    #[test]
+    fn parses_all_sections() {
+        let c = Config::parse(
+            r#"
+            [paths]
+            root = "D:/manga"
+            cudnn_bin = "D:/cudnn"
+            hf_token = "hf_x"
+
+            [runtime]
+            device = "cuda"
+            gpu_mem_mb = 8192
+            verbose = true
+
+            [translate]
+            backend = "openai"
+            base_url = "http://localhost:11434/v1"
+            api_key = "k"
+            model = "qwen3"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(c.paths.root.as_deref(), Some(Path::new("D:/manga")));
+        assert_eq!(c.paths.cudnn_bin.as_deref(), Some(Path::new("D:/cudnn")));
+        assert_eq!(c.paths.hf_token.as_deref(), Some("hf_x"));
+        assert_eq!(c.runtime.device, "cuda");
+        assert_eq!(c.runtime.gpu_mem_mb, 8192.0);
+        assert!(c.runtime.verbose);
+        assert_eq!(c.translate.backend, "openai");
+        assert_eq!(c.translate.model, "qwen3");
+    }
+
+    #[test]
+    fn rejects_unknown_keys_and_bad_values() {
+        assert!(Config::parse("[runtime]\ndevice = \"tpu\"").is_err());
+        assert!(Config::parse("[translate]\nbackend = \"deepl\"").is_err());
+        assert!(Config::parse("[runtime]\ngpu_mem_mb = -1").is_err());
+        assert!(Config::parse("unknown_key = 1").is_err());
+        assert!(Config::parse("[runtime]\nnot_a_field = true").is_err());
+    }
+}

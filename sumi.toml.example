@@ -1,0 +1,24 @@
+# sumi configuration — copy to `sumi.toml` (gitignored) and uncomment what you need.
+# Everything is optional; CLI flags override these values. No environment variables are used.
+
+[paths]
+# Project root holding models/, assets/, runtime/. Default: the executable's directory
+# when it contains models/ (relocated release), else the crate directory.
+# root = "Y:/All-Projects/.playground/manga-translate-lab"
+# ONNX Runtime DLL. Default: <root>/runtime/ort/onnxruntime.dll
+# ort_dylib = "C:/path/to/onnxruntime.dll"
+# cuDNN bin directory. Default: <root>/runtime/nvidia/cudnn/bin
+# cudnn_bin = "C:/path/to/cudnn/bin"
+# Hugging Face token for `sumi download-models` (only needed for gated/private repos)
+# hf_token = "hf_..."
+
+[runtime]
+device = "auto"       # auto | cuda | cpu  (--device overrides)
+gpu_mem_mb = 0        # CUDA arena cap in MiB; 0 = no cap
+verbose = false       # model load time, unrounded stage timings, non-fatal errors
+
+[translate]
+backend = "local"     # local (Fume ONNX) | openai (OpenAI-compatible endpoint)
+base_url = "https://api.openai.com/v1"
+api_key = ""
+model = "gpt-4o-mini"

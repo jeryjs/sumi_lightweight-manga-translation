@@ -1,14 +1,13 @@
 # heavy / regenerable
-.venv/
-models/
-__pycache__/
-*.pyc
-outputs/
+/target/
+/models/
+/runtime/
+/outputs/
+
+# machine-local files (MSVC linker path, local config with optional API keys)
+/.cargo/config.toml
+/sumi.toml
 
 # os cruft
 .DS_Store
 Thumbs.db
-
-# rust
-rust/target/
-rust/.cargo/config.toml
