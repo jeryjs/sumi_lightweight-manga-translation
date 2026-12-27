@@ -212,6 +212,30 @@ fn draw_debug_boxes(
     Ok(im)
 }
 
+/// Collects raw stage timings and forwards each finished stage to a progress callback.
+struct StageLog<'a> {
+    items: Vec<(&'static str, f64)>,
+    cb: &'a mut dyn FnMut(&'static str, f64),
+}
+
+impl StageLog<'_> {
+    fn push(&mut self, (stage, secs): (&'static str, f64)) {
+        (self.cb)(stage, secs);
+        self.items.push((stage, secs));
+    }
+}
+
+/// Result of [`Pipeline::translate`]: lettered page, clean plate, inpaint mask, optional debug
+/// overlay and the page metadata.
+pub struct PageOutput {
+    pub image: RgbImage,
+    pub clean: RgbImage,
+    /// 8-bit inpaint mask (`w * h`, 255 = inpainted)
+    pub mask: Vec<u8>,
+    pub debug: Option<RgbImage>,
+    pub info: PageInfo,
+}
+
 /// Loaded models + fonts, reused for every page.
 pub struct Pipeline {
     detector: Detector,
@@ -275,25 +299,20 @@ impl Pipeline {
         )
     }
 
-    /// Process one page: writes `<out>/<stem>-translated.png`, debug artifacts (unless
-    /// `opts.debug == false`) and `<out>/<stem>.json`.
-    pub fn process_page(
+    /// Translate one in-memory page. `progress(stage, secs)` fires as each stage finishes.
+    pub fn translate(
         &mut self,
-        img_path: &Path,
-        out_dir: &Path,
+        img: &RgbImage,
+        stem: &str,
         opts: &PipelineOptions,
-    ) -> Result<PageInfo> {
-        std::fs::create_dir_all(out_dir)
-            .with_context(|| format!("creating output dir {}", out_dir.display()))?;
-        let stem = img_path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .context("input path has no file stem")?
-            .to_string();
-        let img = RgbImage::load(img_path)?;
+        progress: &mut dyn FnMut(&'static str, f64),
+    ) -> Result<PageOutput> {
         let (w, h) = (img.w, img.h);
         let mut timings = Timings::default();
-        let mut raw: Vec<(&'static str, f64)> = Vec::new();
+        let mut raw = StageLog {
+            items: Vec::new(),
+            cb: progress,
+        };
 
         // ---- 1. detection
         let t0 = Instant::now();
@@ -633,19 +652,16 @@ impl Pipeline {
         raw.push(("typeset", dt));
 
         if verbose() {
-            let parts: Vec<String> = raw.iter().map(|(k, v)| format!("{k}={v:.4}")).collect();
+            let parts: Vec<String> = raw.items.iter().map(|(k, v)| format!("{k}={v:.4}")).collect();
             eprintln!("[{stem}] raw timings: {}", parts.join(" "));
         }
 
-        // ---- 8. outputs
-        let final_path = out_dir.join(format!("{stem}-translated.png"));
-        final_img.save_png(&final_path)?;
-        if opts.debug {
-            draw_debug_boxes(&img, &boxes, &blocks, &self.dialogue_font)?
-                .save_png(&out_dir.join(format!("{stem}-01-detect.png")))?;
-            save_gray_png(&out_dir.join(format!("{stem}-02-mask.png")), w, h, &mask)?;
-            clean.save_png(&out_dir.join(format!("{stem}-03-clean.png")))?;
-        }
+        // ---- 8. result
+        let debug = if opts.debug {
+            Some(draw_debug_boxes(img, &boxes, &blocks, &self.dialogue_font)?)
+        } else {
+            None
+        };
 
         let devices = Devices {
             detect: self.detector.device.as_str().to_string(),
@@ -661,8 +677,8 @@ impl Pipeline {
             sfx_ocr: self.sfx_ocr.as_ref().map(|o| o.device.as_str().to_string()),
         };
         let info = PageInfo {
-            input: img_path.display().to_string(),
-            output: final_path.display().to_string(),
+            input: stem.to_string(),
+            output: String::new(),
             size: [w, h],
             devices,
             timings_s: timings,
@@ -679,11 +695,63 @@ impl Pipeline {
                 })
                 .collect(),
         };
+        Ok(PageOutput {
+            image: final_img,
+            clean,
+            mask,
+            debug,
+            info,
+        })
+    }
+
+    /// Process one page file: writes `<out>/<stem>-translated.png`, debug artifacts (unless
+    /// `opts.debug == false`) and `<out>/<stem>.json`.
+    pub fn process_page(
+        &mut self,
+        img_path: &Path,
+        out_dir: &Path,
+        opts: &PipelineOptions,
+    ) -> Result<PageInfo> {
+        self.process_page_with(img_path, out_dir, opts, &mut |_, _| {})
+    }
+
+    /// [`Self::process_page`] with a per-stage progress callback.
+    pub fn process_page_with(
+        &mut self,
+        img_path: &Path,
+        out_dir: &Path,
+        opts: &PipelineOptions,
+        progress: &mut dyn FnMut(&'static str, f64),
+    ) -> Result<PageInfo> {
+        std::fs::create_dir_all(out_dir)
+            .with_context(|| format!("creating output dir {}", out_dir.display()))?;
+        let stem = img_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .context("input path has no file stem")?
+            .to_string();
+        let img = RgbImage::load(img_path)?;
+        let mut out = self.translate(&img, &stem, opts, progress)?;
+        let final_path = out_dir.join(format!("{stem}-translated.png"));
+        out.image.save_png(&final_path)?;
+        if let Some(dbg) = &out.debug {
+            dbg.save_png(&out_dir.join(format!("{stem}-01-detect.png")))?;
+            save_gray_png(
+                &out_dir.join(format!("{stem}-02-mask.png")),
+                img.w,
+                img.h,
+                &out.mask,
+            )?;
+            out.clean
+                .save_png(&out_dir.join(format!("{stem}-03-clean.png")))?;
+        }
+        out.info.input = img_path.display().to_string();
+        out.info.output = final_path.display().to_string();
         std::fs::write(
             out_dir.join(format!("{stem}.json")),
-            serde_json::to_string_pretty(&info)?,
+            serde_json::to_string_pretty(&out.info)?,
         )?;
-        Ok(info)
+        Ok(out.info)
     }
 }
 

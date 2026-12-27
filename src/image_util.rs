@@ -249,6 +249,33 @@ impl RgbImage {
         self.save(path)
     }
 
+    /// Decode an encoded image (JPEG/PNG/WebP...) from memory.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        let img = image::load_from_memory(bytes)
+            .context("decoding image")?
+            .to_rgb8();
+        Ok(Self {
+            w: img.width() as usize,
+            h: img.height() as usize,
+            data: img.into_raw(),
+        })
+    }
+
+    /// Encode as PNG into memory.
+    pub fn to_png_bytes(&self) -> Result<Vec<u8>> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::write_buffer_with_format(
+            &mut out,
+            &self.data,
+            self.w as u32,
+            self.h as u32,
+            image::ExtendedColorType::Rgb8,
+            image::ImageFormat::Png,
+        )
+        .context("encoding PNG")?;
+        Ok(out.into_inner())
+    }
+
     #[inline]
     pub fn pixel(&self, x: usize, y: usize) -> [u8; 3] {
         let i = (y * self.w + x) * 3;
