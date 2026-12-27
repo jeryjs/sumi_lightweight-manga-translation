@@ -11,7 +11,7 @@ use anyhow::Result;
 use ort::session::Session;
 use ort::value::Tensor;
 
-use crate::image_util::{Filter, RgbImage};
+use crate::image_util::{PilKernel, RgbImage, pil_resize};
 use crate::runtime::{self, Device, DevicePref, Stage, oe};
 
 pub const LABEL_BUBBLE: i32 = 0;
@@ -68,7 +68,7 @@ impl Detector {
         let (w, h) = (img.w as i64, img.h as i64);
         let rw = 640usize;
         let rh = 640usize;
-        let resized = img.resize(rw, rh, Filter::Triangle);
+        let resized = pil_resize(img, rw, rh, PilKernel::Bilinear);
         let plane = rw * rh;
         let mut nchw = vec![0f32; 3 * plane];
         for i in 0..plane {

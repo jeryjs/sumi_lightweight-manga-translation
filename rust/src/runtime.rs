@@ -66,6 +66,16 @@ pub enum DevicePref {
     Cpu,
 }
 
+impl DevicePref {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DevicePref::Auto => "auto",
+            DevicePref::Cuda => "cuda",
+            DevicePref::Cpu => "cpu",
+        }
+    }
+}
+
 impl std::str::FromStr for DevicePref {
     type Err = ();
 

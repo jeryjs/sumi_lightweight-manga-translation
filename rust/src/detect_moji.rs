@@ -13,7 +13,7 @@ use ort::session::Session;
 use ort::value::Tensor;
 use serde_json::Value;
 
-use crate::image_util::{Filter, RgbImage};
+use crate::image_util::{PilKernel, RgbImage, pil_resize};
 use crate::runtime::{self, Device, DevicePref, Stage, oe};
 
 pub const CLS_BUBBLE: i32 = 0;
@@ -146,7 +146,7 @@ impl MojiDetector {
         }
         let (w, h) = (img.w as f32, img.h as f32);
         let (iw, ih) = self.size;
-        let resized = img.resize(iw, ih, Filter::Triangle);
+        let resized = pil_resize(img, iw, ih, PilKernel::Bilinear);
         let plane = iw * ih;
         let mut x = vec![0f32; 3 * plane];
         for i in 0..plane {

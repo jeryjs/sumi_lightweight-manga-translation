@@ -13,7 +13,7 @@ use ort::session::Session;
 use ort::value::Tensor;
 use unicode_general_category::{GeneralCategory, get_general_category};
 
-use crate::image_util::{Filter, RgbImage};
+use crate::image_util::{PilKernel, RgbImage, pil_resize};
 use crate::runtime::{self, Device, DevicePref, Stage, oe};
 
 const IMG: usize = 224;
@@ -113,7 +113,7 @@ impl BaberuOcr {
 
     /// BICUBIC 224x224 resize, ImageNet normalisation, NCHW.
     fn prep(crop: &RgbImage) -> Vec<f32> {
-        let r = crop.resize(IMG, IMG, Filter::CatmullRom);
+        let r = pil_resize(crop, IMG, IMG, PilKernel::Bicubic);
         let mut x = vec![0f32; 3 * PLANE];
         for i in 0..PLANE {
             let p = &r.data[i * 3..i * 3 + 3];
@@ -187,9 +187,9 @@ impl BaberuOcr {
 
         let mut seq: Vec<i64> = vec![BOS];
         let mut toks: Vec<i64> = Vec::new();
-        let mut pos: i64 = vis_seq as i64 + 1;
 
-        for _ in 0..MAX_NEW_TOKENS {
+        for step in 0..MAX_NEW_TOKENS {
+            let pos: i64 = vis_seq as i64 + 1 + step as i64;
             if REPETITION_PENALTY != 1.0 {
                 let mut seen: HashSet<i64> = HashSet::new();
                 for &tid in &seq {
@@ -294,7 +294,6 @@ impl BaberuOcr {
             };
             logits = next_out.0;
             present = std::mem::take(&mut next_out.1);
-            pos += 1;
         }
         Ok(self.vocab.decode(&toks))
     }

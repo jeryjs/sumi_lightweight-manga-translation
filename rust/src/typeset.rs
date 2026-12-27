@@ -33,46 +33,41 @@ impl Font {
         PxScale::from(size * self.em_ratio)
     }
 
-    /// Advance width of a single line (with kerning when the font provides it).
+    /// Advance width of a single line. Like Pillow/FreeType basic layout (no kerning), each
+    /// glyph's advance is hinted to whole pixels (`round(advance)`).
     pub fn width(&self, size: f32, text: &str) -> f32 {
         let sf = self.arc.as_scaled(self.px_scale(size));
-        let mut w = 0.0f32;
-        let mut prev = None;
-        for ch in text.chars() {
-            let gid = sf.glyph_id(ch);
-            if let Some(p) = prev {
-                w += sf.kern(p, gid);
-            }
-            w += sf.h_advance(gid);
-            prev = Some(gid);
-        }
-        w
+        text.chars()
+            .map(|ch| sf.h_advance(sf.glyph_id(ch)).round())
+            .sum()
     }
 
-    /// Tight ink bounding box (width, height) of a single line.
+    /// Tight ink bounding box (width, height) of a single line, from glyph outline bounds
+    /// (the equivalent of Pillow's `font.getbbox`), with hinted advances.
     pub fn ink_size(&self, size: f32, text: &str) -> (f32, f32) {
         let sf = self.arc.as_scaled(self.px_scale(size));
+        let sfac = sf.scale_factor();
         let mut pen = 0.0f32;
-        let mut prev = None;
         let mut minx = f32::INFINITY;
         let mut maxx = f32::NEG_INFINITY;
         let mut miny = f32::INFINITY;
         let mut maxy = f32::NEG_INFINITY;
         for ch in text.chars() {
             let gid = sf.glyph_id(ch);
-            if let Some(p) = prev {
-                pen += sf.kern(p, gid);
+            if let Some(outline) = self.arc.outline(gid) {
+                let b = outline.bounds;
+                // whole-pixel bounds, rounded outward (like Pillow's hinted integer bbox)
+                let x0 = (pen + b.min.x * sfac.horizontal).floor();
+                let x1 = (pen + b.max.x * sfac.horizontal).ceil();
+                // unscaled bounds hold the top in `min.y`; screen y grows downward from baseline
+                let y0 = (-b.min.y * sfac.vertical).floor();
+                let y1 = (-b.max.y * sfac.vertical).ceil();
+                minx = minx.min(x0);
+                maxx = maxx.max(x1);
+                miny = miny.min(y0);
+                maxy = maxy.max(y1);
             }
-            let glyph = gid.with_scale(sf.scale());
-            let b = sf.glyph_bounds(&glyph);
-            if b.min.x != b.max.x && b.min.y != b.max.y {
-                minx = minx.min(pen + b.min.x);
-                maxx = maxx.max(pen + b.max.x);
-                miny = miny.min(b.min.y);
-                maxy = maxy.max(b.max.y);
-            }
-            pen += sf.h_advance(gid);
-            prev = Some(gid);
+            pen += sf.h_advance(gid).round();
         }
         if !minx.is_finite() {
             return (0.0, 0.0);
@@ -220,12 +215,8 @@ pub fn render_lines_layer(
         let line_center_y = pad + body_h / 2.0 + i as f32 * lh;
         // glyph vertical box [baseline - asc, baseline - desc] centred on line_center_y
         let baseline = line_center_y + (asc + desc) / 2.0;
-        let mut prev = None;
         for ch in line.chars() {
             let gid = sf.glyph_id(ch);
-            if let Some(p) = prev {
-                pen_x += sf.kern(p, gid);
-            }
             let glyph = gid.with_scale_and_position(scale, point(pen_x, baseline));
             if let Some(outlined) = font.arc.outline_glyph(glyph) {
                 let b = outlined.px_bounds();
@@ -242,8 +233,7 @@ pub fn render_lines_layer(
                     }
                 });
             }
-            pen_x += sf.h_advance(gid);
-            prev = Some(gid);
+            pen_x += sf.h_advance(gid).round();
         }
     }
 
@@ -375,6 +365,32 @@ impl Default for BlockStyle {
             line_spacing: 1.08,
             min_size: 5,
             max_size: 140,
+        }
+    }
+}
+
+/// Alpha-composite a layer with its top-left corner at `(x, y)`.
+pub fn blit_top_left(img: &mut RgbImage, layer: &TextLayer, x: i32, y: i32) {
+    for ly in 0..layer.h {
+        let dy = y + ly as i32;
+        if dy < 0 || dy >= img.h as i32 {
+            continue;
+        }
+        for lx in 0..layer.w {
+            let px = layer.rgba[ly * layer.w + lx];
+            if px[3] == 0 {
+                continue;
+            }
+            let dx = x + lx as i32;
+            if dx < 0 || dx >= img.w as i32 {
+                continue;
+            }
+            let a = px[3] as f32 / 255.0;
+            let di = (dy as usize * img.w + dx as usize) * 3;
+            for k in 0..3 {
+                img.data[di + k] =
+                    (px[k] as f32 * a + img.data[di + k] as f32 * (1.0 - a)).round() as u8;
+            }
         }
     }
 }

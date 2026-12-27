@@ -12,7 +12,7 @@ use anyhow::Result;
 use ort::session::Session;
 use ort::value::Tensor;
 
-use crate::image_util::{Filter, RgbImage};
+use crate::image_util::{PilKernel, RgbImage, pil_resize};
 use crate::runtime::{self, Device, DevicePref, Stage, oe};
 
 const IMG: usize = 224;
@@ -70,7 +70,7 @@ impl MangaOcr {
             rgb.extend_from_slice(&[g, g, g]);
         }
         let src = RgbImage::new(crop.w, crop.h, rgb);
-        let r = src.resize(IMG, IMG, Filter::Triangle);
+        let r = pil_resize(&src, IMG, IMG, PilKernel::Bilinear);
         let mut out = vec![0.0f32; 3 * PLANE];
         for i in 0..PLANE {
             let v = (r.data[i * 3] as f32 / 255.0 - 0.5) / 0.5;

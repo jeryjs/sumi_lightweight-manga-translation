@@ -19,7 +19,7 @@ use anyhow::Result;
 use ort::session::Session;
 use ort::value::Tensor;
 
-use crate::image_util::{Filter, RgbImage};
+use crate::image_util::{PilKernel, RgbImage, pil_resize};
 use crate::mask::{BitMask, py_round};
 use crate::runtime::{self, Device, DevicePref, Stage, oe};
 
@@ -75,7 +75,7 @@ impl KoharuLayout {
         let sc = SIZE as f64 / h.max(w) as f64;
         let nh = py_round(h as f64 * sc).max(1) as usize;
         let nw = py_round(w as f64 * sc).max(1) as usize;
-        let resized = img.resize(nw, nh, Filter::Triangle);
+        let resized = pil_resize(img, nw, nh, PilKernel::Bilinear);
 
         // CHW float32 canvas: resized page top-left, white elsewhere, ImageNet normalised
         let plane = SIZE * SIZE;
