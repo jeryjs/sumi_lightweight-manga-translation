@@ -294,11 +294,14 @@ impl Pipeline {
         let img = RgbImage::load(img_path)?;
         let (w, h) = (img.w, img.h);
         let mut timings = Timings::default();
+        let mut raw: Vec<(&'static str, f64)> = Vec::new();
 
         // ---- 1. detection
         let t0 = Instant::now();
         let boxes = self.detector.detect(&img, opts.conf)?;
-        timings.detect = r2(t0.elapsed().as_secs_f64());
+        let dt = t0.elapsed().as_secs_f64();
+        timings.detect = r2(dt);
+        raw.push(("detect", dt));
 
         let mut blocks = reading_order(build_blocks(&boxes));
 
@@ -317,7 +320,9 @@ impl Pipeline {
             })
             .collect();
         let texts = self.ocr.recognize_batch(&crops)?;
-        timings.ocr = r2(t0.elapsed().as_secs_f64());
+        let dt = t0.elapsed().as_secs_f64();
+        timings.ocr = r2(dt);
+        raw.push(("ocr", dt));
         for (b, o) in blocks.iter_mut().zip(texts.iter()) {
             b.text = o.text.trim().to_string();
             b.ocr_conf = ((o.conf as f64 * 1000.0).round() / 1000.0) as f32;
@@ -344,7 +349,9 @@ impl Pipeline {
                 }
             }
         }
-        timings.translate = r2(t0.elapsed().as_secs_f64());
+        let dt = t0.elapsed().as_secs_f64();
+        timings.translate = r2(dt);
+        raw.push(("translate", dt));
 
         // ---- 4. glyph-level layout masks (Koharu): SFX filtering + inpaint mask
         let mut lm: Option<LayoutMasks> = None;
@@ -360,7 +367,9 @@ impl Pipeline {
                     }
                 }
             }
-            timings.mask_model = r2(t0.elapsed().as_secs_f64());
+            let dt = t0.elapsed().as_secs_f64();
+            timings.mask_model = r2(dt);
+            raw.push(("mask_model", dt));
         }
         let glyph: Option<&BitMask> = if opts.layout_mask {
             lm.as_ref().map(|m| &m.glyph)
@@ -464,7 +473,9 @@ impl Pipeline {
                 sfx_blocks.retain(|b| !b.translation.is_empty());
                 blocks.extend(sfx_blocks);
             }
-            timings.sfx = r2(t0.elapsed().as_secs_f64());
+            let dt = t0.elapsed().as_secs_f64();
+            timings.sfx = r2(dt);
+            raw.push(("sfx", dt));
         }
 
         // ---- 6. inpaint mask + LaMa
@@ -478,7 +489,9 @@ impl Pipeline {
         );
         let t0 = Instant::now();
         let clean = self.inpainter.inpaint(&img, &mask)?;
-        timings.inpaint = r2(t0.elapsed().as_secs_f64());
+        let dt = t0.elapsed().as_secs_f64();
+        timings.inpaint = r2(dt);
+        raw.push(("inpaint", dt));
 
         // ---- 7. lettering
         let mut final_img = clean.clone();
@@ -616,7 +629,14 @@ impl Pipeline {
             )?;
             blocks[i].fit = Some(fit);
         }
-        timings.typeset = r2(t0.elapsed().as_secs_f64());
+        let dt = t0.elapsed().as_secs_f64();
+        timings.typeset = r2(dt);
+        raw.push(("typeset", dt));
+
+        if verbose() {
+            let parts: Vec<String> = raw.iter().map(|(k, v)| format!("{k}={v:.4}")).collect();
+            eprintln!("[{stem}] raw timings: {}", parts.join(" "));
+        }
 
         // ---- 8. outputs
         let final_path = out_dir.join(format!("{stem}-translated.png"));
