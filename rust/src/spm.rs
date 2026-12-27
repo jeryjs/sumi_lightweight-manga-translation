@@ -358,9 +358,9 @@ mod tests {
         assert_eq!(d.decode(&[7, 3]), " ⁇ ");
         assert_eq!(d.decode(&[3]), " ⁇ ");
         assert_eq!(d.decode(&[8, 3, 9]), "She ⁇  have");
-        // bytes: valid UTF-8 -> '☡', invalid/truncated -> replacement chars
-        assert_eq!(d.decode(&[7, 4, 5, 6]), "☡");
-        assert_eq!(d.decode(&[7, 4, 5]), "");
+        // bytes: valid UTF-8 -> '朥' (0xE6 0x9C 0xA5), invalid/truncated -> replacement chars
+        assert_eq!(d.decode(&[7, 4, 5, 6]), "朥");
+        assert_eq!(d.decode(&[7, 4, 5]), "\u{FFFD}\u{FFFD}");
         assert_eq!(d.decode(&[8, 7, 7]), "She  ");
     }
 }

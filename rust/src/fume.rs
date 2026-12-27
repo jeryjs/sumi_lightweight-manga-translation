@@ -68,7 +68,7 @@ pub fn windows(lens: &[usize], budget: usize) -> Vec<(usize, usize, usize, usize
         return Vec::new();
     }
     let cost: Vec<usize> = lens.iter().map(|&x| x + 1).collect();
-    if 1 + cost.iter().sum::<usize>() <= budget {
+    if cost.iter().sum::<usize>() < budget {
         return vec![(0, n, 0, n)];
     }
     let mut out = Vec::new();
@@ -204,14 +204,14 @@ impl FumeTranslator {
             // build source window: BOS, line tokens + SEP/EOS, with segment ids
             let mut src: Vec<i64> = vec![self.bos_src];
             let mut seg: Vec<i64> = vec![0];
-            for j in lo..hi {
-                src.extend_from_slice(&body[j]);
+            for (j, b) in body.iter().enumerate().take(hi).skip(lo) {
+                src.extend_from_slice(b);
                 src.push(if j < hi - 1 {
                     self.sep_id
                 } else {
                     self.eos_src
                 });
-                seg.extend(std::iter::repeat_n((j - lo) as i64, body[j].len() + 1));
+                seg.extend(std::iter::repeat_n((j - lo) as i64, b.len() + 1));
             }
             if let Some(last) = seg.last_mut() {
                 *last = (hi - 1 - lo) as i64;
@@ -445,9 +445,9 @@ mod tests {
         let lens = vec![60usize; 8];
         let w = windows(&lens, 256);
         let mut covered = Vec::new();
-        for (lo, hi, tlo, thi) in &w {
+        for &(lo, hi, tlo, thi) in &w {
             assert!(lo <= tlo && thi <= hi);
-            covered.extend(*tlo..*thi);
+            covered.extend(tlo..thi);
             let cost: usize = 1 + (lo..hi).map(|j| lens[j] + 1).sum::<usize>();
             assert!(cost <= 256, "window too big: {cost}");
         }
