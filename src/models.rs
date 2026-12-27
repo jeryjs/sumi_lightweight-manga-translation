@@ -81,6 +81,23 @@ pub const SPECS: &[ModelSpec] = &[
         local: "koharu-layout",
         allow: &["model.onnx", "LICENSE", "NOTICE"],
     },
+    ModelSpec {
+        key: "zh-ocr",
+        repo: "SWHL/RapidOCR",
+        local: "ocr-paddle-zh",
+        allow: &["PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx"],
+    },
+    ModelSpec {
+        key: "zh-translate",
+        repo: "Xenova/opus-mt-zh-en",
+        local: "opus-zh-en",
+        allow: &[
+            "config.json",
+            "tokenizer.json",
+            "onnx/encoder_model_quantized.onnx",
+            "onnx/decoder_model_merged_quantized.onnx",
+        ],
+    },
 ];
 
 fn allowed(path: &str, allow: &[&str]) -> bool {
@@ -290,7 +307,7 @@ mod tests {
     #[test]
     fn specs_cover_every_model_dir() {
         let keys: Vec<&str> = SPECS.iter().map(|s| s.key).collect();
-        assert_eq!(keys.len(), 7);
+        assert_eq!(keys.len(), 9);
         assert!(keys.contains(&"koharu-layout"));
         assert!(keys.contains(&"baberu-ocr"));
     }

@@ -65,7 +65,7 @@ an output folder on the right, adjust device / backend / stages / thresholds, th
 
 ```
 sumi INPUT... [-o OUTDIR]          # files or folders (searched recursively)
-     [--device auto|cuda|cpu] [--backend local|openai]
+     [--lang ja|zh] [--device auto|cuda|cpu] [--backend local|openai]
      [--conf 0.30] [--sfx-conf 0.25] [--min-ocr-conf 0.5]
      [--no-sfx] [--no-layout-mask] [--no-uppercase]
      [--debug] [--meta] [--json] [--theme NAME] [--config FILE] [-v]

@@ -9,10 +9,12 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
 use crate::fume::FumeTranslator;
+use crate::opus::OpusTranslator;
 use crate::runtime::{DevicePref, oe};
 
 pub enum Translator {
     Local(Box<FumeTranslator>),
+    Opus(Box<OpusTranslator>),
     OpenAi(OpenAiCompat),
 }
 
@@ -20,6 +22,7 @@ impl Translator {
     pub fn device(&self) -> &'static str {
         match self {
             Translator::Local(f) => f.device.as_str(),
+            Translator::Opus(o) => o.device.as_str(),
             Translator::OpenAi(_) => "api",
         }
     }
@@ -27,6 +30,7 @@ impl Translator {
     pub fn translate_page(&mut self, lines: &[String]) -> Result<Vec<String>> {
         match self {
             Translator::Local(f) => f.translate_page(lines),
+            Translator::Opus(o) => o.translate_page(lines),
             Translator::OpenAi(o) => o.translate_page(lines),
         }
     }
@@ -36,13 +40,15 @@ impl Translator {
     pub fn translate_sfx(&mut self, lines: &[String]) -> Option<Result<Vec<String>>> {
         match self {
             Translator::Local(_) => None,
+            Translator::Opus(o) => Some(o.translate_page(lines)),
             Translator::OpenAi(o) => Some(o.translate_sfx(lines)),
         }
     }
 }
 
-pub fn make_translator(backend: &str, pref: DevicePref) -> Result<Translator> {
+pub fn make_translator(backend: &str, lang: &str, pref: DevicePref) -> Result<Translator> {
     match backend {
+        "local" if lang == "zh" => Ok(Translator::Opus(Box::new(OpusTranslator::new(pref)?))),
         "local" => Ok(Translator::Local(Box::new(FumeTranslator::new(pref)?))),
         "openai" | "api" => Ok(Translator::OpenAi(OpenAiCompat::from_config())),
         other => bail!("unknown translator backend: {other:?}"),
@@ -50,13 +56,13 @@ pub fn make_translator(backend: &str, pref: DevicePref) -> Result<Translator> {
 }
 
 const SYSTEM_PROMPT: &str = "\
-You are a professional manga translator (Japanese to English). \
+You are a professional manga translator (Japanese or Chinese to English). \
 You get every dialogue block of ONE manga page in reading order, as a JSON array of strings. \
 Translate each block into natural, idiomatic English that keeps the speaker's voice, register and humor. \
 Keep the same array length and order. Reply with ONLY a JSON array of strings, no commentary.";
 
 const SFX_SYSTEM_PROMPT: &str = "\
-You are a professional manga letterer. Input: a JSON array of Japanese manga sound \
+You are a professional manga letterer. Input: a JSON array of Japanese or Chinese manga sound \
 effects / onomatopoeia (possibly slightly garbled OCR). Translate each into the short, \
 punchy English sound effect a scanlation would letter, in ALL CAPS \
 (e.g. ドキッ -> THUMP!, ビクッ -> FLINCH!, はぁ -> SIGH..., ザワザワ -> MURMUR, \

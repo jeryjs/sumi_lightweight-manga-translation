@@ -14,8 +14,8 @@ use crate::image_util::{RgbImage, save_gray_png};
 use crate::inpaint::LaMaInpaint;
 use crate::layout_mask::{KoharuLayout, LayoutMasks};
 use crate::mask::{BitMask, build_mask, overlaps, py_round};
-use crate::ocr::MangaOcr;
 use crate::ocr_baberu::BaberuOcr;
+use crate::ocr_paddle::DialogueOcr;
 use crate::runtime::{DevicePref, project_root};
 use crate::sfx::{lookup_sfx, typeset_sfx};
 use crate::translate::{Translator, make_translator};
@@ -34,6 +34,8 @@ pub struct PipelineOptions {
     /// also write `<stem>.json` page metadata
     pub meta: bool,
     pub backend: String,
+    /// source language: ja (manga) | zh (manhua)
+    pub lang: String,
     pub conf: f32,
     pub uppercase: bool,
     pub min_ocr_conf: f32,
@@ -48,6 +50,7 @@ impl Default for PipelineOptions {
             debug: false,
             meta: false,
             backend: "local".to_string(),
+            lang: "ja".to_string(),
             conf: 0.30,
             uppercase: true,
             min_ocr_conf: 0.5,
@@ -56,6 +59,13 @@ impl Default for PipelineOptions {
             layout_mask: true,
         }
     }
+}
+
+/// Text in a source script worth translating: kana/kanji, or Han characters for Chinese.
+fn has_source_text(s: &str) -> bool {
+    has_japanese(s)
+        || s.chars()
+            .any(|c| matches!(c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF))
 }
 
 fn verbose() -> bool {
@@ -243,7 +253,7 @@ pub struct PageOutput {
 /// Loaded models + fonts, reused for every page.
 pub struct Pipeline {
     detector: Detector,
-    ocr: MangaOcr,
+    ocr: DialogueOcr,
     inpainter: LaMaInpaint,
     translator: Translator,
     moji: Option<MojiDetector>,
@@ -264,10 +274,11 @@ impl Pipeline {
         let (detector, ocr, inpainter, translator, moji, sfx_ocr, layout) =
             std::thread::scope(|s| {
                 let detector = s.spawn(|| Detector::new(pref).context("loading detector"));
-                let ocr = s.spawn(|| MangaOcr::new(pref).context("loading OCR"));
+                let ocr = s.spawn(|| DialogueOcr::new(&opts.lang, pref));
                 let inpainter = s.spawn(|| LaMaInpaint::new(pref).context("loading inpainter"));
-                let translator =
-                    s.spawn(|| make_translator(&opts.backend, pref).context("loading translator"));
+                let translator = s.spawn(|| {
+                    make_translator(&opts.backend, &opts.lang, pref).context("loading translator")
+                });
                 let moji = s.spawn(|| {
                     opts.sfx
                         .then(|| MojiDetector::new(pref).context("loading Moji detector"))
@@ -317,7 +328,7 @@ impl Pipeline {
             "device[{}]: detect={} ocr={} inpaint={} translate={} layout={} moji={} sfx_ocr={}",
             pref.as_str(),
             self.detector.device,
-            self.ocr.device,
+            self.ocr.device(),
             self.inpainter.device,
             self.translator.device(),
             self.layout.as_ref().map_or("none", |l| l.device.as_str()),
@@ -388,7 +399,7 @@ impl Pipeline {
                 b.text = o.text.trim().to_string();
                 b.ocr_conf = ((o.conf as f64 * 1000.0).round() / 1000.0) as f32;
                 // ignore non-Japanese regions (logos, numbers, Latin text) and low-confidence reads
-                if !has_japanese(&b.text) || o.conf < opts.min_ocr_conf {
+                if !has_source_text(&b.text) || o.conf < opts.min_ocr_conf {
                     b.text.clear();
                 }
             }
@@ -500,7 +511,7 @@ impl Pipeline {
             let mut sfx_blocks: Vec<Block> = Vec::new();
             for (box_, t) in cands.into_iter().zip(sfx_texts) {
                 let t = t.trim().to_string();
-                if has_japanese(&t) {
+                if has_source_text(&t) {
                     let mut b = Block::new(vec![box_], box_, None, Kind::Sfx);
                     b.text = t;
                     sfx_blocks.push(b);
@@ -761,7 +772,7 @@ impl Pipeline {
 
         let devices = Devices {
             detect: self.detector.device.as_str().to_string(),
-            ocr: self.ocr.device.as_str().to_string(),
+            ocr: self.ocr.device().as_str().to_string(),
             inpaint: self.inpainter.device.as_str().to_string(),
             translate: Some(self.translator.device().to_string()),
             layout: if glyph.is_some() {

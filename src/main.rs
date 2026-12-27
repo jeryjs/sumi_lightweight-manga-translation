@@ -118,6 +118,11 @@ struct PipelineArgs {
     #[arg(long, value_parser = ["local", "openai"])]
     backend: Option<String>,
 
+    /// source language of the pages: ja (Japanese manga) or zh (Chinese manhua)
+    /// (default: `[translate].source` from sumi.toml, else ja)
+    #[arg(long, value_parser = ["ja", "zh"])]
+    lang: Option<String>,
+
     /// onnxruntime device: auto (CUDA where it helps), cuda, or cpu
     /// (default: `[runtime].device` from sumi.toml, else auto)
     #[arg(long, value_parser = ["auto", "cuda", "cpu"])]
@@ -171,6 +176,10 @@ impl PipelineArgs {
                 .backend
                 .clone()
                 .unwrap_or_else(|| cfg.translate.backend.clone()),
+            lang: self
+                .lang
+                .clone()
+                .unwrap_or_else(|| cfg.translate.source.clone()),
             conf: self.conf,
             uppercase: !self.no_uppercase,
             min_ocr_conf: self.min_ocr_conf,

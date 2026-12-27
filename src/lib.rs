@@ -17,6 +17,8 @@ pub mod mask;
 pub mod models;
 pub mod ocr;
 pub mod ocr_baberu;
+pub mod ocr_paddle;
+pub mod opus;
 pub mod pipeline;
 pub mod runtime;
 pub mod server;

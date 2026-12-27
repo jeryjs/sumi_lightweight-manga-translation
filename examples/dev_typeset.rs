@@ -35,13 +35,22 @@ fn main() -> Result<()> {
     let f2 = typeset_sfx(
         &mut img,
         [285, 25, 495, 135],
+        None,
         "WHOOSH WHOOSH",
         &bangers,
         true,
         1.15,
     )?;
     println!("sfx horizontal: {f2}");
-    let f3 = typeset_sfx(&mut img, [420, 170, 452, 300], "PSST", &bangers, true, 1.15)?;
+    let f3 = typeset_sfx(
+        &mut img,
+        [420, 170, 452, 300],
+        None,
+        "PSST",
+        &bangers,
+        true,
+        1.15,
+    )?;
     println!("sfx vertical: {f3}");
     let f4 = typeset_block(
         &mut img,

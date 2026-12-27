@@ -6,6 +6,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-27
+### Added
+- Chinese manhua: `--lang zh` (or `[translate] source = "zh"`) reads Chinese with PaddleOCR and translates offline with Opus-MT zh→en. Vertical columns are supported.
+- `sumi download-models zh-ocr zh-translate` fetches the Chinese models (~125 MB).
+
 ## [0.4.0] - 2026-12-27
 ### Changed
 - SFX are lettered at the original's angle (any tilt, not just flat or vertical), centred on it and sized to its strokes.
@@ -98,7 +103,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 ### Removed
 - Python implementation and `SUMI_*` environment variables.
 
-[Unreleased]: ../../compare/v0.4.0...HEAD
+[Unreleased]: ../../compare/v0.5.0...HEAD
+[0.5.0]: ../../compare/v0.4.0...v0.5.0
 [0.4.0]: ../../compare/v0.3.0...v0.4.0
 [0.3.0]: ../../compare/v0.2.9...v0.3.0
 [0.2.9]: ../../compare/v0.2.8...v0.2.9
