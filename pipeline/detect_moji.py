@@ -25,6 +25,8 @@ import numpy as np
 import onnxruntime as ort
 from PIL import Image
 
+from .ort_utils import make_session, session_device
+
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DIR = ROOT / "models" / "moji-detect"
 
@@ -87,21 +89,16 @@ def _nms(boxes: np.ndarray, scores: np.ndarray, iou_thr: float) -> list[int]:
 
 
 class MojiDetector:
-    def __init__(self, model_dir: str | Path = DEFAULT_DIR, threads: int = 4):
+    def __init__(self, model_dir: str | Path = DEFAULT_DIR, threads: int = 4,
+                 device: str | None = None):
         d = Path(model_dir)
         cfg = json.loads((d / "config.json").read_text(encoding="utf-8"))
         self.size = tuple(cfg["preprocessing"]["input_size"])  # (704, 704)
         self.mean = np.array(cfg["preprocessing"]["mean"], np.float32)
         self.std = np.array(cfg["preprocessing"]["std"], np.float32)
         self.nms_iou = float(cfg["postprocessing"]["presets"]["recommended"]["nms_iou"])
-        so = ort.SessionOptions()
-        so.intra_op_num_threads = threads
-        so.inter_op_num_threads = 1
-        so.log_severity_level = 3
-        so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-        self.sess = ort.InferenceSession(
-            str(d / "model.onnx"), so, providers=["CPUExecutionProvider"]
-        )
+        self.sess = make_session(d / "model.onnx", device=device, threads=threads, stage="detect")
+        self.device = session_device(self.sess)
         self.in_name = self.sess.get_inputs()[0].name
 
     def _prep(self, img_rgb: np.ndarray) -> np.ndarray:

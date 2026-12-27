@@ -14,19 +14,19 @@ import numpy as np
 import onnxruntime as ort
 from PIL import Image
 
+from .ort_utils import make_session, session_device
+
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DIR = ROOT / "models" / "ocr-manga"
 
 
 class MangaOCR:
-    def __init__(self, model_dir: str | Path = DEFAULT_DIR, threads: int = 4, batch_size: int = 8):
+    def __init__(self, model_dir: str | Path = DEFAULT_DIR, threads: int = 8, batch_size: int = 32,
+                 device: str | None = None):
         d = Path(model_dir)
-        so = ort.SessionOptions()
-        so.intra_op_num_threads = threads
-        so.inter_op_num_threads = 1
-        so.log_severity_level = 3
-        self.enc = ort.InferenceSession(str(d / "encoder_model_int8.onnx"), so, providers=["CPUExecutionProvider"])
-        self.dec = ort.InferenceSession(str(d / "decoder_model_int8.onnx"), so, providers=["CPUExecutionProvider"])
+        self.enc = make_session(d / "encoder_model_int8.onnx", device=device, threads=threads, stage="ocr")
+        self.dec = make_session(d / "decoder_model_int8.onnx", device=device, threads=threads, stage="ocr")
+        self.device = session_device(self.enc)
         self.vocab = (d / "vocab.txt").read_text(encoding="utf-8").splitlines()
         self.batch_size = batch_size
 
@@ -39,39 +39,54 @@ class MangaOCR:
 
     # ----- batched greedy decode ----------------------------------------
     def recognize_batch(self, crops: list[Image.Image]) -> list[str]:
+        """OCR a batch of crops. Sets self.last_conf: geometric-mean token prob per crop."""
+        self.last_conf: list[float] = []
         if not crops:
             return []
         out: list[str] = []
+        conf: list[float] = []
         for i in range(0, len(crops), self.batch_size):
-            out.extend(self._run(crops[i : i + self.batch_size]))
+            t, c = self._run(crops[i : i + self.batch_size])
+            out.extend(t)
+            conf.extend(c)
+        self.last_conf = conf
         return out
 
-    def _run(self, crops: list[Image.Image]) -> list[str]:
+    def _run(self, crops: list[Image.Image]) -> tuple[list[str], list[float]]:
         images = np.stack([self._prep(c) for c in crops])  # (N,3,224,224)
         hidden = self.enc.run(None, {"pixel_values": images})[0]
         n = images.shape[0]
         tokens: list[list[int]] = [[2] for _ in range(n)]  # 2 = start
-        done = [False] * n
+        logps: list[list[float]] = [[] for _ in range(n)]
+        active = list(range(n))
         for _ in range(160):
-            max_len = max(len(t) for t in tokens)
-            dec_in = np.full((n, max_len), 3, dtype=np.int64)
-            for b, t in enumerate(tokens):
-                dec_in[b, : len(t)] = t
-            logits = self.dec.run(None, {"input_ids": dec_in, "encoder_hidden_states": hidden})[0]
-            all_done = True
-            for b in range(n):
-                if done[b]:
-                    tokens[b].append(3)
-                    continue
-                nxt = int(np.argmax(logits[b, -1, :]))
-                tokens[b].append(nxt)
-                if nxt == 3 or len(tokens[b]) >= 150:
-                    done[b] = True
-                else:
-                    all_done = False
-            if all_done:
+            if not active:
                 break
-        return [self._postprocess(self._decode(t)) for t in tokens]
+            max_len = max(len(tokens[i]) for i in active)
+            dec_in = np.full((len(active), max_len), 3, dtype=np.int64)
+            for r, i in enumerate(active):
+                dec_in[r, : len(tokens[i])] = tokens[i]
+            # only carry the rows that are still decoding: finished bubbles would
+            # otherwise keep being processed for every remaining step of the longest one
+            logits = self.dec.run(
+                None, {"input_ids": dec_in, "encoder_hidden_states": hidden[active]}
+            )[0]
+            still: list[int] = []
+            for r, i in enumerate(active):
+                # read the logits at THIS row's last real token, not at the padded end
+                row = logits[r, len(tokens[i]) - 1, :].astype(np.float64)
+                row = row - row.max()
+                p = np.exp(row)
+                p /= p.sum()
+                nxt = int(p.argmax())
+                tokens[i].append(nxt)
+                if nxt == 3 or len(tokens[i]) >= 150:
+                    continue
+                logps[i].append(float(np.log(p[nxt] + 1e-12)))
+                still.append(i)
+            active = still
+        confs = [float(np.exp(np.mean(lp))) if lp else 1.0 for lp in logps]
+        return [self._postprocess(self._decode(t)) for t in tokens], confs
 
     def _decode(self, ids: list[int]) -> str:
         s = ""

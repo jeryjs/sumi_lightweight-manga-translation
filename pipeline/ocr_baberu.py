@@ -20,6 +20,8 @@ import numpy as np
 import onnxruntime as ort
 from PIL import Image
 
+from .ort_utils import make_session, session_device
+
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DIR = ROOT / "models" / "baberu-ocr"
 
@@ -52,18 +54,14 @@ class _Vocab:
 
 
 class BaberuOCR:
-    def __init__(self, model_dir: str | Path = DEFAULT_DIR, threads: int = 4):
+    def __init__(self, model_dir: str | Path = DEFAULT_DIR, threads: int = 8,
+                 device: str | None = None):
         d = Path(model_dir)
         onnx_dir = d / "onnx"
-        so = ort.SessionOptions()
-        so.intra_op_num_threads = threads
-        so.inter_op_num_threads = 1
-        so.log_severity_level = 3
-        so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-        mk = lambda p: ort.InferenceSession(str(p), so, providers=["CPUExecutionProvider"])
-        self.vis = mk(onnx_dir / "vision_int4.onnx")
-        self.pre = mk(onnx_dir / "decoder_prefill_int8.onnx")
-        self.stp = mk(onnx_dir / "decoder_step_int8.onnx")
+        self.vis = make_session(onnx_dir / "vision_int4.onnx", device=device, threads=threads, stage="ocr")
+        self.pre = make_session(onnx_dir / "decoder_prefill_int8.onnx", device=device, threads=threads, stage="ocr")
+        self.stp = make_session(onnx_dir / "decoder_step_int8.onnx", device=device, threads=threads, stage="ocr")
+        self.device = session_device(self.vis)
         self.vocab = _Vocab(d / "tokenizer" / "vocab.json")
 
     def recognize_batch(self, crops: list[Image.Image]) -> list[str]:

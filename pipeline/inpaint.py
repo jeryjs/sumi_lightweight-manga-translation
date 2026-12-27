@@ -7,19 +7,18 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
-import onnxruntime as ort
+
+from .ort_utils import make_session, session_device
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_MODEL = ROOT / "models" / "inpaint-lama" / "lama-manga-dynamic.onnx"
 
 
 class LaMaInpainter:
-    def __init__(self, model_path: str | Path = DEFAULT_MODEL, threads: int = 4):
-        so = ort.SessionOptions()
-        so.intra_op_num_threads = threads
-        so.inter_op_num_threads = 1
-        so.log_severity_level = 3
-        self.sess = ort.InferenceSession(str(model_path), so, providers=["CPUExecutionProvider"])
+    def __init__(self, model_path: str | Path = DEFAULT_MODEL, threads: int = 4,
+                 device: str | None = None):
+        self.sess = make_session(model_path, device=device, threads=threads, stage="inpaint")
+        self.device = session_device(self.sess)
 
     def inpaint(self, img_rgb: np.ndarray, mask: np.ndarray) -> np.ndarray:
         """img_rgb: uint8 HxWx3; mask: HxW (nonzero = erase). Returns uint8 HxWx3 RGB."""

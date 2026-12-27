@@ -33,6 +33,7 @@ class Block:
     kind: str                                   # 'bubble' | 'free'
     text: str = ""
     translation: str = ""
+    ocr_conf: float = 1.0
 
     @property
     def reading_xy(self):
@@ -176,6 +177,8 @@ def process_page(
     ocr: MangaOCR | None = None,
     inpainter: LaMaInpainter | None = None,
     translator=None,
+    device: str | None = None,
+    min_ocr_conf: float = 0.5,
 ) -> dict:
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -187,14 +190,14 @@ def process_page(
     img_rgb = np.asarray(img_pil)
     h, w = img_rgb.shape[:2]
 
-    detector = detector or Detector()
+    detector = detector or Detector(device=device)
     t0 = time.time()
     boxes = detector.detect(img_rgb, conf=conf)
     timings["detect"] = time.time() - t0
 
     blocks = reading_order(build_blocks(boxes))
 
-    ocr = ocr or MangaOCR()
+    ocr = ocr or MangaOCR(device=device)
     t0 = time.time()
     crops = []
     for b in blocks:
@@ -203,25 +206,28 @@ def process_page(
         x2, y2 = min(w, x2 + 4), min(h, y2 + 4)
         crops.append(img_pil.crop((x1, y1, x2, y2)))
     texts = ocr.recognize_batch(crops) if crops else []
+    confs = getattr(ocr, "last_conf", None) or [1.0] * len(texts)
     timings["ocr"] = time.time() - t0
 
-    for b, t in zip(blocks, texts):
+    for b, t, c in zip(blocks, texts, confs):
         b.text = (t or "").strip()
-        # ignore non-Japanese regions (logos, numbers, already-Latin text)
-        if not has_japanese(b.text):
+        b.ocr_conf = round(float(c), 3)
+        # ignore non-Japanese regions (logos, numbers, already-Latin text) and
+        # low-confidence reads (manga-ocr hallucinates Japanese on cover art / logos)
+        if not has_japanese(b.text) or c < min_ocr_conf:
             b.text = ""
 
     to_translate = [b for b in blocks if b.text]
     t0 = time.time()
     if to_translate:
-        translator = translator or make_translator(backend)
+        translator = translator or make_translator(backend, device=device)
         en = translator.translate_page([b.text for b in to_translate])
         for b, e in zip(to_translate, en):
             b.translation = (e or "").strip()
     timings["translate"] = time.time() - t0
 
     mask = build_mask(h, w, blocks)
-    inpainter = inpainter or LaMaInpainter()
+    inpainter = inpainter or LaMaInpainter(device=device)
     t0 = time.time()
     clean = inpainter.inpaint(img_rgb, mask)
     timings["inpaint"] = time.time() - t0
@@ -301,6 +307,12 @@ def process_page(
         "input": str(img_path),
         "output": str(final_path),
         "size": [w, h],
+        "devices": {
+            "detect": getattr(detector, "device", "cpu"),
+            "ocr": getattr(ocr, "device", "cpu"),
+            "inpaint": getattr(inpainter, "device", "cpu"),
+            "translate": getattr(translator, "device", "api") if translator is not None else None,
+        },
         "timings_s": {k: round(v, 2) for k, v in timings.items()},
         "blocks": [
             {
@@ -308,6 +320,7 @@ def process_page(
                 "union": list(b.union),
                 "bubble": list(b.bubble) if b.bubble else None,
                 "text": b.text,
+                "ocr_conf": getattr(b, "ocr_conf", 1.0),
                 "translation": b.translation,
                 "fit": getattr(b, "fit", None),
             }

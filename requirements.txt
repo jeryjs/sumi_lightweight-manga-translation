@@ -11,8 +11,13 @@ httpx2==2.18.2
 huggingface-hub==2.8.0
 idna==3.22
 jaconv==0.5.0
+ml-dtypes==0.7.0
 numpy==2.5.5
-onnxruntime==1.32.0
+nvidia-cublas==13.11.0.59
+nvidia-cuda-nvrtc==13.5.79
+nvidia-cudnn-cu13==9.29.0.40
+onnx==1.24.0
+onnxruntime-gpu==1.32.0
 opencv-python-headless==5.1.0.95
 packaging==26.4
 pillow==13.0.0

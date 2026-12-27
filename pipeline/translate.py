@@ -27,10 +27,12 @@ FUME_DIR = ROOT / "models" / "fume-translate"
 # Local: fumetotranslate
 # ---------------------------------------------------------------------------
 class FumeTranslator:
-    def __init__(self, model_dir: str | Path = FUME_DIR, threads: int = 4):
-        import onnxruntime as ort
+    def __init__(self, model_dir: str | Path = FUME_DIR, threads: int = 4,
+                 device: str | None = None):
         import sentencepiece as spm
         from tokenizers import Tokenizer
+
+        from .ort_utils import make_session, session_device
 
         d = Path(model_dir) / "int8" if (Path(model_dir) / "int8").exists() else Path(model_dir)
         meta = json.load(open(d / "meta.json", encoding="utf-8"))
@@ -39,11 +41,9 @@ class FumeTranslator:
         self.budget = meta.get("page", {}).get("window_tokens", 256)
         self.tok = Tokenizer.from_file(str(d / "tokenizer" / "tokenizer.json"))
         self.sp = spm.SentencePieceProcessor(model_file=str(d / "tokenizer" / "decoder-spm.model"))
-        so = ort.SessionOptions()
-        so.intra_op_num_threads = threads
-        so.inter_op_num_threads = 1
-        self.enc = ort.InferenceSession(str(d / "encoder.int8.onnx"), so, providers=["CPUExecutionProvider"])
-        self.dec = ort.InferenceSession(str(d / "decoder.int8.onnx"), so, providers=["CPUExecutionProvider"])
+        self.enc = make_session(d / "encoder.int8.onnx", device=device, threads=threads, stage="translate")
+        self.dec = make_session(d / "decoder.int8.onnx", device=device, threads=threads, stage="translate")
+        self.device = session_device(self.enc)
         self.L, self.H = self.c["dec_layers"], self.c["dec_heads"]
         self.dh = self.c["dec_dim"] // self.H
         self.cross_names = [f"cross_{kv}{i}" for i in range(self.L) for kv in "kv"]
@@ -214,9 +214,9 @@ class OpenAICompatTranslator:
         return [str(x) for x in arr]
 
 
-def make_translator(backend: str = "local"):
+def make_translator(backend: str = "local", device: str | None = None):
     if backend == "local":
-        return FumeTranslator()
+        return FumeTranslator(device=device)
     if backend in ("openai", "api"):
         return OpenAICompatTranslator()
     raise ValueError(f"unknown translator backend: {backend!r}")
