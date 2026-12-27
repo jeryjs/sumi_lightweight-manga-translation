@@ -94,13 +94,7 @@ fn chip(f: &mut Frame, app: &mut App, x: u16, y: u16, label: &str, on: bool, hit
 fn draw_header(f: &mut Frame, app: &App, r: Rect) {
     let pages = app.inputs.pages().len();
     let line = Line::from(vec![
-        Span::styled(
-            " 墨 ",
-            Style::default()
-                .fg(t::PAPER)
-                .bg(t::SEAL)
-                .add_modifier(Modifier::BOLD),
-        ),
+        Span::styled(" 墨 ", t::badge()),
         Span::styled(" sumi ", t::title()),
         Span::styled("· manga translation, light as ink", t::muted()),
     ]);
@@ -108,7 +102,7 @@ fn draw_header(f: &mut Frame, app: &App, r: Rect) {
         Span::styled(format!("{pages} page(s) "), t::muted()),
         match &app.server {
             Some((_, url)) => {
-                Span::styled(format!("● serving {url} "), Style::default().fg(t::JADE))
+                Span::styled(format!("● serving {url} "), Style::default().fg(t::ok()))
             }
             None => Span::styled("○ server off ", t::faint()),
         },
@@ -186,7 +180,7 @@ fn draw_drop_zone(f: &mut Frame, app: &mut App, r: Rect) {
         .borders(Borders::ALL)
         .border_type(BorderType::Double)
         .border_style(if hovered {
-            Style::default().fg(t::GOLD)
+            Style::default().fg(t::warn())
         } else {
             t::faint()
         });
@@ -220,7 +214,9 @@ fn draw_tree(f: &mut Frame, app: &mut App, r: Rect) {
         let (icon, style) = if row.is_dir {
             (
                 if row.expanded { "▾ ▤" } else { "▸ ▤" },
-                Style::default().fg(t::INDIGO).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(t::secondary())
+                    .add_modifier(Modifier::BOLD),
             )
         } else if row.depth == 0 {
             ("  ◫", t::title())
@@ -244,7 +240,7 @@ fn draw_tree(f: &mut Frame, app: &mut App, r: Rect) {
                 if row.depth == 0 {
                     style
                 } else {
-                    Style::default().fg(t::PAPER)
+                    Style::default().fg(t::text())
                 },
             ),
         ];
@@ -252,7 +248,7 @@ fn draw_tree(f: &mut Frame, app: &mut App, r: Rect) {
             spans.push(Span::styled(format!("  {} pages", row.count), t::muted()));
         }
         let bg = if hovered {
-            Style::default().bg(t::FAINT)
+            Style::default().bg(t::faint_c())
         } else {
             Style::default()
         };
@@ -292,7 +288,7 @@ fn draw_progress(f: &mut Frame, app: &App, r: Rect) {
         Gauge::default()
             .ratio(done as f64 / total as f64)
             .label(format!("{done}/{total} · {elapsed:.0}s"))
-            .gauge_style(Style::default().fg(t::SEAL).bg(t::FAINT)),
+            .gauge_style(Style::default().fg(t::accent_c()).bg(t::faint_c())),
         Rect::new(gauge.x + 1, gauge.y + 1, gauge.width.saturating_sub(2), 1),
     );
     let lines: Vec<Line> = app
@@ -309,7 +305,7 @@ fn draw_progress(f: &mut Frame, app: &App, r: Rect) {
                 )
             } else if let Some(s) = p.done {
                 (
-                    Span::styled(" ✓ ", Style::default().fg(t::JADE)),
+                    Span::styled(" ✓ ", Style::default().fg(t::ok())),
                     Span::styled(format!("{s:.1}s · {} blocks", p.blocks), t::muted()),
                 )
             } else {
@@ -319,8 +315,8 @@ fn draw_progress(f: &mut Frame, app: &App, r: Rect) {
                     .map(|i| if i < k { '▰' } else { '▱' })
                     .collect();
                 (
-                    Span::styled(" ◌ ", Style::default().fg(t::GOLD)),
-                    Span::styled(format!("{bar} {s}"), Style::default().fg(t::GOLD)),
+                    Span::styled(" ◌ ", Style::default().fg(t::warn())),
+                    Span::styled(format!("{bar} {s}"), Style::default().fg(t::warn())),
                 )
             };
             Line::from(vec![
@@ -341,7 +337,7 @@ fn draw_output(f: &mut Frame, app: &mut App, r: Rect) {
     let path = app.out_dir.display().to_string();
     f.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled(" ▤ ", Style::default().fg(t::INDIGO)),
+            Span::styled(" ▤ ", Style::default().fg(t::secondary())),
             Span::styled(path, t::title()),
         ])),
         Rect::new(inner.x, inner.y, inner.width, 1),
@@ -393,7 +389,7 @@ fn draw_config(f: &mut Frame, app: &mut App, r: Rect) {
         Line::from(
             app.gpus
                 .iter()
-                .map(|g| Span::styled(format!("◆ {g}  "), Style::default().fg(t::JADE)))
+                .map(|g| Span::styled(format!("◆ {g}  "), Style::default().fg(t::ok())))
                 .collect::<Vec<_>>(),
         )
     };
@@ -509,7 +505,7 @@ fn draw_config(f: &mut Frame, app: &mut App, r: Rect) {
         f.render_widget(
             Paragraph::new(Span::styled(
                 models.join(" · "),
-                Style::default().fg(t::INDIGO),
+                Style::default().fg(t::secondary()),
             ))
             .wrap(Wrap { trim: true }),
             Rect::new(

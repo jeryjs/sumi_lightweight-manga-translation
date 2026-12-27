@@ -28,3 +28,6 @@ model = "gpt-4o-mini"
 [output]
 debug = false        # also write detect/mask/clean debug images  (--debug overrides)
 meta = false         # also write <stem>.json page metadata       (--meta overrides)
+
+[ui]
+theme = "system"     # system (terminal colours) | ai | matcha | sakura | sumi  (--theme, or `t` in the TUI)

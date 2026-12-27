@@ -172,6 +172,12 @@ impl App {
             KeyCode::Char('d') => self.pick_output(),
             KeyCode::Char('s') => self.toggle_server(),
             KeyCode::Char('x') if !self.running() => self.inputs.clear(),
+            KeyCode::Char('t') => {
+                self.status = format!(
+                    "theme: {}  (set [ui] theme in sumi.toml to keep it)",
+                    super::theme::cycle()
+                )
+            }
             KeyCode::Up => self.tree_scroll = self.tree_scroll.saturating_sub(1),
             KeyCode::Down => self.tree_scroll += 1,
             _ => {}

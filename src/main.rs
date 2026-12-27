@@ -42,6 +42,11 @@ struct Cli {
     #[arg(long, short = 'v', global = true)]
     verbose: bool,
 
+    /// TUI colour theme: system (terminal colours), ai, matcha, sakura, sumi
+    /// (default: `[ui].theme` from sumi.toml, else system)
+    #[arg(long, global = true, value_parser = ["system", "ai", "matcha", "sakura", "sumi"])]
+    theme: Option<String>,
+
     #[command(subcommand)]
     command: Option<Command>,
 
@@ -195,6 +200,7 @@ fn run() -> Result<()> {
     if cli.verbose {
         config::set_verbose_override();
     }
+    tui::set_theme(cli.theme.as_deref().unwrap_or(&cfg.ui.theme));
     match cli.command {
         Some(Command::DownloadModels { keys }) => {
             let root = project_root();

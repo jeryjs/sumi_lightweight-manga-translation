@@ -34,6 +34,7 @@ enum Field {
     Model,
     OutDebug,
     OutMeta,
+    Theme,
 }
 
 const FIELDS: &[(Field, &str, &str)] = &[
@@ -50,6 +51,7 @@ const FIELDS: &[(Field, &str, &str)] = &[
     (Field::Model, "translate", "model"),
     (Field::OutDebug, "output", "debug"),
     (Field::OutMeta, "output", "meta"),
+    (Field::Theme, "ui", "theme"),
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -96,6 +98,7 @@ impl Editor {
             Field::Model => c.translate.model.clone(),
             Field::OutDebug => c.output.debug.to_string(),
             Field::OutMeta => c.output.meta.to_string(),
+            Field::Theme => c.ui.theme.clone(),
         }
     }
 
@@ -103,6 +106,7 @@ impl Editor {
         match f {
             Field::Device => Some(&["auto", "cuda", "cpu"]),
             Field::Backend => Some(&["local", "openai"]),
+            Field::Theme => Some(super::theme::THEME_NAMES),
             Field::Verbose | Field::OutDebug | Field::OutMeta => Some(&["false", "true"]),
             _ => None,
         }
@@ -125,6 +129,10 @@ impl Editor {
             Field::Model => c.translate.model = v,
             Field::OutDebug => c.output.debug = v == "true",
             Field::OutMeta => c.output.meta = v == "true",
+            Field::Theme => {
+                super::theme::set(&v);
+                c.ui.theme = v
+            }
         }
         self.dirty = true;
     }
@@ -255,12 +263,12 @@ impl Editor {
         let area = f.area();
         f.render_widget(Block::default().style(t::base()), area);
         let title = Line::from(vec![
-            Span::styled(" 墨 ", Style::default().fg(t::PAPER).bg(t::SEAL)),
+            Span::styled(" 墨 ", t::badge()),
             Span::styled(" sumi config ", t::title()),
             Span::styled(self.path.display().to_string(), t::muted()),
             Span::styled(
                 if self.dirty { "  ● unsaved" } else { "" },
-                Style::default().fg(t::GOLD),
+                Style::default().fg(t::warn()),
             ),
         ]);
         f.render_widget(
@@ -293,9 +301,9 @@ impl Editor {
             let sel = self.sel == i;
             let hov = self.hover == Some(Hit::Row(i));
             let bg = if sel {
-                Style::default().bg(t::PANEL)
+                Style::default().bg(t::panel_bg())
             } else if hov {
-                Style::default().bg(t::FAINT)
+                Style::default().bg(t::faint_c())
             } else {
                 Style::default()
             };
@@ -341,11 +349,14 @@ impl Editor {
                     v = "•".repeat(v.chars().count().min(24));
                 }
                 let (txt, st) = if editing {
-                    (format!("{v}▏"), Style::default().fg(t::PAPER).bg(t::FAINT))
+                    (
+                        format!("{v}▏"),
+                        Style::default().fg(t::text()).bg(t::faint_c()),
+                    )
                 } else if v.is_empty() {
                     ("(default)".to_string(), t::faint())
                 } else {
-                    (v, Style::default().fg(t::INDIGO))
+                    (v, Style::default().fg(t::secondary()))
                 };
                 let mut tw = vw;
                 if *field == Field::GpuMem {

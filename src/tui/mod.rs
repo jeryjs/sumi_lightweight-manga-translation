@@ -28,6 +28,11 @@ use sumi::runtime::DevicePref;
 
 pub use inputs::collect_images;
 
+/// Select the palette by name (`system`, `ai`, `matcha`, `sakura`, `sumi`).
+pub fn set_theme(name: &str) {
+    theme::set(name);
+}
+
 /// True when stdin and stdout are both an interactive terminal.
 pub fn interactive() -> bool {
     std::io::stdin().is_terminal() && stdout().is_terminal()

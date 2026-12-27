@@ -40,7 +40,26 @@ pub struct Config {
     pub runtime: Runtime,
     pub translate: Translate,
     pub output: Output,
+    pub ui: Ui,
 }
+
+/// TUI appearance.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Ui {
+    /// system (terminal colours) | ai | matcha | sakura | sumi  (`--theme` overrides)
+    pub theme: String,
+}
+
+impl Default for Ui {
+    fn default() -> Self {
+        Self {
+            theme: "system".to_string(),
+        }
+    }
+}
+
+pub const THEMES: &[&str] = &["system", "ai", "matcha", "sakura", "sumi"];
 
 /// Extra files written next to each `<stem>-translated.png` (both off by default).
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -123,6 +142,13 @@ impl Config {
             bail!(
                 "translate.backend must be \"local\" or \"openai\" (got {:?})",
                 cfg.translate.backend
+            );
+        }
+        if !THEMES.contains(&cfg.ui.theme.as_str()) {
+            bail!(
+                "ui.theme must be one of {} (got {:?})",
+                THEMES.join(", "),
+                cfg.ui.theme
             );
         }
         if cfg.runtime.gpu_mem_mb < 0.0 || !cfg.runtime.gpu_mem_mb.is_finite() {
@@ -276,6 +302,11 @@ mod tests {
         assert!(Config::parse("[translate]\nbackend = \"deepl\"").is_err());
         assert!(Config::parse("[runtime]\ngpu_mem_mb = -1").is_err());
         assert!(Config::parse("unknown_key = 1").is_err());
+        assert!(Config::parse("[ui]\ntheme = \"neon\"").is_err());
+        assert_eq!(
+            Config::parse("[ui]\ntheme = \"matcha\"").unwrap().ui.theme,
+            "matcha"
+        );
         assert!(Config::parse("[runtime]\nnot_a_field = true").is_err());
     }
 }
