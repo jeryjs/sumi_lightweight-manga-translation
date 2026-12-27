@@ -10,6 +10,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 - Models load in parallel: startup 4.2 s → 1.8 s.
+- Layout masks and SFX detection run alongside detect/OCR/translate: ~18% faster per page.
 
 ## [0.2.6] - 2026-12-27
 ### Added

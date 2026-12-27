@@ -341,70 +341,89 @@ impl Pipeline {
             cb: progress,
         };
 
-        // ---- 1. detection
-        let t0 = Instant::now();
-        let boxes = self.detector.detect(img, opts.conf)?;
-        let dt = t0.elapsed().as_secs_f64();
-        timings.detect = r2(dt);
-        raw.push(("detect", dt));
+        // layout masks + Moji SFX detection only need the source image: run them on a side
+        // thread (GPU) while detect -> OCR -> translate run here (CPU)
+        let want_lm = opts.layout_mask || opts.sfx;
+        let layout_m = self.layout.as_mut().filter(|_| want_lm);
+        let moji_m = self.moji.as_mut().filter(|_| opts.sfx);
+        let sfx_conf = opts.sfx_conf;
+        let (boxes, mut blocks, side_lm, side_mo) = std::thread::scope(|s| -> Result<_> {
+            let side = s.spawn(move || {
+                let lm = layout_m.map(|l| {
+                    let t = Instant::now();
+                    let r = l.predict(img);
+                    (r, t.elapsed().as_secs_f64())
+                });
+                let mo = moji_m.map(|m| m.detect(img, Some(sfx_conf)));
+                (lm, mo)
+            });
+            // ---- 1. detection
+            let t0 = Instant::now();
+            let boxes = self.detector.detect(img, opts.conf)?;
+            let dt = t0.elapsed().as_secs_f64();
+            timings.detect = r2(dt);
+            raw.push(("detect", dt));
 
-        let mut blocks = reading_order(build_blocks(&boxes));
+            let mut blocks = reading_order(build_blocks(&boxes));
 
-        // ---- 2. OCR (manga-ocr, dialogue)
-        let t0 = Instant::now();
-        let crops: Vec<RgbImage> = blocks
-            .iter()
-            .map(|b| {
-                let [x1, y1, x2, y2] = b.union;
-                img.crop(
-                    (x1 - 4).max(0),
-                    (y1 - 4).max(0),
-                    (x2 + 4).min(w as i32),
-                    (y2 + 4).min(h as i32),
-                )
-            })
-            .collect();
-        let texts = self.ocr.recognize_batch(&crops)?;
-        let dt = t0.elapsed().as_secs_f64();
-        timings.ocr = r2(dt);
-        raw.push(("ocr", dt));
-        for (b, o) in blocks.iter_mut().zip(texts.iter()) {
-            b.text = o.text.trim().to_string();
-            b.ocr_conf = ((o.conf as f64 * 1000.0).round() / 1000.0) as f32;
-            // ignore non-Japanese regions (logos, numbers, Latin text) and low-confidence reads
-            if !has_japanese(&b.text) || o.conf < opts.min_ocr_conf {
-                b.text.clear();
-            }
-        }
-
-        // ---- 3. translation (local Fume or OpenAI-compatible endpoint)
-        let t0 = Instant::now();
-        {
-            let to_translate: Vec<usize> = (0..blocks.len())
-                .filter(|&i| !blocks[i].text.is_empty())
+            // ---- 2. OCR (manga-ocr, dialogue)
+            let t0 = Instant::now();
+            let crops: Vec<RgbImage> = blocks
+                .iter()
+                .map(|b| {
+                    let [x1, y1, x2, y2] = b.union;
+                    img.crop(
+                        (x1 - 4).max(0),
+                        (y1 - 4).max(0),
+                        (x2 + 4).min(w as i32),
+                        (y2 + 4).min(h as i32),
+                    )
+                })
                 .collect();
-            if !to_translate.is_empty() {
-                let lines: Vec<String> = to_translate
-                    .iter()
-                    .map(|&i| blocks[i].text.clone())
-                    .collect();
-                let en = self.translator.translate_page(&lines)?;
-                for (i, e) in to_translate.into_iter().zip(en) {
-                    blocks[i].translation = e.trim().to_string();
+            let texts = self.ocr.recognize_batch(&crops)?;
+            let dt = t0.elapsed().as_secs_f64();
+            timings.ocr = r2(dt);
+            raw.push(("ocr", dt));
+            for (b, o) in blocks.iter_mut().zip(texts.iter()) {
+                b.text = o.text.trim().to_string();
+                b.ocr_conf = ((o.conf as f64 * 1000.0).round() / 1000.0) as f32;
+                // ignore non-Japanese regions (logos, numbers, Latin text) and low-confidence reads
+                if !has_japanese(&b.text) || o.conf < opts.min_ocr_conf {
+                    b.text.clear();
                 }
             }
-        }
-        let dt = t0.elapsed().as_secs_f64();
-        timings.translate = r2(dt);
-        raw.push(("translate", dt));
+
+            // ---- 3. translation (local Fume or OpenAI-compatible endpoint)
+            let t0 = Instant::now();
+            {
+                let to_translate: Vec<usize> = (0..blocks.len())
+                    .filter(|&i| !blocks[i].text.is_empty())
+                    .collect();
+                if !to_translate.is_empty() {
+                    let lines: Vec<String> = to_translate
+                        .iter()
+                        .map(|&i| blocks[i].text.clone())
+                        .collect();
+                    let en = self.translator.translate_page(&lines)?;
+                    for (i, e) in to_translate.into_iter().zip(en) {
+                        blocks[i].translation = e.trim().to_string();
+                    }
+                }
+            }
+            let dt = t0.elapsed().as_secs_f64();
+            timings.translate = r2(dt);
+            raw.push(("translate", dt));
+
+            let (side_lm, side_mo) = side
+                .join()
+                .map_err(|_| anyhow::anyhow!("layout/SFX detection thread panicked"))?;
+            Ok((boxes, blocks, side_lm, side_mo))
+        })?;
 
         // ---- 4. glyph-level layout masks (Koharu): SFX filtering + inpaint mask
         let mut lm: Option<LayoutMasks> = None;
-        if (opts.layout_mask || opts.sfx)
-            && let Some(layout) = self.layout.as_mut()
-        {
-            let t0 = Instant::now();
-            match layout.predict(img) {
+        if let Some((res, dt)) = side_lm {
+            match res {
                 Ok(m) => lm = Some(m),
                 Err(e) => {
                     if verbose() {
@@ -412,7 +431,6 @@ impl Pipeline {
                     }
                 }
             }
-            let dt = t0.elapsed().as_secs_f64();
             timings.mask_model = r2(dt);
             raw.push(("mask_model", dt));
         }
@@ -425,11 +443,7 @@ impl Pipeline {
         // ---- 5. SFX: Moji `sfx` class + Koharu filter + Baberu OCR + lexicon/LLM
         if opts.sfx {
             let t0 = Instant::now();
-            let moji = self
-                .moji
-                .as_mut()
-                .context("SFX enabled but Moji detector not loaded")?;
-            let mo = moji.detect(img, Some(opts.sfx_conf))?;
+            let mo = side_mo.context("SFX enabled but Moji detector not loaded")??;
             let dialogue_rects: Vec<BBox> = blocks
                 .iter()
                 .map(|b| b.union)
