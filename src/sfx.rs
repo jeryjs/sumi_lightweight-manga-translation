@@ -392,11 +392,255 @@ fn ink_for(img: &RgbImage, box_: [i32; 4]) -> ([u8; 3], [u8; 3]) {
     }
 }
 
-/// Draw `text` as an in-place SFX inside `box_` (the original was erased from the clean plate).
-/// Vertical boxes (h > 1.3 w) are rotated 90° clockwise so the text reads top-to-bottom.
+/// Look of the erased original SFX, measured by diffing the source page against the clean plate.
+#[derive(Debug, Clone)]
+pub struct SfxLook {
+    /// centre of the oriented box around the strokes
+    pub cx: f32,
+    pub cy: f32,
+    /// reading direction in degrees, y-down (positive = clockwise); 90 = top-to-bottom
+    pub angle: f32,
+    /// extent along / across the reading direction (px)
+    pub len: f32,
+    pub thick: f32,
+    pub fill: [u8; 3],
+    /// outline colour and width (px, in the original) when the original has a visible outline
+    pub outline: Option<([u8; 3], f32)>,
+}
+
+/// Per-channel difference that marks a pixel as erased SFX ink.
+const DIFF_T: i32 = 56;
+
+fn median_rgb(px: &[[u8; 3]]) -> Option<[u8; 3]> {
+    if px.is_empty() {
+        return None;
+    }
+    Some(std::array::from_fn(|k| {
+        let mut v: Vec<u8> = px.iter().map(|p| p[k]).collect();
+        v.sort_unstable();
+        v[v.len() / 2]
+    }))
+}
+
+fn luma3(c: [u8; 3]) -> i32 {
+    RgbImage::luma(c[0], c[1], c[2]) as i32
+}
+
+/// Measure angle, oriented size, centre, fill and outline of the original SFX inside box_.
+/// None when too little of it was erased to measure (caller falls back to the box).
+pub fn measure_sfx(orig: &RgbImage, clean: &RgbImage, box_: [i32; 4]) -> Option<SfxLook> {
+    if orig.w != clean.w || orig.h != clean.h {
+        return None;
+    }
+    let (iw, ih) = (orig.w as i32, orig.h as i32);
+    let pad = 3;
+    let (x1, y1) = ((box_[0] - pad).max(0), (box_[1] - pad).max(0));
+    let (x2, y2) = ((box_[2] + pad).min(iw), (box_[3] + pad).min(ih));
+    let (w, h) = (x2 - x1, y2 - y1);
+    if w < 4 || h < 4 {
+        return None;
+    }
+    let idx = |x: i32, y: i32| ((y - y1) * w + (x - x1)) as usize;
+    let inb = |x: i32, y: i32| x >= x1 && x < x2 && y >= y1 && y < y2;
+    let mut on = vec![false; (w * h) as usize];
+    for y in y1..y2 {
+        for x in x1..x2 {
+            let (p, q) = (
+                orig.pixel(x as usize, y as usize),
+                clean.pixel(x as usize, y as usize),
+            );
+            let d = (0..3)
+                .map(|k| (p[k] as i32 - q[k] as i32).abs())
+                .max()
+                .unwrap_or(0);
+            on[idx(x, y)] = d > DIFF_T;
+        }
+    }
+    // background = unchanged pixels reachable from the border; everything else (strokes plus
+    // the fill they enclose, e.g. white letters inside a black outline on white paper) is glyph
+    let mut bg = vec![false; on.len()];
+    let mut stack: Vec<(i32, i32)> = Vec::new();
+    for x in x1..x2 {
+        stack.push((x, y1));
+        stack.push((x, y2 - 1));
+    }
+    for y in y1..y2 {
+        stack.push((x1, y));
+        stack.push((x2 - 1, y));
+    }
+    while let Some((x, y)) = stack.pop() {
+        let i = idx(x, y);
+        if on[i] || bg[i] {
+            continue;
+        }
+        bg[i] = true;
+        for (nx, ny) in [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)] {
+            if inb(nx, ny) {
+                stack.push((nx, ny));
+            }
+        }
+    }
+    let solid = |x: i32, y: i32| inb(x, y) && !bg[idx(x, y)];
+    let mut pts: Vec<(f32, f32)> = Vec::new();
+    for y in y1..y2 {
+        for x in x1..x2 {
+            if solid(x, y) {
+                pts.push((x as f32 + 0.5, y as f32 + 0.5));
+            }
+        }
+    }
+    if pts.len() < 30 || pts.len() as f32 > 0.9 * (w * h) as f32 {
+        return None;
+    }
+
+    // principal axis = reading direction
+    let n = pts.len() as f32;
+    let (sx, sy) = pts
+        .iter()
+        .fold((0.0f32, 0.0f32), |s, p| (s.0 + p.0, s.1 + p.1));
+    let (mx, my) = (sx / n, sy / n);
+    let (mut sxx, mut syy, mut sxy) = (0.0f32, 0.0f32, 0.0f32);
+    for &(x, y) in &pts {
+        let (dx, dy) = (x - mx, y - my);
+        sxx += dx * dx;
+        syy += dy * dy;
+        sxy += dx * dy;
+    }
+    let (sxx, syy, sxy) = (sxx / n, syy / n, sxy / n);
+    let half = (((sxx - syy) / 2.0).powi(2) + sxy * sxy).sqrt();
+    let (l1, l2) = (
+        (sxx + syy) / 2.0 + half,
+        ((sxx + syy) / 2.0 - half).max(1e-3),
+    );
+    let mut angle = (0.5 * (2.0 * sxy).atan2(sxx - syy)).to_degrees();
+    if (l1 / l2).sqrt() < 1.25 {
+        // blob-shaped: no reliable direction, keep the box's orientation
+        angle = if h as f32 > 1.3 * w as f32 { 90.0 } else { 0.0 };
+    }
+    if angle.abs() >= 80.0 {
+        angle = 90.0;
+    } else if angle.abs() < 4.0 {
+        angle = 0.0;
+    }
+
+    // oriented extents (1st..99th percentile) and the centre of that box
+    let (s, c) = angle.to_radians().sin_cos();
+    let mut us: Vec<f32> = Vec::with_capacity(pts.len());
+    let mut vs: Vec<f32> = Vec::with_capacity(pts.len());
+    for &(x, y) in &pts {
+        let (dx, dy) = (x - mx, y - my);
+        us.push(dx * c + dy * s);
+        vs.push(-dx * s + dy * c);
+    }
+    let pct = |v: &mut Vec<f32>| {
+        v.sort_by(f32::total_cmp);
+        let k = v.len() / 100;
+        (v[k], v[v.len() - 1 - k])
+    };
+    let (ulo, uhi) = pct(&mut us);
+    let (vlo, vhi) = pct(&mut vs);
+    let (um, vm) = ((ulo + uhi) / 2.0, (vlo + vhi) / 2.0);
+    let (cx, cy) = (mx + um * c - vm * s, my + um * s + vm * c);
+
+    // ink: edge pixels vs inner / deep pixels of the glyph
+    let (mut edge, mut inner, mut core) = (Vec::new(), Vec::new(), Vec::new());
+    for y in y1..y2 {
+        for x in x1..x2 {
+            if !solid(x, y) {
+                continue;
+            }
+            let p = orig.pixel(x as usize, y as usize);
+            if [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)]
+                .iter()
+                .any(|&(a, b)| !solid(a, b))
+            {
+                edge.push(p);
+                continue;
+            }
+            inner.push(p);
+            if (-2..=2).all(|dy| (-2..=2).all(|dx| solid(x + dx, y + dy))) {
+                core.push(p);
+            }
+        }
+    }
+    let edge_c = median_rgb(&edge)?;
+    // thin strokes are mostly antialiased edge pixels: take the fill from the strongest ink only
+    // (top 30% by difference from the clean plate)
+    let mut strong: Vec<(i32, [u8; 3])> = Vec::new();
+    for y in y1..y2 {
+        for x in x1..x2 {
+            if solid(x, y) {
+                let (p, q) = (
+                    orig.pixel(x as usize, y as usize),
+                    clean.pixel(x as usize, y as usize),
+                );
+                let d = (0..3)
+                    .map(|k| (p[k] as i32 - q[k] as i32).abs())
+                    .max()
+                    .unwrap_or(0);
+                strong.push((d, p));
+            }
+        }
+    }
+    strong.sort_by_key(|e| std::cmp::Reverse(e.0));
+    strong.truncate((strong.len() * 3 / 10).max(1));
+    let strong_px: Vec<[u8; 3]> = strong.iter().map(|e| e.1).collect();
+    // paper colour under the glyph (clean plate)
+    let mut paper: Vec<[u8; 3]> = Vec::new();
+    for y in y1..y2 {
+        for x in x1..x2 {
+            if solid(x, y) {
+                paper.push(clean.pixel(x as usize, y as usize));
+            }
+        }
+    }
+    let lbg = luma3(median_rgb(&paper).unwrap_or([255; 3]));
+    let strong_c = median_rgb(&strong_px).unwrap_or(edge_c);
+    let le = luma3(edge_c);
+    // a real outline has an edge colour outside the fill..paper range; antialiasing lands between
+    let between = |l: i32, a: i32, b: i32| l >= a.min(b) - 25 && l <= a.max(b) + 25;
+    let core_c = (core.len() >= 20).then(|| median_rgb(&core)).flatten();
+    let outlined = core_c.is_some_and(|c| {
+        let lc = luma3(c);
+        (lc - le).abs() > 60 && !between(le, lc, lbg)
+    });
+    let fill = if outlined {
+        core_c.unwrap_or(strong_c)
+    } else {
+        strong_c
+    };
+    let lf = luma3(fill);
+    let outline = outlined.then(|| {
+        let k = edge
+            .iter()
+            .chain(&inner)
+            .filter(|p| {
+                let l = luma3(**p);
+                (l - le).abs() < (l - lf).abs()
+            })
+            .count();
+        (
+            edge_c,
+            (k as f32 / edge.len().max(1) as f32).clamp(1.0, 8.0),
+        )
+    });
+    Some(SfxLook {
+        cx,
+        cy,
+        angle,
+        len: (uhi - ulo).max(1.0),
+        thick: (vhi - vlo).max(1.0),
+        fill,
+        outline,
+    })
+}
+
+/// Draw text as an in-place SFX. With a measured look it matches the original's angle,
+/// oriented size, centre, fill and outline; without one it fills box_ (90 degrees when tall).
 pub fn typeset_sfx(
     img: &mut RgbImage,
     box_: [i32; 4],
+    look: Option<&SfxLook>,
     text: &str,
     font: &Font,
     uppercase: bool,
@@ -410,10 +654,24 @@ pub fn typeset_sfx(
     } else {
         text.to_string()
     };
-    let vertical = bh > 1.30 * bw;
-
-    let (aw, ah) = (bw * allow_grow, bh * allow_grow);
-    let (avail_w, avail_h) = if vertical { (ah, aw) } else { (aw, ah) };
+    let (cx, cy, angle, avail_w, avail_h) = match look {
+        Some(l) => (
+            l.cx,
+            l.cy,
+            l.angle,
+            l.len * allow_grow,
+            l.thick * allow_grow,
+        ),
+        None => {
+            let (cx, cy) = (((bx1 + bx2) / 2) as f32, ((by1 + by2) / 2) as f32);
+            let (aw, ah) = (bw * allow_grow, bh * allow_grow);
+            if bh > 1.30 * bw {
+                (cx, cy, 90.0, ah, aw)
+            } else {
+                (cx, cy, 0.0, aw, ah)
+            }
+        }
+    };
     let stroke_ratio = 0.10f32;
     let eff_w = avail_w / 1.06;
     let eff_h = avail_h / 1.06;
@@ -447,27 +705,56 @@ pub fn typeset_sfx(
         lines,
         ..
     } = best.expect("at least one candidate");
-    let sw = ((size as f32 * stroke_ratio).round() as u32).max(1);
 
-    let (fill, stroke_fill) = ink_for(img, box_);
-    let colors = TextColors {
-        fill,
-        stroke: Some((stroke_fill, sw)),
+    let (fill, stroke) = match look {
+        Some(l) => {
+            let stroke = match l.outline {
+                Some((col, ow)) => {
+                    let sw = (ow * size as f32 / l.thick).round() as u32;
+                    Some((col, sw.clamp(1, (size / 5).max(1))))
+                }
+                None => {
+                    // no outline in the original: add a thin one only if the fill would vanish
+                    let (bg, _) = img.luma_stats(
+                        bx1.max(0) as usize,
+                        by1.max(0) as usize,
+                        bx2.max(0) as usize,
+                        by2.max(0) as usize,
+                    );
+                    let lf = luma3(l.fill);
+                    ((bg - lf as f32).abs() < 80.0).then(|| {
+                        let c = if lf > 127 { [0, 0, 0] } else { [255, 255, 255] };
+                        (c, ((size as f32 * 0.06).round() as u32).max(1))
+                    })
+                }
+            };
+            (l.fill, stroke)
+        }
+        None => {
+            let (f, s) = ink_for(img, box_);
+            (
+                f,
+                Some((s, ((size as f32 * stroke_ratio).round() as u32).max(1))),
+            )
+        }
     };
+    let colors = TextColors { fill, stroke };
     let mut layer = render_lines_layer(&lines, font, size as f32, lh_, &colors);
-    if vertical {
+    if angle == 90.0 {
         layer = rotate_cw(&layer);
+    } else if angle != 0.0 {
+        layer = crate::typeset::rotate_layer(&layer, angle);
     }
-    let cx = (bx1 + bx2) / 2;
-    let cy = (by1 + by2) / 2;
-    blit_centered(img, &layer, cx, cy);
+    blit_centered(img, &layer, cx.round() as i32, cy.round() as i32);
     Ok(json!({
         "font_size": size,
         "lines": lines,
-        "vertical": vertical,
-        "stroke": sw,
+        "angle": (angle * 10.0).round() / 10.0,
+        "vertical": angle == 90.0,
+        "stroke": stroke.map(|s| s.1),
         "fill": hex_color(fill),
-        "stroke_fill": hex_color(stroke_fill),
+        "stroke_fill": stroke.map(|s| hex_color(s.0)),
+        "measured": look.is_some(),
         "sfx": true,
     }))
 }
@@ -506,5 +793,60 @@ mod tests {
             Some(vec!["WHOOSH".into(), "WHOOSH".into()])
         );
         assert_eq!(split_two_lines("SIGH..."), None);
+    }
+
+    fn bar(
+        w: usize,
+        h: usize,
+        bg: [u8; 3],
+        deg: f32,
+        paint: impl Fn(f32, f32) -> Option<[u8; 3]>,
+    ) -> (RgbImage, RgbImage) {
+        let clean = RgbImage::new(w, h, bg.repeat(w * h));
+        let mut data = bg.repeat(w * h);
+        let (s, c) = deg.to_radians().sin_cos();
+        let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+        for y in 0..h {
+            for x in 0..w {
+                let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
+                if let Some(px) = paint(dx * c + dy * s, -dx * s + dy * c) {
+                    data[(y * w + x) * 3..][..3].copy_from_slice(&px);
+                }
+            }
+        }
+        (RgbImage::new(w, h, data), clean)
+    }
+
+    #[test]
+    fn measures_tilted_sfx() {
+        let (orig, clean) = bar(160, 120, [255; 3], 30.0, |u, v| {
+            (u.abs() < 50.0 && v.abs() < 8.0).then_some([20, 20, 20])
+        });
+        let l = measure_sfx(&orig, &clean, [10, 10, 150, 110]).unwrap();
+        assert!((l.angle - 30.0).abs() < 3.0, "angle {}", l.angle);
+        assert!((l.cx - 80.0).abs() < 2.0 && (l.cy - 60.0).abs() < 2.0);
+        assert!(l.len > 90.0 && l.thick < 20.0);
+        assert!(luma3(l.fill) < 60 && l.outline.is_none());
+    }
+
+    #[test]
+    fn measures_outlined_white_sfx() {
+        let (orig, clean) = bar(120, 60, [128; 3], 0.0, |u, v| {
+            if u.abs() < 37.0 && v.abs() < 7.0 {
+                Some([255, 255, 255])
+            } else if u.abs() < 40.0 && v.abs() < 10.0 {
+                Some([0, 0, 0])
+            } else {
+                None
+            }
+        });
+        let l = measure_sfx(&orig, &clean, [5, 5, 115, 55]).unwrap();
+        assert_eq!(l.angle, 0.0);
+        assert!(luma3(l.fill) > 200);
+        let (col, w) = l.outline.expect("outline");
+        assert!(
+            luma3(col) < 60 && (2.0..=4.5).contains(&w),
+            "outline width {w}"
+        );
     }
 }

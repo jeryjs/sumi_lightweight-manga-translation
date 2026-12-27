@@ -569,9 +569,11 @@ impl Pipeline {
                 let kind = blocks[i].kind;
                 let translation = blocks[i].translation.clone();
                 if kind == Kind::Sfx {
+                    let look = crate::sfx::measure_sfx(img, &clean, blocks[i].union);
                     let fit = typeset_sfx(
                         &mut final_img,
                         blocks[i].union,
+                        look.as_ref(),
                         &translation,
                         &self.sfx_font,
                         opts.uppercase,

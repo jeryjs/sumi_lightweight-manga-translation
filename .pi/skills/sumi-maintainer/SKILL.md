@@ -74,6 +74,5 @@ git push origin vX.Y.Z
 - Running two sumi processes in parallel was ~2.5x slower and filled 12 GB VRAM. Parallel jobs are an open question.
 
 ## Roadmap ideas
-- 0.4.0: SFX at the original angle (free rotation), oriented-box size, colour and outline matched
-  from the original strokes, then curved paths and a choice of SFX fonts.
+- SFX: curved paths and a choice of SFX fonts (angle, size, position, colour, outline done in 0.4.0).
 - Overlap the next page's CPU stages with the current page's GPU stages.

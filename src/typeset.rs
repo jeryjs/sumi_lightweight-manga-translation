@@ -349,6 +349,55 @@ pub fn blit_centered(img: &mut RgbImage, layer: &TextLayer, cx: i32, cy: i32) {
     }
 }
 
+/// Rotate a layer clockwise by deg (y-down) with bilinear sampling on premultiplied alpha.
+pub fn rotate_layer(layer: &TextLayer, deg: f32) -> TextLayer {
+    let (s, c) = deg.to_radians().sin_cos();
+    let (w, h) = (layer.w as f32, layer.h as f32);
+    let nw = (w * c.abs() + h * s.abs()).ceil() as usize + 2;
+    let nh = (w * s.abs() + h * c.abs()).ceil() as usize + 2;
+    let (scx, scy, dcx, dcy) = (w / 2.0, h / 2.0, nw as f32 / 2.0, nh as f32 / 2.0);
+    let get = |x: i32, y: i32| -> [f32; 4] {
+        if x < 0 || y < 0 || x >= layer.w as i32 || y >= layer.h as i32 {
+            return [0.0; 4];
+        }
+        let p = layer.rgba[y as usize * layer.w + x as usize];
+        let a = p[3] as f32 / 255.0;
+        [p[0] as f32 * a, p[1] as f32 * a, p[2] as f32 * a, a]
+    };
+    let mut rgba = vec![[0u8; 4]; nw * nh];
+    for y in 0..nh {
+        for x in 0..nw {
+            let (dx, dy) = (x as f32 + 0.5 - dcx, y as f32 + 0.5 - dcy);
+            let sx = dx * c + dy * s + scx - 0.5;
+            let sy = -dx * s + dy * c + scy - 0.5;
+            let (x0, y0) = (sx.floor(), sy.floor());
+            let (fx, fy) = (sx - x0, sy - y0);
+            let (xi, yi) = (x0 as i32, y0 as i32);
+            let mut acc = [0f32; 4];
+            for (ox, oy, wgt) in [
+                (0, 0, (1.0 - fx) * (1.0 - fy)),
+                (1, 0, fx * (1.0 - fy)),
+                (0, 1, (1.0 - fx) * fy),
+                (1, 1, fx * fy),
+            ] {
+                for (a, v) in acc.iter_mut().zip(get(xi + ox, yi + oy)) {
+                    *a += v * wgt;
+                }
+            }
+            if acc[3] > 0.5 / 255.0 {
+                let ch = |v: f32| (v / acc[3]).round().clamp(0.0, 255.0) as u8;
+                rgba[y * nw + x] = [
+                    ch(acc[0]),
+                    ch(acc[1]),
+                    ch(acc[2]),
+                    (acc[3] * 255.0).round() as u8,
+                ];
+            }
+        }
+    }
+    TextLayer { w: nw, h: nh, rgba }
+}
+
 /// Lettering options for dialogue blocks.
 #[derive(Debug, Clone, Copy)]
 pub struct BlockStyle {
@@ -475,5 +524,18 @@ mod tests {
         assert_eq!(r.rgba[2 * 2 + 1][0], 3);
         // old bottom-left (0,1) -> new (0, 0)
         assert_eq!(r.rgba[0][0], 4);
+    }
+
+    #[test]
+    fn rotate_layer_keeps_ink() {
+        let layer = TextLayer {
+            w: 20,
+            h: 6,
+            rgba: vec![[0, 0, 0, 255]; 120],
+        };
+        let r = rotate_layer(&layer, 30.0);
+        let ink: f32 = r.rgba.iter().map(|p| p[3] as f32 / 255.0).sum();
+        assert!((ink - 120.0).abs() < 6.0, "ink {ink}");
+        assert!(r.w > 20 && r.h > 6);
     }
 }
