@@ -98,12 +98,14 @@ fn agent() -> ureq::Agent {
     )
 }
 
+/// Hugging Face token: `[paths].hf_token` in sumi.toml, else the standard `HF_TOKEN` env var.
 fn hf_token() -> Option<String> {
     crate::config::get()
         .paths
         .hf_token
         .clone()
         .filter(|t| !t.is_empty())
+        .or_else(|| std::env::var("HF_TOKEN").ok().filter(|t| !t.is_empty()))
 }
 
 fn list_repo_files(

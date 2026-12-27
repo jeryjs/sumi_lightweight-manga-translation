@@ -1,13 +1,14 @@
 //! Configuration: an optional `sumi.toml` at the project root (or any file passed with
 //! `--config`). Every field is optional; a missing file or field falls back to the default.
-//! CLI flags override the corresponding config values. No environment variables are used.
+//! CLI flags override the corresponding config values. The only environment variables read are
+//! the standard `HF_TOKEN` (fallback for `[paths].hf_token`) and NVIDIA's `CUDA_PATH`.
 //!
 //! ```toml
 //! [paths]
 //! root = "Y:/manga"            # project root holding models/, assets/, runtime/
 //! ort_dylib = "..."            # default: <root>/runtime/ort/onnxruntime.dll
 //! cudnn_bin = "..."            # default: <root>/runtime/nvidia/cudnn/bin
-//! hf_token = "hf_..."          # optional, only needed for gated/private model repos
+//! hf_token = "hf_..."          # optional (gated/private repos); falls back to $HF_TOKEN
 //!
 //! [runtime]
 //! device = "auto"              # auto | cuda | cpu
@@ -47,7 +48,7 @@ pub struct Paths {
     pub ort_dylib: Option<PathBuf>,
     /// cuDNN bin directory override (default `<root>/runtime/nvidia/cudnn/bin`).
     pub cudnn_bin: Option<PathBuf>,
-    /// Optional Hugging Face token for `download-models`.
+    /// Optional Hugging Face token for `download-models` (falls back to the `HF_TOKEN` env var).
     pub hf_token: Option<String>,
 }
 

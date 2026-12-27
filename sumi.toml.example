@@ -1,5 +1,6 @@
 # sumi configuration — copy to `sumi.toml` (gitignored) and uncomment what you need.
-# Everything is optional; CLI flags override these values. No environment variables are used.
+# Everything is optional; CLI flags override these values. Only the standard HF_TOKEN and
+# CUDA_PATH environment variables are read (no sumi-specific ones).
 
 [paths]
 # Project root holding models/, assets/, runtime/. Default: the executable's directory
@@ -9,7 +10,8 @@
 # ort_dylib = "C:/path/to/onnxruntime.dll"
 # cuDNN bin directory. Default: <root>/runtime/nvidia/cudnn/bin
 # cudnn_bin = "C:/path/to/cudnn/bin"
-# Hugging Face token for `sumi download-models` (only needed for gated/private repos)
+# Hugging Face token for `sumi download-models` (only needed for gated/private repos).
+# When unset, the standard HF_TOKEN environment variable is used.
 # hf_token = "hf_..."
 
 [runtime]

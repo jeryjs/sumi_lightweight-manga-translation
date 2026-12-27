@@ -70,7 +70,8 @@ sumi download-models [KEY...]    # detector, ocr, inpaint, translate, moji-detec
 
 ### Configuration (`sumi.toml`)
 
-There are no environment variables: an optional `sumi.toml` at the project root (or any file
+There are no sumi-specific environment variables (only the standard `HF_TOKEN` and `CUDA_PATH`):
+an optional `sumi.toml` at the project root (or any file
 passed with `--config FILE`) holds the overrides. Every field is optional, missing files or
 fields fall back to the defaults, and CLI flags win over the file. Start from
 `sumi.toml.example` (the real `sumi.toml` is gitignored so it can hold API keys):
@@ -80,7 +81,7 @@ fields fall back to the defaults, and CLI flags win over the file. Start from
 # root = "Y:/manga"        # project root (models/, assets/, runtime/)
 # ort_dylib = "..."        # default: <root>/runtime/ort/onnxruntime.dll
 # cudnn_bin = "..."        # default: <root>/runtime/nvidia/cudnn/bin
-# hf_token = "hf_..."      # only for gated/private model repos (download-models)
+# hf_token = "hf_..."      # gated/private model repos (download-models); falls back to $HF_TOKEN
 
 [runtime]
 device = "auto"            # auto | cuda | cpu          (--device overrides)

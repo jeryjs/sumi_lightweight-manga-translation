@@ -122,7 +122,8 @@ Same 3 pages (423–451 px wide), models loaded once, per-page stage timings:
 Config (`sumi.toml`, see `sumi.toml.example` and README): `[paths]` root / ort_dylib / cudnn_bin /
 hf_token, `[runtime]` device / gpu_mem_mb / verbose, `[translate]` backend / base_url / api_key /
 model. CLI flags (`--config`, `--device`, `--backend`, `--verbose`) override the file.
-`CUDA_PATH` (NVIDIA's standard variable) locates the CUDA Toolkit.
+`CUDA_PATH` (NVIDIA's standard variable) locates the CUDA Toolkit; the standard `HF_TOKEN`
+variable is the fallback when `[paths].hf_token` is unset.
 
 ### With glyph masks + SFX (v1, auto device, 3 pages in one process)
 
