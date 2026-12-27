@@ -21,6 +21,7 @@ pub mod pipeline;
 pub mod runtime;
 pub mod server;
 pub mod sfx;
+pub mod shape;
 pub mod spm;
 pub mod translate;
 pub mod typeset;

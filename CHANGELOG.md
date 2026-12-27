@@ -6,6 +6,15 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.9] - 2026-12-27
+### Changed
+- Bubble text follows the real bubble shape (ovals, bursts, clouds, clipped bubbles), traced from the cleaned page.
+- If a bubble can't be traced, text fits an oval instead of a rectangle.
+- Long words in narrow bubbles hyphenate the way a letterer would (6+ letters, 3+ on each side, never at an apostrophe).
+
+### Fixed
+- Text overflowing tall, narrow bubbles drawn for vertical Japanese.
+
 ## [0.2.8] - 2026-12-27
 ### Added
 - `sumi doctor`: shows detected hardware, the defaults picked for it, and model/runtime status.
@@ -76,7 +85,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 ### Removed
 - Python implementation and `SUMI_*` environment variables.
 
-[Unreleased]: ../../compare/v0.2.8...HEAD
+[Unreleased]: ../../compare/v0.2.9...HEAD
+[0.2.9]: ../../compare/v0.2.8...v0.2.9
 [0.2.8]: ../../compare/v0.2.7...v0.2.8
 [0.2.7]: ../../compare/v0.2.6...v0.2.7
 [0.2.6]: ../../compare/v0.2.5...v0.2.6

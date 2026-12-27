@@ -688,13 +688,41 @@ impl Pipeline {
                     max_size,
                     ..Default::default()
                 };
-                let fit = typeset_block(
-                    &mut final_img,
-                    box_,
-                    &translation,
-                    &self.dialogue_font,
-                    &style,
-                )?;
+                // bubbles: fit to the real interior shape; widened (reflowed) or unmeasurable
+                // bubbles fall back to the rectangle
+                let seed = ((union_[0] + union_[2]) / 2, (union_[1] + union_[3]) / 2);
+                // bubbles: traced interior, else an inscribed oval; rectangle only for free text
+                let traced = bubble.and_then(|b| crate::shape::Shape::from_bubble(&clean, b, seed));
+                if verbose() && bubble.is_some() && traced.is_none() {
+                    eprintln!("[{stem}] block #{i}: bubble outline not traceable, using oval");
+                }
+                // traced interior first; bubbles that cannot take the text fall back to an oval
+                let attempt = |img: &mut RgbImage, sh: &crate::shape::Shape, kind: &str| {
+                    crate::shape::typeset_shape(
+                        img,
+                        sh,
+                        kind,
+                        &translation,
+                        &self.dialogue_font,
+                        &style,
+                    )
+                };
+                let mut shaped = traced.and_then(|sh| attempt(&mut final_img, &sh, "traced"));
+                if shaped.is_none()
+                    && let Some(b) = bubble
+                {
+                    shaped = attempt(&mut final_img, &crate::shape::Shape::ellipse(b), "oval");
+                }
+                let fit = match shaped {
+                    Some(f) => f,
+                    None => typeset_block(
+                        &mut final_img,
+                        box_,
+                        &translation,
+                        &self.dialogue_font,
+                        &style,
+                    )?,
+                };
                 blocks[i].fit = Some(fit);
             }
             if pass == 0 {
