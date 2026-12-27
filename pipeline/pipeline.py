@@ -252,7 +252,7 @@ def process_page(
             x1, y1, x2, y2 = b.union
             pad = int(0.08 * max(x2 - x1, y2 - y1))
             box = (max(0, x1 - pad), max(0, y1 - pad), min(w, x2 + pad), min(h, y2 + pad))
-        typeset_block(final, box, b.translation, font_path, uppercase=uppercase)
+        b.fit = typeset_block(final, box, b.translation, font_path, uppercase=uppercase)
     timings["typeset"] = time.time() - t0
 
     final_path = out_dir / f"{stem}-translated.png"
@@ -274,6 +274,7 @@ def process_page(
                 "bubble": list(b.bubble) if b.bubble else None,
                 "text": b.text,
                 "translation": b.translation,
+                "fit": getattr(b, "fit", None),
             }
             for b in blocks
         ],

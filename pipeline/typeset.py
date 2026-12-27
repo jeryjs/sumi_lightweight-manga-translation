@@ -36,7 +36,7 @@ def wrap_words(text: str, font: ImageFont.FreeTypeFont, max_width: float) -> lis
 
 
 def fit_text(text: str, box_w: float, box_h: float, font_path: str,
-             min_size: int = 7, max_size: int = 140, line_spacing: float = 1.12):
+             min_size: int = 5, max_size: int = 140, line_spacing: float = 1.08):
     """Largest font size (binary search) whose wrapped text fits box_w x box_h."""
     lo, hi = min_size, max_size
     best = None
@@ -69,8 +69,8 @@ def _ink_for_region(img: Image.Image, box: tuple[int, int, int, int]):
 
 
 def typeset_block(img: Image.Image, box: tuple[int, int, int, int], text: str, font_path: str,
-                  uppercase: bool = True, line_spacing: float = 1.12,
-                  min_size: int = 7, max_size: int = 140) -> dict:
+                  uppercase: bool = True, line_spacing: float = 1.08,
+                  min_size: int = 5, max_size: int = 140) -> dict:
     """Draw `text` centred inside `box` on PIL image `img`. Returns info dict."""
     x1, y1, x2, y2 = [int(v) for v in box]
     W, H = max(1, x2 - x1), max(1, y2 - y1)
