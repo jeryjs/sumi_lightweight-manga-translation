@@ -224,7 +224,7 @@ pub fn postprocess(text: &str) -> String {
     out.chars()
         .map(|c| match c as u32 {
             u @ 0x21..=0x7E => char::from_u32(u + 0xFEE0).unwrap_or(c),
-            u if u == 0x20 => '\u{3000}',
+            0x20 => '\u{3000}',
             _ => c,
         })
         .collect()
