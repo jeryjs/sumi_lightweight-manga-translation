@@ -5,12 +5,14 @@
 
 pub mod blocks;
 pub mod detect;
+pub mod detect_moji;
 pub mod fume;
 pub mod image_util;
 pub mod inpaint;
 pub mod layout_mask;
 pub mod mask;
 pub mod ocr;
+pub mod ocr_baberu;
 pub mod runtime;
 pub mod sfx;
 pub mod spm;
