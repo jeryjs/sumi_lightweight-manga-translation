@@ -9,4 +9,6 @@ Custom ONNX pipeline: `pipeline/` + `notes/PIPELINE-MVP.md`.
 .venv/Scripts/python -m pipeline.cli inputs/page01-sailormoon.jpg -o outputs
 # GPU (RTX): onnxruntime-gpu in the venv -> auto uses CUDA for inpaint+translate (~3x faster)
 #   --device auto (default) | cuda | cpu   (env: MT_DEVICE, MT_GPU_MEM_MB)
+# SFX lettering + glyph-level text removal are ON by default:
+#   --no-sfx, --sfx-conf 0.25, --no-layout-mask, --min-ocr-conf 0.5
 ```

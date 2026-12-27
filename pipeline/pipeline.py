@@ -16,8 +16,12 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from .detect import (DetBox, Detector, LABEL_BUBBLE, LABEL_TEXT_BUBBLE, LABEL_TEXT_FREE)
+from .detect_moji import CLS_SFX, MojiDetector
 from .inpaint import LaMaInpainter
+from .layout_mask import KoharuLayout
 from .ocr import MangaOCR
+from .ocr_baberu import BaberuOCR
+from .sfx import SFX_FONT, lookup_sfx, typeset_sfx
 from .translate import make_translator
 from .typeset import typeset_block
 
@@ -30,7 +34,7 @@ class Block:
     boxes: list[tuple[int, int, int, int]]      # text boxes that make up this block
     union: tuple[int, int, int, int]            # union bbox of those text boxes
     bubble: tuple[int, int, int, int] | None    # bubble bbox if inside one
-    kind: str                                   # 'bubble' | 'free'
+    kind: str                                   # 'bubble' | 'free' | 'sfx'
     text: str = ""
     translation: str = ""
     ocr_conf: float = 1.0
@@ -136,11 +140,31 @@ def has_japanese(text: str) -> bool:
     )
 
 
-def build_mask(h: int, w: int, blocks: list[Block], pad_ratio: float = 0.06, dilate_iters: int = 1) -> np.ndarray:
+def build_mask(h: int, w: int, blocks: list[Block], pad_ratio: float = 0.06, dilate_iters: int = 2,
+               glyph_mask: np.ndarray | None = None) -> np.ndarray:
+    """Inpaint mask for every translated block.
+
+    With `glyph_mask` (Koharu text|onomatopoeia pixel mask) only the glyph pixels inside each
+    translated block are erased — the artwork behind free text / SFX (flowers, hair, tones)
+    survives. Blocks where the glyph mask has no usable pixels fall back to padded rectangles.
+    """
     mask = np.zeros((h, w), np.uint8)
     for b in blocks:
         if not b.translation:
             continue
+        if glyph_mask is not None:
+            x1 = min(bx[0] for bx in b.boxes)
+            y1 = min(bx[1] for bx in b.boxes)
+            x2 = max(bx[2] for bx in b.boxes)
+            y2 = max(bx[3] for bx in b.boxes)
+            p = max(3, int(round(pad_ratio * max(x2 - x1, y2 - y1))))
+            rx1, ry1 = max(0, x1 - p), max(0, y1 - p)
+            rx2, ry2 = min(w, x2 + p), min(h, y2 + p)
+            sub = glyph_mask[ry1:ry2, rx1:rx2] > 0
+            if int(sub.sum()) >= 8:
+                view = mask[ry1:ry2, rx1:rx2]
+                view[sub] = 255
+                continue
         for (x1, y1, x2, y2) in b.boxes:
             p = max(3, int(round(pad_ratio * max(x2 - x1, y2 - y1))))
             x1, y1 = max(0, x1 - p), max(0, y1 - p)
@@ -179,6 +203,13 @@ def process_page(
     translator=None,
     device: str | None = None,
     min_ocr_conf: float = 0.5,
+    sfx: bool = True,
+    sfx_font: str = SFX_FONT,
+    sfx_conf: float = 0.25,
+    moji: MojiDetector | None = None,
+    sfx_ocr: BaberuOCR | None = None,
+    layout_mask: bool = True,
+    layout: KoharuLayout | None = None,
 ) -> dict:
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -226,7 +257,82 @@ def process_page(
             b.translation = (e or "").strip()
     timings["translate"] = time.time() - t0
 
-    mask = build_mask(h, w, blocks)
+    # ---- glyph-level layout masks (Koharu): used for SFX filtering AND the inpaint mask
+    lm = None
+    if layout_mask or sfx:
+        if layout is None and KoharuLayout.available():
+            layout = KoharuLayout(device=device)
+        if layout is not None:
+            t0 = time.time()
+            try:
+                lm = layout.predict(img_rgb)
+            except Exception:
+                lm = None
+            timings["mask_model"] = time.time() - t0
+    glyph = lm["glyph"] if (layout_mask and lm is not None) else None
+
+    # ---- SFX (onomatopoeia): Moji `sfx` class + Baberu OCR + SFX lexicon / LLM translation
+    sfx_blocks: list[Block] = []
+    if sfx:
+        t0 = time.time()
+        moji = moji or MojiDetector(device=device)
+        mo = moji.detect(img_rgb, conf=sfx_conf)
+        dialogue_rects = [b.union for b in blocks] + [b.bubble for b in blocks if b.bubble]
+        cands: list[tuple[int, int, int, int]] = []
+        for mb in mo:
+            if mb.label != CLS_SFX:
+                continue
+            box = mb.box
+            x1, y1, x2, y2 = box
+            area = max(1, mb.w * mb.h)
+            if lm is not None:
+                # Koharu separates text/onomatopoeia/bubble pixels: skip anything that is
+                # dialogue (text or inside a bubble), keep free-floating SFX (even one that
+                # sits in a bubble's bounding rectangle corner, like ひそ).
+                sub_text = float(lm["text"][y1:y2, x1:x2].mean()) if area else 0.0
+                sub_bub = float(lm["bubble"][y1:y2, x1:x2].mean()) if area else 0.0
+                if sub_text > 0.05 or sub_bub > 0.5:
+                    continue
+            else:
+                covered = False
+                for ob in dialogue_rects:
+                    ox = max(0, min(x2, ob[2]) - max(x1, ob[0]))
+                    oy = max(0, min(y2, ob[3]) - max(y1, ob[1]))
+                    if ox * oy > 0.35 * area:
+                        covered = True
+                        break
+                if covered:
+                    continue
+            cands.append(box)
+        if cands:
+            sfx_ocr = sfx_ocr or BaberuOCR(device=device)
+            crops = [img_pil.crop((max(0, x1 - 4), max(0, y1 - 4), min(w, x2 + 4), min(h, y2 + 4)))
+                     for (x1, y1, x2, y2) in cands]
+            sfx_texts = sfx_ocr.recognize_batch(crops)
+        else:
+            sfx_texts = []
+        for box, t in zip(cands, sfx_texts):
+            t = (t or "").strip()
+            if has_japanese(t):
+                sfx_blocks.append(Block(boxes=[box], union=box, bubble=None, kind="sfx", text=t))
+        if sfx_blocks and translator is None and backend == "openai":
+            translator = make_translator(backend, device=device)
+        llm = None
+        if sfx_blocks and translator is not None and hasattr(translator, "translate_sfx"):
+            try:
+                llm = translator.translate_sfx([b.text for b in sfx_blocks])
+            except Exception:
+                llm = None
+        for i, b in enumerate(sfx_blocks):
+            t = (llm[i] if llm and i < len(llm) and llm[i] else "").strip()
+            if not t:
+                t = lookup_sfx(b.text) or ""
+            b.translation = t
+        sfx_blocks = [b for b in sfx_blocks if b.translation]
+        blocks = blocks + sfx_blocks
+        timings["sfx"] = time.time() - t0
+
+    mask = build_mask(h, w, blocks, glyph_mask=glyph, dilate_iters=3 if glyph is not None else 2)
     inpainter = inpainter or LaMaInpainter(device=device)
     t0 = time.time()
     clean = inpainter.inpaint(img_rgb, mask)
@@ -240,6 +346,9 @@ def process_page(
 
     for b in blocks:
         if not b.translation:
+            continue
+        if b.kind == "sfx":
+            b.fit = typeset_sfx(final, b.union, b.translation, sfx_font, uppercase=uppercase)
             continue
         # original glyph size (px): median of the short side of the constituent text boxes
         glyph = statistics.median([min(x2 - x1, y2 - y1) for (x1, y1, x2, y2) in b.boxes])
@@ -293,6 +402,16 @@ def process_page(
                     x2 = min(w, x1 + chosen)
             pad = max(2, int(0.04 * min(x2 - x1, y2 - y1)))
             box = (max(0, x1 - pad), max(0, y1 - pad), min(w, x2 + pad), min(h, y2 + pad))
+        # keep dialogue text out of SFX lettering boxes
+        for ob in blocks:
+            if ob.kind != "sfx":
+                continue
+            sr = ob.union
+            if box[0] < sr[2] and sr[0] < box[2] and box[1] < sr[3] and sr[1] < box[3]:
+                if (box[1] + box[3]) / 2.0 < (sr[1] + sr[3]) / 2.0 and sr[1] - box[1] >= 10:
+                    box = (box[0], box[1], box[2], sr[1] - 1)
+                elif box[3] - sr[3] >= 10:
+                    box = (box[0], sr[3] + 1, box[2], box[3])
         b.fit = typeset_block(final, box, b.translation, font_path, uppercase=uppercase, max_size=max_size)
     timings["typeset"] = time.time() - t0
 
@@ -312,6 +431,9 @@ def process_page(
             "ocr": getattr(ocr, "device", "cpu"),
             "inpaint": getattr(inpainter, "device", "cpu"),
             "translate": getattr(translator, "device", "api") if translator is not None else None,
+            "layout": getattr(layout, "device", None) if glyph is not None else None,
+            "moji": getattr(moji, "device", None),
+            "sfx_ocr": getattr(sfx_ocr, "device", None),
         },
         "timings_s": {k: round(v, 2) for k, v in timings.items()},
         "blocks": [

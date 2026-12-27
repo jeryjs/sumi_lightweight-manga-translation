@@ -59,6 +59,11 @@ SPECS = {
             "LICENSE",
         ],
     ),
+    "koharu-layout": dict(
+        repo="erdeneetemp/koharu-layout-highres-onnx",
+        local="koharu-layout",
+        allow=["model.onnx", "LICENSE", "NOTICE"],
+    ),
 }
 
 

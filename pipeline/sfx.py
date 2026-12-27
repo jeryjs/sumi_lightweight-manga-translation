@@ -17,6 +17,7 @@ left untouched rather than replaced with a guess.
 from __future__ import annotations
 
 import math
+import unicodedata
 from pathlib import Path
 
 import jaconv
@@ -102,8 +103,9 @@ _PUNCT_STRIP = "！!？?。、.…‥・♡♥★☆♪〜~ーっんッン「」
 
 
 def _normalise(text: str) -> str:
-    """NFKC, katakana -> hiragana, drop spaces/punctuation/decoration, keep kana+kanji."""
-    t = jaconv.kata2hira(jaconv.z2h(text.strip()))
+    """NFKC (half-width kana -> full-width, full-width punctuation -> ascii), katakana ->
+    hiragana, drop spaces/punctuation/decoration, keep kana + kanji + ー."""
+    t = jaconv.kata2hira(unicodedata.normalize("NFKC", text.strip()))
     out = []
     for ch in t:
         if "\u3040" <= ch <= "\u309f" or "\u4e00" <= ch <= "\u9fff" or ch == "ー":
@@ -151,20 +153,31 @@ def lookup_sfx(text: str) -> str | None:
 # ---------------------------------------------------------------------------
 # Lettering
 # ---------------------------------------------------------------------------
-def _fit_line(text: str, avail_w: float, avail_h: float, font_path: str,
-              min_size: int = 5, max_size: int = 150):
-    """Largest single-line font size whose bounding box fits."""
-    best = None
+def _fit_lines(lines: list[str], avail_w: float, avail_h: float, font_path: str,
+               min_size: int = 5, max_size: int = 150, spacing: float = 1.05):
+    """Largest font size at which all `lines` fit (single or stacked)."""
     for size in range(int(max_size), min_size - 1, -1):
         font = ImageFont.truetype(font_path, size)
-        l, t, r, b = font.getbbox(text)
-        if (r - l) <= avail_w and (b - t) <= avail_h:
-            best = (size, font, (l, t, r, b))
-            break
-    if best is None:
-        font = ImageFont.truetype(font_path, min_size)
-        best = (min_size, font, font.getbbox(text))
-    return best
+        widths, heights = [], []
+        for ln in lines:
+            l, t, r, b = font.getbbox(ln)
+            widths.append(r - l)
+            heights.append(b - t)
+        lh = size * spacing
+        total_h = lh * (len(lines) - 1) + max(heights)
+        if max(widths) <= avail_w and total_h <= avail_h:
+            return size, font, lh
+    font = ImageFont.truetype(font_path, min_size)
+    return min_size, font, min_size * spacing
+
+
+def _split_two_lines(text: str) -> list[str] | None:
+    """Split `text` into 2 balanced word lines (None if a single word)."""
+    words = text.split()
+    if len(words) < 2:
+        return None
+    best = min(range(1, len(words)), key=lambda i: abs(len(" ".join(words[:i])) - len(" ".join(words[i:]))))
+    return [" ".join(words[:best]), " ".join(words[best:])]
 
 
 def _ink_for(img: Image.Image, box) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
@@ -201,28 +214,43 @@ def typeset_sfx(img: Image.Image, box, text: str, font_path: str = SFX_FONT,
         avail_w, avail_h = aw, ah
 
     stroke_ratio = 0.10
-    # account for the stroke in fitting (shrink avail by stroke estimate later via 2 passes)
+    # leave room for the outline
     eff_w = avail_w / 1.06
     eff_h = avail_h / 1.06
-    size, font, (l, tp, r, b) = _fit_line(t, eff_w, eff_h, font_path)
+    # candidate layouts: one line, or two balanced lines if that buys a bigger font
+    candidates = [[t]]
+    two = _split_two_lines(t)
+    if two:
+        candidates.append(two)
+    best = None
+    for cand in candidates:
+        s, f, lh_ = _fit_lines(cand, eff_w, eff_h, font_path)
+        score = (s, -len(cand))          # bigger font wins; ties go to fewer lines
+        if best is None or score > best[0]:
+            best = (score, s, f, lh_, cand)
+    _, size, font, lh_, lines = best
     sw = max(1, int(round(size * stroke_ratio)))
-    tw, th = (r - l), (b - tp)
 
     fill, stroke_fill = _ink_for(img, (x1, y1, x2, y2))
 
     pad = sw + 4
-    lw, lh = tw + 2 * pad, th + 2 * pad
+    widths = [font.getbbox(ln)[2] - font.getbbox(ln)[0] for ln in lines]
+    lw = int(max(widths) + 2 * pad)
+    lh = int(lh_ * (len(lines) - 1) + size + 2 * pad)
     layer = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
-    d.text((lw / 2.0, lh / 2.0), t, font=font, fill=fill + (255,), anchor="mm",
-           stroke_width=sw, stroke_fill=stroke_fill + (255,))
+    y = lh / 2.0 - lh_ * (len(lines) - 1) / 2.0
+    for ln in lines:
+        d.text((lw / 2.0, y), ln, font=font, fill=fill + (255,), anchor="mm",
+               stroke_width=sw, stroke_fill=stroke_fill + (255,))
+        y += lh_
     if vertical:
         layer = layer.rotate(-90, expand=True)
     cx, cy = (bx1 + bx2) // 2, (by1 + by2) // 2
     img.paste(layer, (int(cx - layer.width / 2), int(cy - layer.height / 2)), layer)
     return {
         "font_size": size,
-        "lines": [t],
+        "lines": lines,
         "vertical": vertical,
         "stroke": sw,
         "fill": "#%02x%02x%02x" % fill,

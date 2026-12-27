@@ -185,11 +185,21 @@ class OpenAICompatTranslator:
         "Keep the same array length and order. Reply with ONLY a JSON array of strings, no commentary."
     )
 
-    def translate_page(self, lines: list[str], **_) -> list[str]:
+    SFX_SYSTEM = (
+        "You are a professional manga letterer. Input: a JSON array of Japanese manga sound "
+        "effects / onomatopoeia (possibly slightly garbled OCR). Translate each into the short, "
+        "punchy English sound effect a scanlation would letter, in ALL CAPS "
+        "(e.g. ドキッ -> THUMP!, ビクッ -> FLINCH!, はぁ -> SIGH..., ザワザワ -> MURMUR, "
+        "ぴゅーん -> WHOOSH, スクラップ -> SCRAP). Keep the same array length and order. "
+        "If an item is not readable as a sound effect, return an empty string for it. "
+        "Reply with ONLY a JSON array of strings, no commentary."
+    )
+
+    def _chat(self, system: str, lines: list[str]) -> list[str]:
         payload = {
             "model": self.model,
             "messages": [
-                {"role": "system", "content": self.SYSTEM},
+                {"role": "system", "content": system},
                 {"role": "user", "content": json.dumps(lines, ensure_ascii=False)},
             ],
             "temperature": 0.2,
@@ -212,6 +222,12 @@ class OpenAICompatTranslator:
         if not isinstance(arr, list) or len(arr) != len(lines):
             raise ValueError(f"translator returned {len(arr) if isinstance(arr, list) else '?'} items for {len(lines)} lines")
         return [str(x) for x in arr]
+
+    def translate_page(self, lines: list[str], **_) -> list[str]:
+        return self._chat(self.SYSTEM, lines)
+
+    def translate_sfx(self, lines: list[str], **_) -> list[str]:
+        return self._chat(self.SFX_SYSTEM, lines)
 
 
 def make_translator(backend: str = "local", device: str | None = None):
