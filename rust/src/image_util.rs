@@ -94,7 +94,9 @@ impl RgbImage {
     /// ITU-R 601-2 luma exactly like Pillow's `convert("L")`.
     pub fn to_gray(&self) -> Vec<u8> {
         self.data
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|p| ((p[0] as u32 * 299 + p[1] as u32 * 587 + p[2] as u32 * 114) / 1000) as u8)
             .collect()
     }
