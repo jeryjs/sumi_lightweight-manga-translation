@@ -6,6 +6,14 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-27
+### Added
+- First public release. Windows builds are published on GitHub Releases.
+- Releases are cut by pushing a `v*` tag; a manual workflow run only builds and tests.
+
+### Changed
+- Rust toolchain pinned to 1.101.0 so local and CI builds match.
+
 ## [0.2.9] - 2026-12-27
 ### Changed
 - Bubble text follows the real bubble shape (ovals, bursts, clouds, clipped bubbles), traced from the cleaned page.
@@ -85,7 +93,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 ### Removed
 - Python implementation and `SUMI_*` environment variables.
 
-[Unreleased]: ../../compare/v0.2.9...HEAD
+[Unreleased]: ../../compare/v0.3.0...HEAD
+[0.3.0]: ../../compare/v0.2.9...v0.3.0
 [0.2.9]: ../../compare/v0.2.8...v0.2.9
 [0.2.8]: ../../compare/v0.2.7...v0.2.8
 [0.2.7]: ../../compare/v0.2.6...v0.2.7

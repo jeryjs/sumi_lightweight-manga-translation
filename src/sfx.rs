@@ -310,7 +310,7 @@ fn lookup_norm(n: &str, depth: u32) -> Option<String> {
     }
     let chars: Vec<char> = n.chars().collect();
     // doubled SFX: ドキドキ, ピシューンヒシューン (rendaku: first char differs), わんわん
-    if depth == 0 && chars.len() >= 4 && chars.len() % 2 == 0 {
+    if depth == 0 && chars.len() >= 4 && chars.len().is_multiple_of(2) {
         let half = chars.len() / 2;
         let a: String = chars[..half].iter().collect();
         let b: String = chars[half..].iter().collect();
