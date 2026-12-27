@@ -48,56 +48,92 @@ outputs/              translated pages, JSON + debug artifacts (gitignored)
 
 ```bash
 cargo build --release                 # -> target/release/sumi(.exe)
-target/release/sumi download-models   # fetches the 7 model repos (~1.2 GB) into models/
-target/release/sumi samples/*.jpg -o outputs
+target/release/sumi download-models   # fetches the model stack (~1.2 GB) into models/
+target/release/sumi                   # opens the TUI
 ```
 
-Optional: `cp sumi.toml.example sumi.toml` to configure paths, device, GPU cap or a translator
-endpoint (see [Configuration](#configuration-sumitoml)).
+## TUI
 
-Per page it writes `<stem>-translated.png`, `<stem>.json` (blocks: kind, boxes, OCR text +
-confidence, translation, typeset fit; devices; timings) and `<stem>-01-detect.png`,
-`-02-mask.png`, `-03-clean.png` (unless `--no-debug`).
+Just run `sumi`. Drop pages or a chapter folder on the left pane (or click to browse), pick
+an output folder on the right, adjust device / backend / stages / thresholds, then hit
+**Translate** or press **Ctrl+Enter**. Mouse works everywhere; keys: `o` files, `f` folder,
+`d` output, `s` start/stop API server, `t` cycle theme, `Esc` cancel, `q` quit.
 
-### Flags
+`sumi config` edits `sumi.toml` in the same style (Ctrl+S saves).
+
+## CLI
 
 ```
-sumi [--config FILE] INPUT... [-o OUTDIR] [--backend local|openai] [--conf 0.30]
-     [--no-uppercase] [--no-debug] [--device auto|cuda|cpu] [--min-ocr-conf 0.5]
-     [--no-sfx] [--sfx-conf 0.25] [--no-layout-mask] [--verbose]
-sumi download-models [KEY...]    # detector, ocr, inpaint, translate, moji-detect, baberu-ocr, koharu-layout
+sumi INPUT... [-o OUTDIR]          # files or folders (searched recursively)
+     [--device auto|cuda|cpu] [--backend local|openai]
+     [--conf 0.30] [--sfx-conf 0.25] [--min-ocr-conf 0.5]
+     [--no-sfx] [--no-layout-mask] [--no-uppercase]
+     [--debug] [--meta] [--json] [--theme NAME] [--config FILE] [-v]
+sumi tui [INPUT...]                # TUI with pages pre-loaded
+sumi config                        # edit sumi.toml
+sumi serve [--host 127.0.0.1] [-p 7878]
+sumi download-models [KEY...]
 ```
 
-### Configuration (`sumi.toml`)
+By default each page produces only `<name>-translated.png`. `--debug` adds the
+detect/mask/clean images, `--meta` adds `<name>.json`.
 
-There are no sumi-specific environment variables (only the standard `HF_TOKEN` and `CUDA_PATH`):
-an optional `sumi.toml` at the project root (or any file
-passed with `--config FILE`) holds the overrides. Every field is optional, missing files or
-fields fall back to the defaults, and CLI flags win over the file. Start from
-`sumi.toml.example` (the real `sumi.toml` is gitignored so it can hold API keys):
+### For scripts and agents
+
+`--json` prints one JSON object per page on stdout (logs go to stderr), then a summary line:
+
+```json
+{"ok":true,"secs":2.3,"page":{"output":"...","blocks":[...]}}
+{"ok":false,"input":"bad.jpg","error":"..."}
+{"done":true,"ok":1,"failed":1,"secs":4.1,"out_dir":"outputs"}
+```
+
+Exit codes: `0` ok, `1` fatal error, `2` bad arguments, `3` some pages failed.
+
+### HTTP API (`sumi serve`)
+
+Models load once; pages run one at a time.
+
+- `GET /health`, `GET /v1/info`
+- `POST /v1/translate` with raw image bytes → translated PNG
+  (`?format=json` for metadata; per-request `uppercase`, `sfx`, `layout_mask`, `conf`,
+  `sfx_conf`, `min_ocr_conf`)
+
+```bash
+curl --data-binary @page.jpg localhost:7878/v1/translate -o page-en.png
+```
+
+## Configuration (`sumi.toml`)
+
+Optional, at the project root or via `--config`. CLI flags win. Start from
+`sumi.toml.example` (the real file is gitignored so it can hold API keys):
 
 ```toml
 [paths]
-# root = "Y:/manga"        # project root (models/, assets/, runtime/)
-# ort_dylib = "..."        # default: <root>/runtime/ort/onnxruntime.dll
-# cudnn_bin = "..."        # default: <root>/runtime/nvidia/cudnn/bin
-# hf_token = "hf_..."      # gated/private model repos (download-models); falls back to $HF_TOKEN
+# root, ort_dylib, cudnn_bin
+# hf_token = "hf_..."     # falls back to $HF_TOKEN
 
 [runtime]
-device = "auto"            # auto | cuda | cpu          (--device overrides)
-gpu_mem_mb = 0             # CUDA arena cap in MiB; 0 = no cap
-verbose = false            # model load time, raw timings, non-fatal errors  (--verbose overrides)
+device = "auto"           # auto | cuda | cpu
+gpu_mem_mb = 0            # CUDA arena cap, 0 = none
+threads = 0               # CPU threads per model, 0 = tuned defaults
+verbose = false
 
 [translate]
-backend = "local"          # local (Fume ONNX) | openai (OpenAI-compatible endpoint)
+backend = "local"         # local (Fume) | openai (any OpenAI-compatible endpoint)
 base_url = "https://api.openai.com/v1"
 api_key = ""
 model = "gpt-4o-mini"
+
+[output]
+debug = false
+meta = false
+
+[ui]
+theme = "system"          # system | ai | matcha | sakura | sumi
 ```
 
-Unknown keys and invalid values are rejected with a clear error. The only environment variable
-still read is NVIDIA's standard `CUDA_PATH` (fallback: `C:/Program Files/NVIDIA GPU Computing
-Toolkit/CUDA`) to locate the CUDA Toolkit.
+Only standard env vars are read: `HF_TOKEN` and NVIDIA's `CUDA_PATH`.
 
 ## Models & runtime DLLs
 

@@ -5,12 +5,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+
+## [0.2.7] - 2026-12-27
 ### Added
 - `--json`: one JSON line per page on stdout, logs on stderr. Handy for scripts and agents.
 - Exit codes: 0 ok, 1 error, 2 bad arguments, 3 some pages failed.
 - `[runtime] threads` to set CPU threads per model (0 keeps the tuned defaults).
 
 ### Changed
+- README covers the TUI, `--json`, `serve` and the full config.
 - A broken page no longer stops the batch; the rest still run.
 - Models load in parallel: startup 4.2 s → 1.8 s.
 - Layout masks and SFX detection run alongside detect/OCR/translate: ~18% faster per page.
@@ -61,7 +64,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 ### Removed
 - Python implementation and `SUMI_*` environment variables.
 
-[Unreleased]: ../../compare/v0.2.6...HEAD
+[Unreleased]: ../../compare/v0.2.7...HEAD
+[0.2.7]: ../../compare/v0.2.6...v0.2.7
 [0.2.6]: ../../compare/v0.2.5...v0.2.6
 [0.2.5]: ../../compare/v0.2.4...v0.2.5
 [0.2.4]: ../../compare/v0.2.3...v0.2.4
