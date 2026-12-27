@@ -11,3 +11,4 @@ pub mod mask;
 pub mod ocr;
 pub mod runtime;
 pub mod spm;
+pub mod translate;
