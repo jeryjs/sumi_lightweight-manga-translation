@@ -1,0 +1,10 @@
+# heavy / regenerable
+.venv/
+models/
+__pycache__/
+*.pyc
+outputs/
+
+# os cruft
+.DS_Store
+Thumbs.db
