@@ -15,16 +15,16 @@
 # hf_token = "hf_..."
 
 [runtime]
-device = "auto"       # auto | cuda | cpu  (--device overrides)
+device = "auto"       # auto falls back to cpu without CUDA; auto | cuda | cpu  (--device overrides)
 gpu_mem_mb = 0        # CUDA arena cap in MiB; 0 = no cap
 verbose = false       # model load time, unrounded stage timings, non-fatal errors
 threads = 0          # CPU threads per model; 0 = tuned defaults (more is often slower)
 
 [translate]
 backend = "local"     # local (Fume ONNX) | openai (OpenAI-compatible endpoint)
-base_url = "https://api.openai.com/v1"
-api_key = ""
-model = "gpt-4o-mini"
+base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+api_key = ""              # empty: uses $GEMINI_API_KEY / $GOOGLE_API_KEY
+model = "gemini-3.5-flash-lite"
 
 [output]
 debug = false        # also write detect/mask/clean debug images  (--debug overrides)

@@ -188,6 +188,11 @@ fn find_cuda_bin() -> Option<PathBuf> {
     None
 }
 
+/// CUDA runtime files present (toolkit bin + cuDNN dir)? File checks only, no loading.
+pub fn cuda_runtime_present() -> bool {
+    find_cuda_bin().is_some() && find_cudnn_bin().is_some()
+}
+
 /// Directory with the cuDNN 9 DLLs (`runtime/nvidia/cudnn/bin` or `[paths].cudnn_bin`).
 fn find_cudnn_bin() -> Option<PathBuf> {
     if let Some(d) = &crate::config::get().paths.cudnn_bin {
@@ -354,7 +359,7 @@ pub fn make_session(
     let env = init_runtime()?;
     let model = model.as_ref();
     let threads = match crate::config::get().runtime.threads {
-        0 => threads,
+        0 => crate::hardware::profile().threads(threads),
         n => n,
     };
     if resolve_device(pref, stage) == Device::Cuda {

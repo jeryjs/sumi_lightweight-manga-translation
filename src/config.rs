@@ -11,15 +11,15 @@
 //! hf_token = "hf_..."          # optional (gated/private repos); falls back to $HF_TOKEN
 //!
 //! [runtime]
-//! device = "auto"              # auto | cuda | cpu
+//! device = "auto"              # auto | cuda | cpu (default picked from detected hardware)
 //! gpu_mem_mb = 0               # CUDA arena cap in MiB; 0 = no cap
 //! verbose = false              # model load time, unrounded stage timings, non-fatal errors
 //!
 //! [translate]
 //! backend = "local"            # local (Fume ONNX) | openai (OpenAI-compatible endpoint)
-//! base_url = "https://api.openai.com/v1"
+//! base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
 //! api_key = ""
-//! model = "gpt-4o-mini"
+//! model = "gemini-3.5-flash-lite"
 //!
 //! [output]
 //! debug = false              # also write detect/mask/clean debug images
@@ -124,9 +124,9 @@ impl Default for Translate {
     fn default() -> Self {
         Self {
             backend: "local".to_string(),
-            base_url: "https://api.openai.com/v1".to_string(),
+            base_url: "https://generativelanguage.googleapis.com/v1beta/openai".to_string(),
             api_key: String::new(),
-            model: "gpt-4o-mini".to_string(),
+            model: "gemini-3.5-flash-lite".to_string(),
         }
     }
 }
@@ -259,8 +259,11 @@ mod tests {
         let c = Config::parse("").unwrap();
         assert_eq!(c.runtime.device, "auto");
         assert_eq!(c.translate.backend, "local");
-        assert_eq!(c.translate.model, "gpt-4o-mini");
-        assert_eq!(c.translate.base_url, "https://api.openai.com/v1");
+        assert_eq!(c.translate.model, "gemini-3.5-flash-lite");
+        assert_eq!(
+            c.translate.base_url,
+            "https://generativelanguage.googleapis.com/v1beta/openai"
+        );
         assert!(!c.runtime.verbose);
         assert_eq!(c.runtime.gpu_mem_mb, 0.0);
         assert!(c.paths.root.is_none());

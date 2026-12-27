@@ -121,9 +121,9 @@ verbose = false
 
 [translate]
 backend = "local"         # local (Fume) | openai (any OpenAI-compatible endpoint)
-base_url = "https://api.openai.com/v1"
-api_key = ""
-model = "gpt-4o-mini"
+base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+api_key = ""              # empty: uses $GEMINI_API_KEY / $GOOGLE_API_KEY
+model = "gemini-3.5-flash-lite"
 
 [output]
 debug = false

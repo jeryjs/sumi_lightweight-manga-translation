@@ -80,6 +80,8 @@ enum Command {
     },
     /// Edit sumi.toml in a TUI
     Config,
+    /// Show detected hardware, the defaults picked for it, and model/runtime status
+    Doctor,
     /// Serve the pipeline over a local HTTP API (models load once)
     Serve(ServeArgs),
     /// Download the free ONNX model stack from Hugging Face into `models/`
@@ -174,7 +176,9 @@ impl PipelineArgs {
             min_ocr_conf: self.min_ocr_conf,
             sfx: !self.no_sfx,
             sfx_conf: self.sfx_conf,
-            layout_mask: !self.no_layout_mask,
+            // glyph masks default on only with CUDA (~30 s/page on CPU) unless --device cuda
+            layout_mask: !self.no_layout_mask
+                && (sumi::hardware::profile().layout_mask() || pref == DevicePref::Cuda),
         };
         Ok((opts, pref))
     }
@@ -230,6 +234,7 @@ fn run() -> Result<()> {
             let (opts, pref) = pipe.resolve(cfg)?;
             return tui::run(cfg, opts, pref, out, inputs);
         }
+        Some(Command::Doctor) => return doctor(cfg),
         Some(Command::Config) => {
             return tui::config_editor::run(
                 &config::config_path(cli.config.as_deref()),
@@ -333,5 +338,52 @@ fn print_page(name: &str, info: &PageInfo, dt: f64) -> Result<()> {
             println!("   #{i:<2} [{:6}] (skipped: no japanese text)", b.kind);
         }
     }
+    Ok(())
+}
+
+fn doctor(cfg: &Config) -> Result<()> {
+    let p = sumi::hardware::profile();
+    let root = project_root();
+    let ok = |b: bool| if b { "ok" } else { "MISSING" };
+    println!("sumi {}", env!("CARGO_PKG_VERSION"));
+    println!(
+        "hardware   {} cores, CUDA runtime {}",
+        p.cores,
+        if p.cuda { "found" } else { "not found" }
+    );
+    println!(
+        "profile    {} -> suggested device={} (config: {}), glyph masks {}",
+        p.name(),
+        p.device(),
+        cfg.runtime.device,
+        if p.layout_mask() { "on" } else { "off (CPU)" }
+    );
+    println!(
+        "translate  {} ({} @ {}, key {})",
+        cfg.translate.backend,
+        cfg.translate.model,
+        cfg.translate.base_url,
+        if !cfg.translate.api_key.is_empty()
+            || std::env::var("GEMINI_API_KEY").is_ok()
+            || std::env::var("GOOGLE_API_KEY").is_ok()
+        {
+            "set"
+        } else {
+            "not set"
+        }
+    );
+    println!("root       {}", root.display());
+    for spec in models::SPECS {
+        let d = root.join("models").join(spec.local);
+        println!("model      {:<14} {}", spec.key, ok(d.is_dir()));
+    }
+    println!(
+        "ort        {}",
+        ok(root
+            .join("runtime")
+            .join("ort")
+            .join("onnxruntime.dll")
+            .is_file())
+    );
     Ok(())
 }

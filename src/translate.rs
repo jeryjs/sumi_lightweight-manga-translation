@@ -72,12 +72,24 @@ pub struct OpenAiCompat {
 }
 
 impl OpenAiCompat {
-    /// Build from `[translate]` in `sumi.toml` (defaults: api.openai.com, model gpt-4o-mini).
+    /// Build from `[translate]` in `sumi.toml` (defaults: Gemini OpenAI-compatible endpoint, gemini-3.5-flash-lite;
+    /// empty api_key falls back to $GEMINI_API_KEY / $GOOGLE_API_KEY).
     pub fn from_config() -> Self {
         let t = &crate::config::get().translate;
         Self::new(
             Some(t.base_url.clone()),
-            Some(t.api_key.clone()).filter(|s| !s.is_empty()),
+            Some(t.api_key.clone())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    std::env::var("GEMINI_API_KEY")
+                        .ok()
+                        .filter(|s| !s.is_empty())
+                })
+                .or_else(|| {
+                    std::env::var("GOOGLE_API_KEY")
+                        .ok()
+                        .filter(|s| !s.is_empty())
+                }),
             Some(t.model.clone()).filter(|s| !s.is_empty()),
             Duration::from_secs(120),
         )
@@ -90,14 +102,16 @@ impl OpenAiCompat {
         timeout: Duration,
     ) -> Self {
         let base_url = base_url
-            .unwrap_or_else(|| "https://api.openai.com/v1".to_string())
+            .unwrap_or_else(|| {
+                "https://generativelanguage.googleapis.com/v1beta/openai".to_string()
+            })
             .trim_end_matches('/')
             .to_string();
         let agent = crate::http::agent(Some(timeout), None, None);
         Self {
             base_url,
             api_key: api_key.unwrap_or_default(),
-            model: model.unwrap_or_else(|| "gpt-4o-mini".to_string()),
+            model: model.unwrap_or_else(|| "gemini-3.5-flash-lite".to_string()),
             agent,
         }
     }
@@ -181,7 +195,7 @@ mod tests {
             Duration::from_secs(1),
         );
         assert_eq!(c.base_url, "http://x/v1");
-        assert_eq!(c.model, "gpt-4o-mini");
+        assert_eq!(c.model, "gemini-3.5-flash-lite");
     }
 
     #[test]

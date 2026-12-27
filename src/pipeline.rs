@@ -554,139 +554,160 @@ impl Pipeline {
 
         // ---- 7. lettering
         let mut final_img = clean.clone();
+        // two passes: pass 0 measures the page's typical bubble font size, pass 1 letters with
+        // every block capped relative to it so emphatic / roomy blocks don't balloon
+        let mut font_cap: Option<f64> = None;
         let t0 = Instant::now();
         let wi = w as i32;
         let hi = h as i32;
-        for i in 0..blocks.len() {
-            if blocks[i].translation.is_empty() {
-                continue;
-            }
-            let kind = blocks[i].kind;
-            let translation = blocks[i].translation.clone();
-            if kind == Kind::Sfx {
-                let fit = typeset_sfx(
-                    &mut final_img,
-                    blocks[i].union,
-                    &translation,
-                    &self.sfx_font,
-                    opts.uppercase,
-                    1.15,
-                )?;
-                blocks[i].fit = Some(fit);
-                continue;
-            }
-            let union_ = blocks[i].union;
-            let bubble = blocks[i].bubble;
-            let mut shorts: Vec<f64> = blocks[i]
-                .boxes
-                .iter()
-                .map(|b| (b[2] - b[0]).min(b[3] - b[1]) as f64)
-                .collect();
-            // original glyph size (px): median of the short side of the constituent text boxes
-            let glyph_px = median_f64(&mut shorts);
-            let max_size = py_round(glyph_px * 1.10).max(6) as u32;
-            // neighbour rects: a block's bubble (or union) that must not be overlapped
-            let others: Vec<BBox> = blocks
-                .iter()
-                .enumerate()
-                .filter(|(j, _)| *j != i)
-                .map(|(_, ob)| ob.bubble.unwrap_or(ob.union))
-                .collect();
-            let free_rect = |r: BBox| !others.iter().any(|&o| overlaps(r, o));
-
-            let mut box_: BBox = if let Some(bub) = bubble {
-                let [mut bx1, by1, mut bx2, by2] = bub;
-                let mut bw = bx2 - bx1;
-                let bh = by2 - by1;
-                // horizontal English needs width: reflow tall narrow bubbles, never spilling
-                // into a neighbour block
-                if (bh as f64) > bw as f64 * 1.5 {
-                    let want = wi.min(bw.max((bh as f64 * 0.68) as i32));
-                    let cx = (bx1 + bx2) / 2;
-                    let mut chosen = bw;
-                    let mut cand = want;
-                    while cand > bw {
-                        let nx1 = 0.max(cx - cand / 2);
-                        let nx2 = wi.min(nx1 + cand);
-                        if free_rect([nx1, by1, nx2, by2]) {
-                            chosen = cand;
-                            break;
-                        }
-                        cand -= 4;
-                    }
-                    if chosen > bw {
-                        bx1 = 0.max(cx - chosen / 2);
-                        bx2 = wi.min(bx1 + chosen);
-                        bw = bx2 - bx1;
-                    }
-                }
-                let (insx, insy) = (0.05f64, 0.07f64);
-                [
-                    (bx1 as f64 + insx * bw as f64) as i32,
-                    (by1 as f64 + insy * bh as f64) as i32,
-                    (bx2 as f64 - insx * bw as f64) as i32,
-                    (by2 as f64 - insy * bh as f64) as i32,
-                ]
-            } else {
-                let [mut x1, y1, mut x2, y2] = union_;
-                let bw0 = x2 - x1;
-                let bh0 = y2 - y1;
-                if (bh0 as f64) > bw0 as f64 * 1.5 {
-                    let want = wi.min((bh0 as f64 * 0.68) as i32);
-                    let cx = (x1 + x2) / 2;
-                    let mut chosen = bw0;
-                    let mut cand = want;
-                    while cand > bw0 {
-                        let nx1 = 0.max(cx - cand / 2);
-                        let nx2 = wi.min(nx1 + cand);
-                        if free_rect([nx1, y1, nx2, y2]) {
-                            chosen = cand;
-                            break;
-                        }
-                        cand -= 4;
-                    }
-                    if chosen > bw0 {
-                        x1 = 0.max(cx - chosen / 2);
-                        x2 = wi.min(x1 + chosen);
-                    }
-                }
-                let pad = 2.max((0.04 * ((x2 - x1).min(y2 - y1) as f64)) as i32);
-                [
-                    0.max(x1 - pad),
-                    0.max(y1 - pad),
-                    wi.min(x2 + pad),
-                    hi.min(y2 + pad),
-                ]
-            };
-            // keep dialogue text out of SFX lettering boxes
-            for ob in blocks.iter() {
-                if ob.kind != Kind::Sfx {
+        for pass in 0..2 {
+            final_img = clean.clone();
+            for i in 0..blocks.len() {
+                if blocks[i].translation.is_empty() {
                     continue;
                 }
-                let sr = ob.union;
-                if box_[0] < sr[2] && sr[0] < box_[2] && box_[1] < sr[3] && sr[1] < box_[3] {
-                    if ((box_[1] + box_[3]) as f64) / 2.0 < ((sr[1] + sr[3]) as f64) / 2.0
-                        && sr[1] - box_[1] >= 10
-                    {
-                        box_[3] = sr[1] - 1;
-                    } else if box_[3] - sr[3] >= 10 {
-                        box_[1] = sr[3] + 1;
+                let kind = blocks[i].kind;
+                let translation = blocks[i].translation.clone();
+                if kind == Kind::Sfx {
+                    let fit = typeset_sfx(
+                        &mut final_img,
+                        blocks[i].union,
+                        &translation,
+                        &self.sfx_font,
+                        opts.uppercase,
+                        1.15,
+                    )?;
+                    blocks[i].fit = Some(fit);
+                    continue;
+                }
+                let union_ = blocks[i].union;
+                let bubble = blocks[i].bubble;
+                let mut shorts: Vec<f64> = blocks[i]
+                    .boxes
+                    .iter()
+                    .map(|b| (b[2] - b[0]).min(b[3] - b[1]) as f64)
+                    .collect();
+                // original glyph size (px): median of the short side of the constituent text boxes
+                let glyph_px = median_f64(&mut shorts);
+                let mut max_size = py_round(glyph_px * 1.10).max(6) as u32;
+                if let Some(c) = font_cap {
+                    let k = if bubble.is_some() { 1.35 } else { 1.2 };
+                    max_size = max_size.min(py_round(c * k).max(6) as u32);
+                }
+                // neighbour rects: a block's bubble (or union) that must not be overlapped
+                let others: Vec<BBox> = blocks
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, _)| *j != i)
+                    .map(|(_, ob)| ob.bubble.unwrap_or(ob.union))
+                    .collect();
+                let free_rect = |r: BBox| !others.iter().any(|&o| overlaps(r, o));
+
+                let mut box_: BBox = if let Some(bub) = bubble {
+                    let [mut bx1, by1, mut bx2, by2] = bub;
+                    let mut bw = bx2 - bx1;
+                    let bh = by2 - by1;
+                    // horizontal English needs width: reflow tall narrow bubbles, never spilling
+                    // into a neighbour block
+                    if (bh as f64) > bw as f64 * 1.5 {
+                        let want = wi.min(bw.max((bh as f64 * 0.68) as i32));
+                        let cx = (bx1 + bx2) / 2;
+                        let mut chosen = bw;
+                        let mut cand = want;
+                        while cand > bw {
+                            let nx1 = 0.max(cx - cand / 2);
+                            let nx2 = wi.min(nx1 + cand);
+                            if free_rect([nx1, by1, nx2, by2]) {
+                                chosen = cand;
+                                break;
+                            }
+                            cand -= 4;
+                        }
+                        if chosen > bw {
+                            bx1 = 0.max(cx - chosen / 2);
+                            bx2 = wi.min(bx1 + chosen);
+                            bw = bx2 - bx1;
+                        }
+                    }
+                    let (insx, insy) = (0.05f64, 0.07f64);
+                    [
+                        (bx1 as f64 + insx * bw as f64) as i32,
+                        (by1 as f64 + insy * bh as f64) as i32,
+                        (bx2 as f64 - insx * bw as f64) as i32,
+                        (by2 as f64 - insy * bh as f64) as i32,
+                    ]
+                } else {
+                    let [mut x1, y1, mut x2, y2] = union_;
+                    let bw0 = x2 - x1;
+                    let bh0 = y2 - y1;
+                    if (bh0 as f64) > bw0 as f64 * 1.5 {
+                        let want = wi.min((bh0 as f64 * 0.68) as i32);
+                        let cx = (x1 + x2) / 2;
+                        let mut chosen = bw0;
+                        let mut cand = want;
+                        while cand > bw0 {
+                            let nx1 = 0.max(cx - cand / 2);
+                            let nx2 = wi.min(nx1 + cand);
+                            if free_rect([nx1, y1, nx2, y2]) {
+                                chosen = cand;
+                                break;
+                            }
+                            cand -= 4;
+                        }
+                        if chosen > bw0 {
+                            x1 = 0.max(cx - chosen / 2);
+                            x2 = wi.min(x1 + chosen);
+                        }
+                    }
+                    let pad = 2.max((0.04 * ((x2 - x1).min(y2 - y1) as f64)) as i32);
+                    [
+                        0.max(x1 - pad),
+                        0.max(y1 - pad),
+                        wi.min(x2 + pad),
+                        hi.min(y2 + pad),
+                    ]
+                };
+                // keep dialogue text out of SFX lettering boxes
+                for ob in blocks.iter() {
+                    if ob.kind != Kind::Sfx {
+                        continue;
+                    }
+                    let sr = ob.union;
+                    if box_[0] < sr[2] && sr[0] < box_[2] && box_[1] < sr[3] && sr[1] < box_[3] {
+                        if ((box_[1] + box_[3]) as f64) / 2.0 < ((sr[1] + sr[3]) as f64) / 2.0
+                            && sr[1] - box_[1] >= 10
+                        {
+                            box_[3] = sr[1] - 1;
+                        } else if box_[3] - sr[3] >= 10 {
+                            box_[1] = sr[3] + 1;
+                        }
                     }
                 }
+                let style = BlockStyle {
+                    uppercase: opts.uppercase,
+                    max_size,
+                    ..Default::default()
+                };
+                let fit = typeset_block(
+                    &mut final_img,
+                    box_,
+                    &translation,
+                    &self.dialogue_font,
+                    &style,
+                )?;
+                blocks[i].fit = Some(fit);
             }
-            let style = BlockStyle {
-                uppercase: opts.uppercase,
-                max_size,
-                ..Default::default()
-            };
-            let fit = typeset_block(
-                &mut final_img,
-                box_,
-                &translation,
-                &self.dialogue_font,
-                &style,
-            )?;
-            blocks[i].fit = Some(fit);
+            if pass == 0 {
+                let mut sizes: Vec<f64> = blocks
+                    .iter()
+                    .filter(|b| b.kind != Kind::Sfx && b.bubble.is_some())
+                    .filter_map(|b| b.fit.as_ref()?.get("font_size")?.as_f64())
+                    .collect();
+                if sizes.is_empty() {
+                    break;
+                }
+                font_cap = Some(median_f64(&mut sizes));
+            }
         }
         let dt = t0.elapsed().as_secs_f64();
         timings.typeset = r2(dt);

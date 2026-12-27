@@ -6,6 +6,18 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-27
+### Added
+- `sumi doctor`: shows detected hardware, the defaults picked for it, and model/runtime status.
+- Hardware-aware defaults: glyph masks only on by default with CUDA, thread counts capped at your core count.
+- `GEMINI_API_KEY` / `GOOGLE_API_KEY` are used when `[translate] api_key` is empty.
+
+### Changed
+- Default API translator is Gemini (`gemini-3.5-flash-lite` via Google's OpenAI-compatible endpoint).
+
+### Fixed
+- Oversized lettering: blocks are now capped relative to the page's typical bubble font size.
+
 ## [0.2.7] - 2026-12-27
 ### Added
 - `--json`: one JSON line per page on stdout, logs on stderr. Handy for scripts and agents.
@@ -64,7 +76,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 ### Removed
 - Python implementation and `SUMI_*` environment variables.
 
-[Unreleased]: ../../compare/v0.2.7...HEAD
+[Unreleased]: ../../compare/v0.2.8...HEAD
+[0.2.8]: ../../compare/v0.2.7...v0.2.8
 [0.2.7]: ../../compare/v0.2.6...v0.2.7
 [0.2.6]: ../../compare/v0.2.5...v0.2.6
 [0.2.5]: ../../compare/v0.2.4...v0.2.5
