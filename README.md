@@ -7,4 +7,6 @@ Custom ONNX pipeline: `pipeline/` + `notes/PIPELINE-MVP.md`.
 ```bash
 .venv/Scripts/python -m pipeline.download_models   # ~760 MB into models/
 .venv/Scripts/python -m pipeline.cli inputs/page01-sailormoon.jpg -o outputs
+# GPU (RTX): onnxruntime-gpu in the venv -> auto uses CUDA for inpaint+translate (~3x faster)
+#   --device auto (default) | cuda | cpu   (env: MT_DEVICE, MT_GPU_MEM_MB)
 ```

@@ -1,7 +1,9 @@
 # Custom fast pipeline — MVP (v0)
 
 Location: `Y:/All-Projects/.playground/manga-translate-lab/`
-Everything local, ONNX, CPU-first. Python venv: `.venv/` (uv, Python 3.13).
+Everything local, ONNX. CPU-first with CUDA acceleration (RTX 5070 Ti Laptop via
+`onnxruntime-gpu`): `--device auto` (default) puts the stages that gain on GPU on GPU
+(inpaint, translate) and keeps latency-bound ones on CPU. Python venv: `.venv/` (uv, Python 3.13).
 
 ## Run
 
@@ -13,6 +15,8 @@ cd Y:/All-Projects/.playground/manga-translate-lab
 # swap translator to any OpenAI-compatible endpoint:
 #   set MT_BASE_URL=https://.../v1  MT_API_KEY=...  MT_MODEL=...
 .venv/Scripts/python -m pipeline.cli inputs/page01-sailormoon.jpg -o outputs --backend openai
+# device: --device auto (default; CUDA for inpaint+translate when available) | cuda (force all) | cpu
+.venv/Scripts/python -m pipeline.cli inputs/*.jpg -o outputs --device cuda
 ```
 
 Outputs (per page, in `outputs/`):
@@ -54,16 +58,37 @@ img -> Detector.detect -> build_blocks (text boxes grouped by bubble / proximity
   stroke; dark -> white + black stroke.
 - Font: `assets/fonts/anime_ace.ttf` (classic manga lettering font).
 
-## Measured (CPU, 423–451 px wide inputs, 8-core-ish laptop CPU busy with other apps)
+## Measured on RTX 5070 Ti Laptop (CUDA 13.5 + cuDNN 9.29, onnxruntime-gpu 1.32.0)
 
-| page | total | detect | ocr | translate | inpaint | typeset |
+Same 3 pages (423–451 px wide), models loaded once, per-page stage timings:
+
+| page | cpu total | auto total | detect (cpu) | ocr (cpu, 8 thr) | translate cpu→gpu | inpaint cpu→gpu |
 |---|---|---|---|---|---|---|
-| page01-sailormoon | 14.9 s | 0.35 | 9.84 | 1.24 | 3.0 | 0.04 |
-| page02-toradora | 8.7 s | 0.33 | 2.04 | 2.01 | 3.75 | 0.22 |
-| page03-kon4koma | 6.8 s | 0.53 | 1.85 | 1.44 | 2.85 | 0.03 |
+| page01-sailormoon | 3.0 s | **1.7 s** | 0.11 | 0.45 | 0.56 → 0.25 | 1.84 → 0.36 |
+| page02-toradora | 3.3 s | **1.2 s** | 0.10 | 0.55 | 0.69 → 0.25 | 1.88 → 0.21 |
+| page03-kon4koma | 3.3 s | **1.0 s** | 0.10 | 0.52 | 0.70 → 0.21 | 1.90 → 0.17 |
 
-(First run includes model load/ORT graph optimisation; page01 OCR was slower because one long
-free-text block ran to the 150-token cap.)
+- **auto ≈ 2.6–3.2× faster per page** than CPU-only; wall time for 3 pages incl. model load: 13 s → 8 s.
+- GPU wins: **LaMa inpaint ~8–9×** (1.9 s → 0.2 s), **Fume translate ~2.5×** (0.7 s → 0.25 s).
+- No GPU gain (by design `auto` keeps them on CPU): detector (0.1 s; CUDA same speed and float
+  rounding flips borderline boxes), manga-ocr (int8 graphs, decode loop latency-bound; 8 CPU
+  threads beat CUDA: 0.56 s vs ~0.9 s).
+- VRAM: ~1.3 GB after loading all models, ~2.4 GB peak (12 GB card; fine alongside a game).
+- `--device cuda` forces all stages on CUDA (works; ~4.5 s/3 pages vs 3.9 s for auto because
+  detector/OCR don't gain); `--device cpu` = CPU only.
+- GPU float rounding changes a few beam-search wordings (6/35 lines differ subtly, both valid)
+  and borderline detector boxes if forced CUDA; `auto` keeps detector/OCR deterministic.
+- CPU-only baseline (threads=8) ≈ 3.0–3.3 s/page; earlier CPU numbers (6.8–14.9 s) were before
+  OCR batching/decode fixes and with the laptop busy.
+
+### Enabling GPU on a fresh machine
+```bash
+# CUDA 13.x runtime + cuDNN 9 must be visible; the venv-local wheels are enough:
+uv pip install --python .venv "onnxruntime-gpu[cuda,cudnn]==1.32.0"
+# ort_utils.setup_dll_dirs() adds site-packages/nvidia/*/bin and CUDA toolkit bin/x64 to the DLL path
+.venv/Scripts/python -m pipeline.cli inputs/*.jpg -o outputs        # auto-detects CUDA
+```
+`MT_DEVICE=cpu|cuda` env overrides the flag; `MT_GPU_MEM_MB` caps the CUDA arena.
 
 ## What works (vs baselines)
 - Bubble text: detection + OCR + clean erase + readable lettering, no hyphen splits — on par with
@@ -71,8 +96,7 @@ free-text block ran to the 150-token cap.)
 - Free-floating text outside bubbles IS detected and translated (both baselines left most of it
   in Japanese on page 1/2).
 - Clean plate is solid (no text residue, screentone/art preserved by manga-LaMa).
-- Fully local, ~760 MB models, seconds per page on CPU; 5070 Ti mode optional (needs
-  onnxruntime-gpu; the GPU was busy with the game during this test).
+- Fully local, ~760 MB models, ~1–2 s/page on RTX 5070 Ti (auto CUDA), ~3 s/page CPU-only.
 
 ## Known gaps / next iterations
 1. **SFX lettering** — painted sound effects that the detector misses or OCR can't read are
@@ -96,6 +120,7 @@ free-text block ran to the 150-token cap.)
 ```
 pipeline/
   download_models.py   fetch HF models into models/
+  ort_utils.py         ONNX Runtime session factory: CUDA EP + DLL setup + stage-aware device policy
   detect.py            RT-DETR-v2 ONNX wrapper (DetBox)
   ocr.py               MangaOCR ONNX wrapper (batch greedy decode, 150 token cap)
   translate.py         FumeTranslator (local, page mode) + OpenAICompatTranslator
