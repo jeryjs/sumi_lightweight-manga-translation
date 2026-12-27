@@ -18,6 +18,7 @@ pub mod ocr;
 pub mod ocr_baberu;
 pub mod pipeline;
 pub mod runtime;
+pub mod server;
 pub mod sfx;
 pub mod spm;
 pub mod translate;

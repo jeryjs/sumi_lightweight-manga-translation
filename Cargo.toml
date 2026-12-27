@@ -27,6 +27,7 @@ ab_glyph = "0.2"
 unicode-normalization = "0.1"
 unicode-general-category = "1"
 tokenizers = { version = "1.0", default-features = false, features = ["convert", "unigram"] }
+tiny_http = "0.12"
 
 [profile.release]
 opt-level = 3

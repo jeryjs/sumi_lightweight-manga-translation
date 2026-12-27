@@ -27,7 +27,7 @@ const DIALOGUE_FONT: &str = "assets/fonts/anime_ace.ttf";
 const SFX_FONT: &str = "assets/fonts/Bangers-Regular.ttf";
 
 /// Per-page processing options (the CLI flags).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct PipelineOptions {
     pub debug: bool,
     pub backend: String,
@@ -316,7 +316,7 @@ impl Pipeline {
 
         // ---- 1. detection
         let t0 = Instant::now();
-        let boxes = self.detector.detect(&img, opts.conf)?;
+        let boxes = self.detector.detect(img, opts.conf)?;
         let dt = t0.elapsed().as_secs_f64();
         timings.detect = r2(dt);
         raw.push(("detect", dt));
@@ -377,7 +377,7 @@ impl Pipeline {
             && let Some(layout) = self.layout.as_mut()
         {
             let t0 = Instant::now();
-            match layout.predict(&img) {
+            match layout.predict(img) {
                 Ok(m) => lm = Some(m),
                 Err(e) => {
                     if verbose() {
@@ -402,7 +402,7 @@ impl Pipeline {
                 .moji
                 .as_mut()
                 .context("SFX enabled but Moji detector not loaded")?;
-            let mo = moji.detect(&img, Some(opts.sfx_conf))?;
+            let mo = moji.detect(img, Some(opts.sfx_conf))?;
             let dialogue_rects: Vec<BBox> = blocks
                 .iter()
                 .map(|b| b.union)
@@ -506,7 +506,7 @@ impl Pipeline {
             glyph,
         );
         let t0 = Instant::now();
-        let clean = self.inpainter.inpaint(&img, &mask)?;
+        let clean = self.inpainter.inpaint(img, &mask)?;
         let dt = t0.elapsed().as_secs_f64();
         timings.inpaint = r2(dt);
         raw.push(("inpaint", dt));

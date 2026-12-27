@@ -1,8 +1,10 @@
 //! `sumi` CLI:
-//!   sumi [--config FILE] INPUT... [-o OUTDIR] [--backend local|openai] [--conf 0.30]
-//!        [--no-uppercase] [--no-debug] [--device auto|cuda|cpu] [--min-ocr-conf 0.5]
-//!        [--no-sfx] [--sfx-conf 0.25] [--no-layout-mask] [--verbose]
+//!   sumi [--config FILE] [-v] INPUT... [-o OUTDIR] [PIPELINE FLAGS]
+//!   sumi serve [--host 127.0.0.1] [--port 7878] [--threads 4] [PIPELINE FLAGS]
 //!   sumi download-models [KEY...]
+//!
+//! PIPELINE FLAGS: --backend local|openai, --device auto|cuda|cpu, --conf 0.30,
+//!   --min-ocr-conf 0.5, --sfx-conf 0.25, --no-sfx, --no-layout-mask, --no-uppercase, --no-debug
 //!
 //! Defaults for `--device` and `--backend` (and paths, GPU cap, translator endpoint) come from
 //! `sumi.toml` at the project root; CLI flags override the config.
@@ -14,10 +16,11 @@ use std::time::Instant;
 use anyhow::{Result, anyhow};
 use clap::{Args, Parser, Subcommand};
 
-use sumi::config;
+use sumi::config::{self, Config};
 use sumi::models;
 use sumi::pipeline::{PageInfo, Pipeline, PipelineOptions, default_out_dir};
 use sumi::runtime::{DevicePref, project_root};
+use sumi::server::{self, ServeOptions};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -30,14 +33,30 @@ struct Cli {
     /// config file (default: `<root>/sumi.toml` when present)
     #[arg(long, global = true)]
     config: Option<PathBuf>,
+
+    /// print model load time, unrounded stage timings and non-fatal errors
+    #[arg(long, short = 'v', global = true)]
+    verbose: bool,
+
     #[command(subcommand)]
     command: Option<Command>,
+
+    /// input page images (JPEG or PNG)
+    #[arg(required = true)]
+    inputs: Vec<PathBuf>,
+
+    /// output directory
+    #[arg(short = 'o', long = "out")]
+    out: Option<PathBuf>,
+
     #[command(flatten)]
-    run: RunArgs,
+    pipe: PipelineArgs,
 }
 
 #[derive(Subcommand, Debug)]
 enum Command {
+    /// Serve the pipeline over a local HTTP API (models load once)
+    Serve(ServeArgs),
     /// Download the free ONNX model stack from Hugging Face into `models/`
     DownloadModels {
         /// only fetch these models: detector, ocr, inpaint, translate, moji-detect,
@@ -47,23 +66,55 @@ enum Command {
 }
 
 #[derive(Args, Debug)]
-struct RunArgs {
-    /// input page images (JPEG or PNG)
-    #[arg(required = true)]
-    inputs: Vec<PathBuf>,
+struct ServeArgs {
+    /// address to bind (use 0.0.0.0 to expose on the network)
+    #[arg(long, default_value = "127.0.0.1")]
+    host: String,
 
-    /// output directory
-    #[arg(short = 'o', long = "out")]
-    out: Option<PathBuf>,
+    /// port to listen on
+    #[arg(long, short = 'p', default_value_t = 7878)]
+    port: u16,
 
+    /// HTTP worker threads (pages still run one at a time)
+    #[arg(long, default_value_t = 4)]
+    threads: usize,
+
+    #[command(flatten)]
+    pipe: PipelineArgs,
+}
+
+/// Pipeline flags shared by the batch run and `serve`.
+#[derive(Args, Debug)]
+struct PipelineArgs {
     /// translation backend: local fume translator or any OpenAI-compatible endpoint
     /// (default: `[translate].backend` from sumi.toml, else local)
     #[arg(long, value_parser = ["local", "openai"])]
     backend: Option<String>,
 
+    /// onnxruntime device: auto (CUDA where it helps), cuda, or cpu
+    /// (default: `[runtime].device` from sumi.toml, else auto)
+    #[arg(long, value_parser = ["auto", "cuda", "cpu"])]
+    device: Option<String>,
+
     /// detector confidence threshold
     #[arg(long, default_value_t = 0.30)]
     conf: f32,
+
+    /// drop blocks whose mean OCR token probability is below this
+    #[arg(long, default_value_t = 0.5)]
+    min_ocr_conf: f32,
+
+    /// Moji SFX detector confidence threshold
+    #[arg(long, default_value_t = 0.25)]
+    sfx_conf: f32,
+
+    /// disable SFX (onomatopoeia) detection, translation and lettering
+    #[arg(long)]
+    no_sfx: bool,
+
+    /// disable Koharu glyph masks (fall back to rectangle inpaint masks)
+    #[arg(long)]
+    no_layout_mask: bool,
 
     /// keep translation casing instead of ALL CAPS comic style
     #[arg(long)]
@@ -72,31 +123,30 @@ struct RunArgs {
     /// skip debug artifacts (detect/mask/clean plate)
     #[arg(long)]
     no_debug: bool,
+}
 
-    /// onnxruntime device: auto (CUDA where it helps), cuda, or cpu
-    /// (default: `[runtime].device` from sumi.toml, else auto)
-    #[arg(long, value_parser = ["auto", "cuda", "cpu"])]
-    device: Option<String>,
-
-    /// drop blocks whose mean OCR token probability is below this (default 0.5)
-    #[arg(long, default_value_t = 0.5)]
-    min_ocr_conf: f32,
-
-    /// disable SFX (onomatopoeia) detection, translation and lettering
-    #[arg(long)]
-    no_sfx: bool,
-
-    /// Moji SFX detector confidence threshold (default 0.25)
-    #[arg(long, default_value_t = 0.25)]
-    sfx_conf: f32,
-
-    /// disable Koharu glyph masks (fall back to rectangle inpaint masks)
-    #[arg(long)]
-    no_layout_mask: bool,
-
-    /// print model load time, unrounded stage timings and non-fatal errors
-    #[arg(long, short = 'v')]
-    verbose: bool,
+impl PipelineArgs {
+    /// Merge flags with `sumi.toml` defaults.
+    fn resolve(&self, cfg: &Config) -> Result<(PipelineOptions, DevicePref)> {
+        let device = self.device.as_deref().unwrap_or(&cfg.runtime.device);
+        let pref: DevicePref = device
+            .parse()
+            .map_err(|_| anyhow!("invalid device {device:?} (expected auto, cuda or cpu)"))?;
+        let opts = PipelineOptions {
+            debug: !self.no_debug,
+            backend: self
+                .backend
+                .clone()
+                .unwrap_or_else(|| cfg.translate.backend.clone()),
+            conf: self.conf,
+            uppercase: !self.no_uppercase,
+            min_ocr_conf: self.min_ocr_conf,
+            sfx: !self.no_sfx,
+            sfx_conf: self.sfx_conf,
+            layout_mask: !self.no_layout_mask,
+        };
+        Ok((opts, pref))
+    }
 }
 
 fn main() -> ExitCode {
@@ -109,53 +159,46 @@ fn main() -> ExitCode {
     }
 }
 
+fn load(opts: &PipelineOptions, pref: DevicePref) -> Result<Pipeline> {
+    let t = Instant::now();
+    let pipeline = Pipeline::new(opts, pref)?;
+    if config::verbose() {
+        eprintln!("models loaded in {:.2}s", t.elapsed().as_secs_f64());
+    }
+    Ok(pipeline)
+}
+
 fn run() -> Result<()> {
     let cli = Cli::parse();
     let cfg = config::init(cli.config.as_deref())?;
-    if cli.run.verbose {
+    if cli.verbose {
         config::set_verbose_override();
     }
-    if let Some(cmd) = cli.command {
-        match cmd {
-            Command::DownloadModels { keys } => {
-                let root = project_root();
-                println!("models -> {}", root.join("models").display());
-                return models::download_models(&root, &keys);
-            }
+    match cli.command {
+        Some(Command::DownloadModels { keys }) => {
+            let root = project_root();
+            println!("models -> {}", root.join("models").display());
+            return models::download_models(&root, &keys);
         }
+        Some(Command::Serve(s)) => {
+            let (opts, pref) = s.pipe.resolve(cfg)?;
+            let pipeline = load(&opts, pref)?;
+            let so = ServeOptions {
+                host: s.host,
+                port: s.port,
+                threads: s.threads,
+            };
+            return server::serve(pipeline, opts, pref, &so);
+        }
+        None => {}
     }
-    let args = cli.run;
-    let device = args
-        .device
-        .clone()
-        .unwrap_or_else(|| cfg.runtime.device.clone());
-    let pref: DevicePref = device
-        .parse()
-        .map_err(|_| anyhow!("invalid device {device:?} (expected auto, cuda or cpu)"))?;
-    let backend = args
-        .backend
-        .clone()
-        .unwrap_or_else(|| cfg.translate.backend.clone());
-    let out_dir = args.out.unwrap_or_else(default_out_dir);
-    let opts = PipelineOptions {
-        debug: !args.no_debug,
-        backend,
-        conf: args.conf,
-        uppercase: !args.no_uppercase,
-        min_ocr_conf: args.min_ocr_conf,
-        sfx: !args.no_sfx,
-        sfx_conf: args.sfx_conf,
-        layout_mask: !args.no_layout_mask,
-    };
 
-    let t_load = Instant::now();
-    let mut pipeline = Pipeline::new(&opts, pref)?;
-    if config::verbose() {
-        eprintln!("models loaded in {:.2}s", t_load.elapsed().as_secs_f64());
-    }
+    let (opts, pref) = cli.pipe.resolve(cfg)?;
+    let out_dir = cli.out.unwrap_or_else(default_out_dir);
+    let mut pipeline = load(&opts, pref)?;
     println!("{}", pipeline.device_summary(pref));
 
-    for inp in &args.inputs {
+    for inp in &cli.inputs {
         let t0 = Instant::now();
         let info: PageInfo = pipeline.process_page(inp, &out_dir, &opts)?;
         let dt = t0.elapsed().as_secs_f64();
