@@ -447,7 +447,7 @@ fn draw_config(f: &mut Frame, app: &mut App, r: Rect) {
         app.opts.uppercase,
         Hit::Toggle(Opt::Uppercase),
     ) + 1;
-    chip(
+    x += chip(
         f,
         app,
         x,
@@ -455,6 +455,15 @@ fn draw_config(f: &mut Frame, app: &mut App, r: Rect) {
         "debug files",
         app.opts.debug,
         Hit::Toggle(Opt::Debug),
+    ) + 1;
+    chip(
+        f,
+        app,
+        x,
+        y,
+        "meta json",
+        app.opts.meta,
+        Hit::Toggle(Opt::Meta),
     );
     y += 2;
 

@@ -24,3 +24,7 @@ backend = "local"     # local (Fume ONNX) | openai (OpenAI-compatible endpoint)
 base_url = "https://api.openai.com/v1"
 api_key = ""
 model = "gpt-4o-mini"
+
+[output]
+debug = false        # also write detect/mask/clean debug images  (--debug overrides)
+meta = false         # also write <stem>.json page metadata       (--meta overrides)

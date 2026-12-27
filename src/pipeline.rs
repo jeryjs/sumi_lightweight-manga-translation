@@ -29,7 +29,10 @@ const SFX_FONT: &str = "assets/fonts/Bangers-Regular.ttf";
 /// Per-page processing options (the CLI flags).
 #[derive(Debug, Clone, Serialize)]
 pub struct PipelineOptions {
+    /// also write `-01-detect`, `-02-mask`, `-03-clean` debug images
     pub debug: bool,
+    /// also write `<stem>.json` page metadata
+    pub meta: bool,
     pub backend: String,
     pub conf: f32,
     pub uppercase: bool,
@@ -42,7 +45,8 @@ pub struct PipelineOptions {
 impl Default for PipelineOptions {
     fn default() -> Self {
         Self {
-            debug: true,
+            debug: false,
+            meta: false,
             backend: "local".to_string(),
             conf: 0.30,
             uppercase: true,
@@ -708,8 +712,8 @@ impl Pipeline {
         })
     }
 
-    /// Process one page file: writes `<out>/<stem>-translated.png`, debug artifacts (unless
-    /// `opts.debug == false`) and `<out>/<stem>.json`.
+    /// Process one page file: writes `<out>/<stem>-translated.png`, plus debug images when
+    /// `opts.debug` and `<out>/<stem>.json` when `opts.meta`.
     pub fn process_page(
         &mut self,
         img_path: &Path,
@@ -751,10 +755,12 @@ impl Pipeline {
         }
         out.info.input = img_path.display().to_string();
         out.info.output = final_path.display().to_string();
-        std::fs::write(
-            out_dir.join(format!("{stem}.json")),
-            serde_json::to_string_pretty(&out.info)?,
-        )?;
+        if opts.meta {
+            std::fs::write(
+                out_dir.join(format!("{stem}.json")),
+                serde_json::to_string_pretty(&out.info)?,
+            )?;
+        }
         Ok(out.info)
     }
 }

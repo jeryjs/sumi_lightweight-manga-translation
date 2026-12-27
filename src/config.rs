@@ -20,6 +20,10 @@
 //! base_url = "https://api.openai.com/v1"
 //! api_key = ""
 //! model = "gpt-4o-mini"
+//!
+//! [output]
+//! debug = false              # also write detect/mask/clean debug images
+//! meta = false               # also write <stem>.json page metadata
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -35,6 +39,17 @@ pub struct Config {
     pub paths: Paths,
     pub runtime: Runtime,
     pub translate: Translate,
+    pub output: Output,
+}
+
+/// Extra files written next to each `<stem>-translated.png` (both off by default).
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Output {
+    /// debug images: detector boxes, inpaint mask, clean plate (`--debug` overrides)
+    pub debug: bool,
+    /// per-page JSON metadata (`--meta` overrides)
+    pub meta: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -220,6 +235,7 @@ mod tests {
         assert!(!c.runtime.verbose);
         assert_eq!(c.runtime.gpu_mem_mb, 0.0);
         assert!(c.paths.root.is_none());
+        assert!(!c.output.debug && !c.output.meta);
     }
 
     #[test]

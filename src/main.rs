@@ -6,7 +6,7 @@
 //!   sumi download-models [KEY...]
 //!
 //! PIPELINE FLAGS: --backend local|openai, --device auto|cuda|cpu, --conf 0.30,
-//!   --min-ocr-conf 0.5, --sfx-conf 0.25, --no-sfx, --no-layout-mask, --no-uppercase, --no-debug
+//!   --min-ocr-conf 0.5, --sfx-conf 0.25, --no-sfx, --no-layout-mask, --no-uppercase, --debug, --meta
 //!
 //! Defaults for `--device` and `--backend` (and paths, GPU cap, translator endpoint) come from
 //! `sumi.toml` at the project root; CLI flags override the config.
@@ -135,9 +135,14 @@ struct PipelineArgs {
     #[arg(long)]
     no_uppercase: bool,
 
-    /// skip debug artifacts (detect/mask/clean plate)
+    /// also write debug images: detector boxes, inpaint mask, clean plate
+    /// (default: `[output].debug` from sumi.toml, else off)
     #[arg(long)]
-    no_debug: bool,
+    debug: bool,
+
+    /// also write `<stem>.json` page metadata (default: `[output].meta`, else off)
+    #[arg(long)]
+    meta: bool,
 }
 
 impl PipelineArgs {
@@ -148,7 +153,8 @@ impl PipelineArgs {
             .parse()
             .map_err(|_| anyhow!("invalid device {device:?} (expected auto, cuda or cpu)"))?;
         let opts = PipelineOptions {
-            debug: !self.no_debug,
+            debug: self.debug || cfg.output.debug,
+            meta: self.meta || cfg.output.meta,
             backend: self
                 .backend
                 .clone()

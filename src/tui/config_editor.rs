@@ -32,6 +32,8 @@ enum Field {
     BaseUrl,
     ApiKey,
     Model,
+    OutDebug,
+    OutMeta,
 }
 
 const FIELDS: &[(Field, &str, &str)] = &[
@@ -46,6 +48,8 @@ const FIELDS: &[(Field, &str, &str)] = &[
     (Field::BaseUrl, "translate", "base_url"),
     (Field::ApiKey, "translate", "api_key"),
     (Field::Model, "translate", "model"),
+    (Field::OutDebug, "output", "debug"),
+    (Field::OutMeta, "output", "meta"),
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -90,6 +94,8 @@ impl Editor {
             Field::BaseUrl => c.translate.base_url.clone(),
             Field::ApiKey => c.translate.api_key.clone(),
             Field::Model => c.translate.model.clone(),
+            Field::OutDebug => c.output.debug.to_string(),
+            Field::OutMeta => c.output.meta.to_string(),
         }
     }
 
@@ -97,7 +103,7 @@ impl Editor {
         match f {
             Field::Device => Some(&["auto", "cuda", "cpu"]),
             Field::Backend => Some(&["local", "openai"]),
-            Field::Verbose => Some(&["false", "true"]),
+            Field::Verbose | Field::OutDebug | Field::OutMeta => Some(&["false", "true"]),
             _ => None,
         }
     }
@@ -117,6 +123,8 @@ impl Editor {
             Field::BaseUrl => c.translate.base_url = v,
             Field::ApiKey => c.translate.api_key = v,
             Field::Model => c.translate.model = v,
+            Field::OutDebug => c.output.debug = v == "true",
+            Field::OutMeta => c.output.meta = v == "true",
         }
         self.dirty = true;
     }

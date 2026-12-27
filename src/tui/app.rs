@@ -44,6 +44,7 @@ pub enum Opt {
     LayoutMask,
     Uppercase,
     Debug,
+    Meta,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -212,6 +213,7 @@ impl App {
                     Opt::LayoutMask => &mut self.opts.layout_mask,
                     Opt::Uppercase => &mut self.opts.uppercase,
                     Opt::Debug => &mut self.opts.debug,
+                    Opt::Meta => &mut self.opts.meta,
                 };
                 *v = !*v;
             }
