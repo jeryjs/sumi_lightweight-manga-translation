@@ -228,21 +228,41 @@ def process_page(
 
     final = Image.fromarray(clean)
     t0 = time.time()
+
+    def _overlap(a, b):
+        return not (a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1])
+
     for b in blocks:
         if not b.translation:
             continue
+        # original glyph size (px): median of the short side of the constituent text boxes
+        glyph = statistics.median([min(x2 - x1, y2 - y1) for (x1, y1, x2, y2) in b.boxes])
+        max_size = max(6, int(round(glyph * 1.10)))
+        others = [ob.bubble or ob.union for ob in blocks if ob is not b]
+
+        def free_rect(rect):
+            return not any(_overlap(rect, o) for o in others)
+
         if b.bubble:
             bx1, by1, bx2, by2 = b.bubble
             bw, bh = bx2 - bx1, by2 - by1
-            # horizontal English needs width: widen tall narrow vertical bubbles
-            # (ImageTrans-style aspect rule: tall boxes get reflowed to a wider ratio)
+            # horizontal English needs width: reflow tall narrow vertical bubbles
+            # (ImageTrans-style aspect rule), but never spill into a neighbour block
             if bh > bw * 1.5:
-                new_w = min(w, max(bw, int(bh * 0.68)))
+                want = min(w, max(bw, int(bh * 0.68)))
                 cx = (bx1 + bx2) // 2
-                nx1 = max(0, cx - new_w // 2)
-                nx2 = min(w, nx1 + new_w)
-                bx1, bx2 = nx1, nx2
-                bw = bx2 - bx1
+                chosen, cand = bw, want
+                while cand > bw:
+                    nx1 = max(0, cx - cand // 2)
+                    nx2 = min(w, nx1 + cand)
+                    if free_rect((nx1, by1, nx2, by2)):
+                        chosen = cand
+                        break
+                    cand -= 4
+                if chosen > bw:
+                    bx1 = max(0, cx - chosen // 2)
+                    bx2 = min(w, bx1 + chosen)
+                    bw = bx2 - bx1
             insx, insy = 0.05, 0.07
             box = (
                 int(bx1 + insx * bw), int(by1 + insy * bh),
@@ -250,9 +270,24 @@ def process_page(
             )
         else:
             x1, y1, x2, y2 = b.union
-            pad = int(0.08 * max(x2 - x1, y2 - y1))
+            bw0, bh0 = x2 - x1, y2 - y1
+            if bh0 > bw0 * 1.5:
+                want = min(w, int(bh0 * 0.68))
+                cx = (x1 + x2) // 2
+                chosen, cand = bw0, want
+                while cand > bw0:
+                    nx1 = max(0, cx - cand // 2)
+                    nx2 = min(w, nx1 + cand)
+                    if free_rect((nx1, y1, nx2, y2)):
+                        chosen = cand
+                        break
+                    cand -= 4
+                if chosen > bw0:
+                    x1 = max(0, cx - chosen // 2)
+                    x2 = min(w, x1 + chosen)
+            pad = max(2, int(0.04 * min(x2 - x1, y2 - y1)))
             box = (max(0, x1 - pad), max(0, y1 - pad), min(w, x2 + pad), min(h, y2 + pad))
-        b.fit = typeset_block(final, box, b.translation, font_path, uppercase=uppercase)
+        b.fit = typeset_block(final, box, b.translation, font_path, uppercase=uppercase, max_size=max_size)
     timings["typeset"] = time.time() - t0
 
     final_path = out_dir / f"{stem}-translated.png"

@@ -57,15 +57,18 @@ def fit_text(text: str, box_w: float, box_h: float, font_path: str,
 
 
 def _ink_for_region(img: Image.Image, box: tuple[int, int, int, int]):
-    """Pick ink colour from the (already cleaned) background inside the box."""
+    """Pick ink colour (+ optional stroke) from the (already cleaned) background inside the box."""
     x1, y1, x2, y2 = box
     crop = np.asarray(img.crop((x1, y1, x2, y2)).convert("L"), dtype=np.float32)
     if crop.size == 0:
         return (0, 0, 0), None, 0
     mean = float(crop.mean())
-    if mean > 128:
-        return (0, 0, 0), None, 0
-    return (255, 255, 255), (0, 0, 0), 1
+    std = float(crop.std())
+    if mean > 140:
+        if std < 45:
+            return (0, 0, 0), None, 0          # clean light background: plain black ink
+        return (0, 0, 0), (255, 255, 255), 1    # busy light art: black ink + white stroke
+    return (255, 255, 255), (0, 0, 0), 1        # dark / art background: white ink + black stroke
 
 
 def typeset_block(img: Image.Image, box: tuple[int, int, int, int], text: str, font_path: str,
@@ -84,9 +87,8 @@ def typeset_block(img: Image.Image, box: tuple[int, int, int, int], text: str, f
         lh = size * line_spacing
     else:
         size, font, lines, lh = fit
-    fill, stroke, sw = _ink_for_region(img, (x1, y1, x2, y2))
-    if fill == (255, 255, 255):
-        sw = max(1, int(round(size * 0.06)))
+    fill, stroke, wants_stroke = _ink_for_region(img, (x1, y1, x2, y2))
+    sw = max(1, int(round(size * 0.07))) if wants_stroke else 0
     draw = ImageDraw.Draw(img)
     cx = (x1 + x2) / 2.0
     total_h = lh * len(lines)

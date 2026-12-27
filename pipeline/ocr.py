@@ -52,7 +52,7 @@ class MangaOCR:
         n = images.shape[0]
         tokens: list[list[int]] = [[2] for _ in range(n)]  # 2 = start
         done = [False] * n
-        for _ in range(300):
+        for _ in range(160):
             max_len = max(len(t) for t in tokens)
             dec_in = np.full((n, max_len), 3, dtype=np.int64)
             for b, t in enumerate(tokens):
@@ -65,7 +65,7 @@ class MangaOCR:
                     continue
                 nxt = int(np.argmax(logits[b, -1, :]))
                 tokens[b].append(nxt)
-                if nxt == 3:
+                if nxt == 3 or len(tokens[b]) >= 150:
                     done[b] = True
                 else:
                     all_done = False
