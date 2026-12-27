@@ -1,0 +1,62 @@
+# Changelog
+
+All notable changes to sumi are documented here.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and the project uses [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+## [0.2.6] - 2026-12-27
+### Added
+- Colour themes: `system` (your terminal colours, default), `ai`, `matcha`, `sakura`, `sumi`.
+- Pick a theme with `[ui] theme` in `sumi.toml`, `--theme`, or press `t` in the TUI.
+
+### Changed
+- Dropped the old red accent.
+
+## [0.2.5] - 2026-12-27
+### Changed
+- A run now writes only `<name>-translated.png` by default.
+- Debug images and page JSON are opt-in via `--debug` / `--meta` or `[output]` in `sumi.toml`.
+
+### Removed
+- `--no-debug` (replaced by `--debug`).
+
+## [0.2.4] - 2026-12-27
+### Added
+- WebP and BMP input.
+
+### Changed
+- Smaller release binary: 5.8 MB → 4.5 MB.
+
+## [0.2.3] - 2026-12-27
+### Added
+- Mouse-first TUI: just run `sumi`. Drop or pick pages, choose an output folder, tweak settings, start with Ctrl+Enter.
+- `sumi config` to edit `sumi.toml` in a TUI.
+- Folder inputs on the command line are searched for images.
+
+## [0.2.2] - 2026-12-27
+### Added
+- `sumi serve`: local HTTP API (`/health`, `/v1/info`, `/v1/translate`).
+
+## [0.2.1] - 2026-12-27
+### Added
+- `HF_TOKEN` environment variable is used when `[paths].hf_token` is not set.
+
+## [0.2.0] - 2026-12-27
+### Added
+- Native Rust implementation, now named `sumi`.
+- `sumi.toml` config file and `--config` / `--verbose` flags.
+- `sumi download-models` to fetch the model stack.
+
+### Removed
+- Python implementation and `SUMI_*` environment variables.
+
+[Unreleased]: ../../compare/v0.2.6...HEAD
+[0.2.6]: ../../compare/v0.2.5...v0.2.6
+[0.2.5]: ../../compare/v0.2.4...v0.2.5
+[0.2.4]: ../../compare/v0.2.3...v0.2.4
+[0.2.3]: ../../compare/v0.2.2...v0.2.3
+[0.2.2]: ../../compare/v0.2.1...v0.2.2
+[0.2.1]: ../../compare/v0.2.0...v0.2.1
+[0.2.0]: ../../releases/tag/v0.2.0
