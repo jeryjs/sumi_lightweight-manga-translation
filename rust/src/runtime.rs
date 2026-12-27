@@ -201,11 +201,75 @@ fn find_cudnn_bin() -> Option<PathBuf> {
     d.is_dir().then_some(d)
 }
 
+#[cfg(windows)]
+mod win_dll {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn AddDllDirectory(path: *const u16) -> *mut core::ffi::c_void;
+        fn SetDefaultDllDirectories(directory_flags: u32) -> i32;
+    }
+
+    /// Same effect as Python's `os.add_dll_directory`: restrict DLL search to the default
+    /// dirs + explicitly added directories (needed for cuDNN's lazily loaded sub-libraries).
+    pub fn add(dir: &Path) {
+        const LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: u32 = 0x0000_1000;
+        let wide: Vec<u16> = OsStr::new(dir).encode_wide().chain(Some(0)).collect();
+        unsafe {
+            SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+            AddDllDirectory(wide.as_ptr());
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod win_dll {
+    use std::path::Path;
+    pub fn add(_dir: &Path) {}
+}
+
+static DLL_DIRS_READY: OnceLock<()> = OnceLock::new();
+
+/// Register CUDA / cuDNN (and other nvidia wheel) DLL directories, like `setup_dll_dirs()`
+/// in `pipeline/ort_utils.py`.
+pub fn setup_dll_dirs() {
+    DLL_DIRS_READY.get_or_init(|| {
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        let nv = project_root()
+            .join(".venv")
+            .join("Lib")
+            .join("site-packages")
+            .join("nvidia");
+        if let Ok(rd) = std::fs::read_dir(&nv) {
+            let mut subs: Vec<PathBuf> = rd
+                .flatten()
+                .map(|e| e.path().join("bin"))
+                .filter(|p| p.is_dir())
+                .collect();
+            subs.sort();
+            dirs.extend(subs);
+        }
+        if let Some(cuda) = find_cuda_bin() {
+            dirs.push(cuda);
+        }
+        for d in &dirs {
+            if std::env::var("MT_VERBOSE").is_ok() {
+                eprintln!("dll dir: {}", d.display());
+            }
+            win_dll::add(d);
+        }
+    });
+}
+
 static CUDA_READY: OnceLock<bool> = OnceLock::new();
 
 /// True when the CUDA / cuDNN runtime DLLs could be preloaded into the process.
 pub fn cuda_ready() -> bool {
     *CUDA_READY.get_or_init(|| {
+        setup_dll_dirs();
         let Some(cuda_bin) = find_cuda_bin() else {
             return false;
         };

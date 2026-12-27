@@ -7,6 +7,8 @@ pub mod blocks;
 pub mod detect;
 pub mod fume;
 pub mod image_util;
+pub mod inpaint;
+pub mod layout_mask;
 pub mod mask;
 pub mod ocr;
 pub mod runtime;
