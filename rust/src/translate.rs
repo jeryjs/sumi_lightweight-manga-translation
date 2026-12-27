@@ -12,7 +12,7 @@ use crate::fume::FumeTranslator;
 use crate::runtime::{DevicePref, oe};
 
 pub enum Translator {
-    Local(FumeTranslator),
+    Local(Box<FumeTranslator>),
     OpenAi(OpenAiCompat),
 }
 
@@ -43,7 +43,7 @@ impl Translator {
 
 pub fn make_translator(backend: &str, pref: DevicePref) -> Result<Translator> {
     match backend {
-        "local" => Ok(Translator::Local(FumeTranslator::new(pref)?)),
+        "local" => Ok(Translator::Local(Box::new(FumeTranslator::new(pref)?))),
         "openai" | "api" => Ok(Translator::OpenAi(OpenAiCompat::from_env())),
         other => bail!("unknown translator backend: {other:?}"),
     }

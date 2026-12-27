@@ -12,5 +12,7 @@ pub mod layout_mask;
 pub mod mask;
 pub mod ocr;
 pub mod runtime;
+pub mod sfx;
 pub mod spm;
 pub mod translate;
+pub mod typeset;
