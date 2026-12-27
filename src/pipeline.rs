@@ -256,23 +256,46 @@ pub struct Pipeline {
 impl Pipeline {
     pub fn new(opts: &PipelineOptions, pref: DevicePref) -> Result<Self> {
         let root = project_root();
-        let detector = Detector::new(pref).context("loading detector")?;
-        let ocr = MangaOcr::new(pref).context("loading OCR")?;
-        let inpainter = LaMaInpaint::new(pref).context("loading inpainter")?;
-        let translator = make_translator(&opts.backend, pref).context("loading translator")?;
-        let (moji, sfx_ocr) = if opts.sfx {
-            (
-                Some(MojiDetector::new(pref).context("loading Moji detector")?),
-                Some(BaberuOcr::new(pref).context("loading Baberu OCR")?),
-            )
-        } else {
-            (None, None)
-        };
-        let layout = if (opts.layout_mask || opts.sfx) && KoharuLayout::available() {
-            Some(KoharuLayout::new(pref).context("loading Koharu layout model")?)
-        } else {
-            None
-        };
+        // init ORT + CUDA once up front so the loader threads don't race on it
+        crate::runtime::init_runtime()?;
+        crate::runtime::cuda_ready();
+        let want_layout = (opts.layout_mask || opts.sfx) && KoharuLayout::available();
+        // models are independent: load them concurrently (~4 s sequential)
+        let (detector, ocr, inpainter, translator, moji, sfx_ocr, layout) =
+            std::thread::scope(|s| {
+                let detector = s.spawn(|| Detector::new(pref).context("loading detector"));
+                let ocr = s.spawn(|| MangaOcr::new(pref).context("loading OCR"));
+                let inpainter = s.spawn(|| LaMaInpaint::new(pref).context("loading inpainter"));
+                let translator =
+                    s.spawn(|| make_translator(&opts.backend, pref).context("loading translator"));
+                let moji = s.spawn(|| {
+                    opts.sfx
+                        .then(|| MojiDetector::new(pref).context("loading Moji detector"))
+                        .transpose()
+                });
+                let sfx_ocr = s.spawn(|| {
+                    opts.sfx
+                        .then(|| BaberuOcr::new(pref).context("loading Baberu OCR"))
+                        .transpose()
+                });
+                let layout = s.spawn(|| {
+                    want_layout
+                        .then(|| KoharuLayout::new(pref).context("loading Koharu layout model"))
+                        .transpose()
+                });
+                let j = |e: Box<dyn std::any::Any + Send>| {
+                    anyhow::anyhow!("model loader panicked: {e:?}")
+                };
+                anyhow::Ok((
+                    detector.join().map_err(j)??,
+                    ocr.join().map_err(j)??,
+                    inpainter.join().map_err(j)??,
+                    translator.join().map_err(j)??,
+                    moji.join().map_err(j)??,
+                    sfx_ocr.join().map_err(j)??,
+                    layout.join().map_err(j)??,
+                ))
+            })?;
         let dialogue_font = Font::load(&root.join(DIALOGUE_FONT))?;
         let sfx_font = Font::load(&root.join(SFX_FONT))?;
         Ok(Self {

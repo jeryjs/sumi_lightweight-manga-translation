@@ -353,6 +353,10 @@ pub fn make_session(
 ) -> Result<Loaded> {
     let env = init_runtime()?;
     let model = model.as_ref();
+    let threads = match crate::config::get().runtime.threads {
+        0 => threads,
+        n => n,
+    };
     if resolve_device(pref, stage) == Device::Cuda {
         match build_cuda(env, model, threads) {
             Ok(s) => {

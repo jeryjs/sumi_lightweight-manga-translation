@@ -18,6 +18,7 @@
 device = "auto"       # auto | cuda | cpu  (--device overrides)
 gpu_mem_mb = 0        # CUDA arena cap in MiB; 0 = no cap
 verbose = false       # model load time, unrounded stage timings, non-fatal errors
+threads = 0          # CPU threads per model; 0 = tuned defaults (more is often slower)
 
 [translate]
 backend = "local"     # local (Fume ONNX) | openai (OpenAI-compatible endpoint)

@@ -95,6 +95,8 @@ pub struct Runtime {
     pub gpu_mem_mb: f64,
     /// Print model load time, unrounded stage timings and non-fatal errors.
     pub verbose: bool,
+    /// CPU threads per model session; 0 = built-in per-stage defaults (4-8)
+    pub threads: usize,
 }
 
 impl Default for Runtime {
@@ -103,6 +105,7 @@ impl Default for Runtime {
             device: "auto".to_string(),
             gpu_mem_mb: 0.0,
             verbose: false,
+            threads: 0,
         }
     }
 }

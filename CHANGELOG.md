@@ -5,6 +5,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Added
+- `[runtime] threads` to set CPU threads per model (0 keeps the tuned defaults).
+
+### Changed
+- Models load in parallel: startup 4.2 s → 1.8 s.
 
 ## [0.2.6] - 2026-12-27
 ### Added
