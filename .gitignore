@@ -8,3 +8,7 @@ outputs/
 # os cruft
 .DS_Store
 Thumbs.db
+
+# rust
+rust/target/
+rust/.cargo/config.toml
