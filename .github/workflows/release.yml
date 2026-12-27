@@ -3,8 +3,8 @@ name: Release
 # The tag is both the release trigger and the source of the version, so a tag
 # that doesn't match Cargo.toml fails before anything is published.
 #
-#   git tag -s v0.3.0 -m v0.3.0
-#   git push origin v0.3.0
+#   git tag -s v0.3.1 -m v0.3.1
+#   git push origin v0.3.1
 #
 # A manual run (workflow_dispatch) only builds and tests; it never releases.
 on:
@@ -16,45 +16,34 @@ permissions:
   contents: read
 
 jobs:
-  verify:
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v6
-      - uses: Swatinem/rust-cache@v2
-      - name: Tag matches Cargo.toml
-        if: startsWith(github.ref, 'refs/tags/')
-        run: |
-          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          TAG="${GITHUB_REF_NAME#v}"
-          if [ "$VERSION" != "$TAG" ]; then
-            echo "::error::tag $GITHUB_REF_NAME is $TAG but Cargo.toml is $VERSION"
-            exit 1
-          fi
-      - name: Changelog has this version
-        if: startsWith(github.ref, 'refs/tags/')
-        run: grep -q "^## \[${GITHUB_REF_NAME#v}\]" CHANGELOG.md || { echo "::error::CHANGELOG.md has no [${GITHUB_REF_NAME#v}] section"; exit 1; }
-      - run: cargo clippy --release --lib --bins -- -D warnings
-      - run: cargo test --release --lib
-
   release:
-    needs: verify
-    # A branch carries no version; releasing from one would mint a version
-    # number against whatever happens to be on main.
-    if: startsWith(github.ref, 'refs/tags/')
     runs-on: windows-latest
     permissions:
       contents: write
     defaults:
       run:
         shell: bash
+    env:
+      IS_TAG: ${{ startsWith(github.ref, 'refs/tags/') }}
     steps:
       - uses: actions/checkout@v6
       - uses: Swatinem/rust-cache@v2
+
+      # ---- checks (always)
+      - name: Tag matches Cargo.toml and CHANGELOG
+        if: env.IS_TAG == 'true'
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          CARGO=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [ "$CARGO" = "$V" ] || { echo "::error::tag $GITHUB_REF_NAME is $V but Cargo.toml is $CARGO"; exit 1; }
+          grep -q "^## \[$V\]" CHANGELOG.md || { echo "::error::CHANGELOG.md has no [$V] section"; exit 1; }
+      - run: cargo clippy --release --lib --bins -- -D warnings
+      - run: cargo test --release --lib
       - run: cargo build --release
+
+      # ---- release (tags only), reusing the build above
       - name: Package
+        if: env.IS_TAG == 'true'
         run: |
           PKG="sumi-${GITHUB_REF_NAME}-windows-x64"
           mkdir -p "$PKG/assets"
@@ -63,6 +52,7 @@ jobs:
           7z a "$PKG.zip" "$PKG" > /dev/null
           echo "PKG=$PKG" >> "$GITHUB_ENV"
       - name: Release notes from CHANGELOG
+        if: env.IS_TAG == 'true'
         run: |
           V="${GITHUB_REF_NAME#v}"
           awk -v v="$V" '/^## \[/{f=index($0,"["v"]")>0; next} f' CHANGELOG.md > notes.md
@@ -73,6 +63,7 @@ jobs:
           GPU acceleration needs the ONNX Runtime GPU + cuDNN DLLs in `runtime/` (see README); without them sumi runs on CPU.
           EOF
       - name: Publish
+        if: env.IS_TAG == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" "$PKG.zip" --title "sumi $GITHUB_REF_NAME" --notes-file notes.md --verify-tag
