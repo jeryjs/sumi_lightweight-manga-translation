@@ -7,4 +7,5 @@ pub mod blocks;
 pub mod detect;
 pub mod image_util;
 pub mod mask;
+pub mod ocr;
 pub mod runtime;
