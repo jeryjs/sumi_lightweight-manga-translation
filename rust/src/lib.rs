@@ -3,4 +3,8 @@
 //! Stage modules mirror the Python reference implementation in `../pipeline/`:
 //! detect -> OCR -> translate -> glyph-mask layout -> SFX -> inpaint -> typeset.
 
+pub mod blocks;
+pub mod detect;
+pub mod image_util;
+pub mod mask;
 pub mod runtime;
