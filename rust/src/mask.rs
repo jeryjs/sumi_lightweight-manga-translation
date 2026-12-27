@@ -174,8 +174,8 @@ mod tests {
     fn glyph_mask_only_erases_glyphs() {
         let b = blk([0, 0, 10, 10], "hi");
         let mut gm = BitMask::new_false(20, 20);
-        for x in 4..6 {
-            for y in 4..6 {
+        for x in 4..8 {
+            for y in 4..8 {
                 gm.data[y * 20 + x] = true;
             }
         }
@@ -184,8 +184,10 @@ mod tests {
             .flat_map(|y| (0..20).map(move |x| (x, y)))
             .filter(|&(x, y)| m[y * 20 + x] != 0)
             .collect();
-        assert_eq!(lit.len(), 4);
-        assert!(lit.contains(&(5, 5)) && lit.contains(&(4, 4)));
+        // >= 8 glyph pixels -> only those pixels are erased, the box rectangle is not filled
+        assert_eq!(lit.len(), 16);
+        assert!(lit.contains(&(7, 7)) && lit.contains(&(4, 4)));
+        assert!(!lit.contains(&(3, 3)));
     }
 
     #[test]

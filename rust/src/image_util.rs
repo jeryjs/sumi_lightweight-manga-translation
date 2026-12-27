@@ -112,7 +112,7 @@ impl RgbImage {
         for y in y1..y2 {
             for x in x1..x2 {
                 let p = self.pixel(x, y);
-                let l = (p[0] as f64 * 0.299 + p[1] as f64 * 0.587 + p[2] as f64 * 0.114) as f64;
+                let l = p[0] as f64 * 0.299 + p[1] as f64 * 0.587 + p[2] as f64 * 0.114;
                 sum += l;
                 sum2 += l * l;
                 n += 1;
