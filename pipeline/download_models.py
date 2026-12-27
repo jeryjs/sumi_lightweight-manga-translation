@@ -6,7 +6,12 @@ Sources (all free, small, ONNX-exported):
   inpainting  ogkalu/lama-manga-onnx-dynamic          LaMa fine-tuned for anime/manga (~206 MB)
   translate   fumetodev/fumetotranslate-manga-ja-translator  JP->EN page-context translator, int8 (~448 MB)
 
-Usage:  .venv/Scripts/python -m pipeline.download_models
+SFX additions (v1.3):
+  moji-detect adambarbato/moji-detect-rfdetr          RF-DETR-Large 5-class detector incl. `sfx` (~116 MB)
+  baberu-ocr  genshiai-daichi/baberu-ocr              115M char-level OCR trained on 37k human-labelled SFX; ja/zh/en,
+                                                       ONNX int4 vision + int8 decoders (~122 MB, onnxruntime only)
+
+Usage:  .venv/Scripts/python -m pipeline.download_models [key ...]
 """
 from __future__ import annotations
 
@@ -36,6 +41,23 @@ SPECS = {
         repo="fumetodev/fumetotranslate-manga-ja-translator",
         local="fume-translate",
         allow=["int8/*", "run.py", "config.json"],
+    ),
+    "moji-detect": dict(
+        repo="adambarbato/moji-detect-rfdetr",
+        local="moji-detect",
+        allow=["model.onnx", "config.json", "LICENSE"],
+    ),
+    "baberu-ocr": dict(
+        repo="genshiai-daichi/baberu-ocr",
+        local="baberu-ocr",
+        allow=[
+            "onnx/vision_int4.onnx",
+            "onnx/decoder_prefill_int8.onnx",
+            "onnx/decoder_step_int8.onnx",
+            "tokenizer/vocab.json",
+            "config.json",
+            "LICENSE",
+        ],
     ),
 }
 
