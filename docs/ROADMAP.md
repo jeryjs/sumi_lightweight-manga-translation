@@ -22,7 +22,11 @@
 - Tachi feat/sumi: a9b9affdb6 moves the Discord note (done). P3a skeleton was stopped mid-way for a laptop restart;
   untracked translation/ folder left in the Tachi repo – review or delete before resuming P3a.
 
-## Running
+## Running (2026-12-28, after owner restart)
+- P1g cross-page context spike; I1 shared crates (sumi-letter/sfx/text); P3a Tachi skeleton (resumed).
+- Waiting on owner: OK to fork koharu-rs/koharu → jeryjs/koharu for the patch series (D16)? Blocks the engine crate.
+
+## Running (old)
 - Done: P1d → D18 ORT. Next: P1f A/B of P1e candidates on ORT; P1c fair placement test; then protocol spec. Done: P1e model scout (RESEARCH.md); next: A/B of its candidates (P1f).
 
 ## Open questions

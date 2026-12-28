@@ -45,6 +45,8 @@ Status: **draft for owner review** (2026-12-28). Written by the orchestrator aft
   "stages": ["detect", "ocr", "inpaint", "translate", "letter", "sfx"],
   "defaults": { "target_lang": "en", "format": "webp", "quality": 95 },
   "server_fetch": true,
+  "context": { "default_depth": 3, "max_depth": 8 },
+  "models": { "ocr": ["charspot-v2-base*", "hayai-v2.7"], "inpaint": ["lama-ogkalu*", "lama-liiesl-int8"] },
   "max_upload_bytes": 52428800
 }
 ```
@@ -63,7 +65,12 @@ on the phone.
     "quality": 95,
     "debug_boxes": false
   },
-  "context": { "client": "tachiyomisy/1.13", "source_id": "…", "manga": "…", "chapter": "…", "page": 3 }
+  "context": {
+    "position": { "series": "<sha256>", "chapter": 101.0, "chapter_key": "<sha256>", "page": 3 },
+    "depth": 3,
+    "client": "tachiyomisy/1.13", "source_id": "…", "manga": "…"
+  },
+  "force": false
 }
 ```
 - `image` is **either** `{ "sha256" }` (blob already uploaded, D8 default) **or** a server-fetch request (D8 opt-in):
@@ -71,7 +78,8 @@ on the phone.
   or logged.
 - `options.source_lang` may be `"auto"`. `stages` omitted = all. `format`/`quality` apply to patches and the result
   (one shared value, D9).
-- `context` is for logs and error details only. It never affects the result or the job id.
+- `context.position` drives cross-page context (see below). `client`/`source_id`/`manga` are for logs and errors only.
+  Nothing in `context` is part of the job id. `force: true` re-runs a done job ("retranslate").
 - Job id = SHA-256 of (image sha256 + canonical options + server engine version). Server-fetch jobs use the URL until
   the image is fetched; then they resolve to the same id as an uploaded copy.
 
@@ -113,6 +121,28 @@ Client composition: draw the page, then each `patch` image at its `rect` in `seq
 the user enabled "show boxes". Block text exists for accessibility, the error dialog and debugging; the client never
 lays text out itself (D5).
 
+## Cross-page context (D19)
+- The client says **where** a page sits, never what came before it: `context.position = { series, chapter, chapter_key, page }`.
+  - `series`: opaque, SHA-256(source_id + "\n" + manga url), computed on the phone.
+  - `chapter`: Tachi chapter number; unknown (-1) → no cross-chapter context. `chapter_key`: SHA-256 of the chapter url
+    (separates duplicate scanlator uploads of one number). `page`: 0-based index.
+- The server keeps a small index (series, chapter_key, chapter, page) → job. Neighbours are computed, not sent:
+  previous = page-1; for page 0, the last indexed page of the nearest lower chapter number in the same series.
+  No phone-side storage, no hashing of pages that aren't loaded yet, works for online chapters.
+- At translate time the server takes up to `depth` previous pages (default and max in `/v1/info`, 0 = off) plus the next
+  page: translated → source + translation; OCR'd only → source text; never seen → skipped. It never runs vision on a
+  page only to build context.
+- Latency rules:
+  - Vision (GPU) runs ahead of and independent from context; only the translate step is ordered per series.
+  - Translate waits for the previous page only if that page's translate is already running or ready, capped at
+    `context_wait_ms` (server config, ~one LLM call). Otherwise it uses what exists.
+  - A watched (stream) page never waits on background pages beyond the cap.
+  - Background chapters: consecutive pages whose vision is done are translated in one LLM call (batch size from config).
+- The result's job state includes `context_used: [{ chapter, page, kind: "translation"|"source" }]` (shown in the details
+  dialog). A page translated with little context is not re-translated automatically; the user can retranslate (`force`).
+- Planned only if P1g shows name/term drift that window context doesn't fix: a per-series glossary keyed by `series`
+  (the index already provides the key, so this is an addition, not a redesign).
+
 ## Errors
 Every non-2xx response and every `failed` event carries:
 ```json
@@ -141,13 +171,15 @@ Every non-2xx response and every `failed` event carries:
 - **Never persisted:** server-fetch headers/cookies.
 
 ## Out of scope for v1 (add only when needed)
-- Chapter-level jobs, translation context across pages (v1 translates with page context only). Cross-page context is
-  the first planned v1.x addition: an optional `context.previous_jobs` list.
+- Chapter-level jobs (a chapter is N page jobs; cross-page context comes from `context.position`).
 - Editing/re-rendering a page with user-corrected text.
 - WebSocket, binary streaming, resumable uploads (tus).
 - Multiple users / per-user tokens.
 
-## Open points for review
+## Resolved review points (owner, 2026-12-28)
+- O1: patches are streamed **per bubble**. O2: `debug_boxes` **stays** on the server.
+
+## Old open points
 - O1 Patch granularity: one patch per block (proposed) vs per stage. Per block gives the live "text appears bubble by
   bubble" effect the owner asked for.
 - O2 `debug_boxes` only toggles drawing on the client; should it exist on the server at all? (Proposed: drop it; boxes

@@ -146,6 +146,18 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
   its pure Rust post-processing (layout types, inpaint tiers, windowing) via a torch-free feature-split patch (D16 order).
 - Must-dos: FP32 Hayai OCR; split layout export; IOPaint-style windowed LaMa; bbox-limited mask upsample; CUDA EP memory cap.
 
+## D19 Cross-page context is in v1 (2026-12-28)
+- Designed up front, not bolted on. Spec: PROTOCOL.md "Cross-page context". Owner's idea (server assembles context from
+  its cache via prev/next page sha256 links) kept in spirit; links are position keys (series, chapter, page) so the
+  phone needs no storage and cross-chapter works for online chapters. Defaults (depth, wait cap, batch size) come from P1g.
+
+## D20 Models (2026-12-28, P1f)
+- Defaults: layout koharu-layout-highres split ONNX; OCR charspot-v2-base (Hayai v2.7 FP32 optional download); inpaint
+  ogkalu LaMa, auto-fallback to Liiesl int8 when VRAM is tight; font detection fp32 (never int8). Light/CPU tier:
+  charspot-v2-small + hayai-inpaint-nano.
+- Drop-in models are user-selectable in the sumi models dialog, with a hint per choice (size, speed, what improves).
+  `/v1/info` lists installed models; the connector shows them, the server owns the choice.
+
 ## D15 No technical debt
 - Every shortcut gets a removal task in ROADMAP.md. Pin dependencies. Tests for protocol models, cache
   keys and blacklist logic come before UI.
