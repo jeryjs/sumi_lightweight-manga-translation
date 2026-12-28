@@ -1390,12 +1390,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "37bfe73dc8ec21f54d181e5a60554327ec3f1c600c455a75ccbfc65d2106a6c4"
 
 [[package]]
-name = "glob"
-version = "0.3.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
-
-[[package]]
 name = "h2"
 version = "0.4.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1898,17 +1892,6 @@ name = "libm"
 version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
-
-[[package]]
-name = "libwebp-sys"
-version = "0.14.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e9f5fb44f18054c7f3ceaab5c75ee33077edc79a25de3420eb8d7efda7b3de0e"
-dependencies = [
- "cc",
- "glob",
- "pkg-config",
-]
 
 [[package]]
 name = "line-clipping"
@@ -3485,7 +3468,6 @@ dependencies = [
  "axum",
  "futures-core",
  "image",
- "libwebp-sys",
  "serde",
  "serde_json",
  "sha2",
@@ -3493,6 +3475,7 @@ dependencies = [
  "sumi-translate",
  "tokio",
  "ureq",
+ "webp-turbo",
 ]
 
 [[package]]
@@ -4226,6 +4209,12 @@ dependencies = [
  "js-sys",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "webp-turbo"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dae73c5a3c56fed0eaa4b95c8f7054baee47468fbeab56efac5ef0b504ca78b7"
 
 [[package]]
 name = "webpki-root-certs"
