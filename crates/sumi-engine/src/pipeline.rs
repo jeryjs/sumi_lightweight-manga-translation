@@ -378,7 +378,10 @@ impl Engine {
                             .map(|s| s.trim().to_string())
                             .unwrap_or_default();
                         if t.is_empty() {
-                            t = sumi_sfx::lookup_sfx(&lines[k]).unwrap_or_default();
+                            // lexicon first, then romaji (local backends have no SFX LLM)
+                            t = sumi_sfx::lookup_sfx(&lines[k])
+                                .or_else(|| crate::romaji::sfx_romaji(&lines[k]))
+                                .unwrap_or_default();
                         }
                         blocks[i].translation = (!t.is_empty()).then_some(t);
                     }

@@ -7,6 +7,7 @@ pub mod models;
 pub mod ocr;
 pub mod pipeline;
 pub mod queue;
+pub mod romaji;
 pub mod runtime;
 pub mod stages;
 
