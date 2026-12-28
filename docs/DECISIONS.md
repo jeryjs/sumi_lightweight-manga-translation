@@ -112,6 +112,19 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
   only until resolved: `TranslatingPageLoader` wrapper, queue, "materials" cache for re-render, "never
   replace a page with something worse".
 
+## D16 Track Koharu, don't fork-and-forget (direction 2026-12-28; details after P1a/P1b)
+- Sumi builds its own engine (P0a: Koharu's quality logic lives in koharu-pipeline, entangled with its editor model).
+- Goal: **beat Koharu's quality with little effort** = Koharu's full detect/OCR/inpaint/placement quality + Sumi's
+  extras (painted-SFX lettering, page/chapter translation context, reading order). Measured, not claimed: a fixed
+  benchmark corpus compares Sumi vs koharu-pipeline output on every Koharu bump.
+- Reuse must stay **pullable**: Koharu as a pinned git submodule (`third_party/koharu`); Sumi depends on its crates
+  by path. Copying Koharu code into Sumi's tree is the last resort. Order of preference:
+  1. call Koharu functions as-is; 2. upstream PR making them callable without koharu-scene; 3. small patch series on
+  a fork branch rebased on each bump, each patch with an upstream PR link as its removal task; 4. verbatim vendored
+  files + sync script + diff check (only if 1–3 fail).
+- All Koharu-facing code sits in one adapter crate (`sumi-koharu`), the only place an upstream change can break.
+- Koharu's font set may be used regardless of missing licence metadata (owner ruling; R8 closed).
+
 ## D15 No technical debt
 - Every shortcut gets a removal task in ROADMAP.md. Pin dependencies. Tests for protocol models, cache
   keys and blacklist logic come before UI.

@@ -17,7 +17,7 @@
 - Done: P0d prior-art + protocol research (see RESEARCH.md). Done: P0b compression (RESEARCH.md; D9 amendment pending owner). Done: P0c Tachi recon. Done: P0a Koharu-as-library – gate passed (RESEARCH.md; option A/B/C pending owner, ENGINE.md). Running: P0b2 full-res compression.
 
 ## Open questions
-- ~~R1~~ resolved by P0a. New: R7 koharu-runtime package selection + store root (upstream PR?). R8 fonts licensing for server-rendered output.
+- ~~R1~~ resolved by P0a. New: R7 koharu-runtime package selection + store root (upstream PR?). ~~R8 fonts~~ owner: OK to use. Running: P1a Koharu entanglement + upstream-PR feasibility, P1b CLI↔engine map + Sumi-vs-Koharu quality baseline.
 - R2 GPU scheduling across clients; batching; admission control (P0b saw LaMa OOM under parallel load).
 - R6 Re-run P0b harness on full-res JP manga pulled from the owner's m52 (adb, sdcard `tachiyomisy/`, manga only, no webtoon/manhwa) to pick the single shared D9 value. Running (p0b2).
 - R3 Reliable proactive signal that a source's images can't be server-fetched.
