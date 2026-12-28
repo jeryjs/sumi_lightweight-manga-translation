@@ -73,6 +73,7 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
 - Download endpoint accepts `format` and `quality` params and returns that encoding.
 - UI note: over-compressing costs detection/OCR accuracy.
 - **Owner ruling (2026-12-28): upload and download share ONE format + quality value. No separate sliders.**
+  Connector format choices: WebP / JPEG / Auto (smaller), quality 1..100.
   **Default = WebP 95** (P0b2 on full-res pages: q80 lost SFX and raised CER ~2.3x vs q95 while saving only ~3–6% upload
   bytes under the passthrough rule). Settings note: lower values cost OCR/SFX accuracy.
   The value is chosen from the full-res rerun (R6). An automatic, setting-free rule is allowed: never upload a
