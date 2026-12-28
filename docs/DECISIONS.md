@@ -213,6 +213,9 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
 - ja → charspot-v2-base (Hayai optional); zh → Paddle PP-OCRv4 rec (kept, moved into the engine; not deleted in R3);
   ko/en → Hayai. Crops use a 4 px margin. Opus = offline zh→en fallback, moved intact to sumi-translate.
 
+## D25 Protocol latency additions approved (owner, 2026-12-28)
+- Kept: priority "stream", ?inline small patches, early blocks after detect, optimistic upload (skip HEAD).
+
 ## D15 No technical debt
 - Every shortcut gets a removal task in ROADMAP.md. Pin dependencies. Tests for protocol models, cache
   keys and blacklist logic come before UI.
