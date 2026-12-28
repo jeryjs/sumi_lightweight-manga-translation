@@ -1,0 +1,233 @@
+diff --git a/crates/koharu-leptonica/src/binarize.rs b/crates/koharu-leptonica/src/binarize.rs
+index 5570a7a..22d2d12 100644
+--- a/crates/koharu-leptonica/src/binarize.rs
++++ b/crates/koharu-leptonica/src/binarize.rs
+@@ -6,7 +6,7 @@
+ 
+ use image::GrayImage;
+ 
+-use crate::{Binary, Error, Result};
++use super::{Binary, Error, Result};
+ 
+ /// `pixOtsuAdaptiveThreshold`: an Otsu threshold for each tile of about
+ /// `tile_width` × `tile_height`, smoothed over `smooth_x` × `smooth_y`
+diff --git a/crates/koharu-leptonica/src/colorseg.rs b/crates/koharu-leptonica/src/colorseg.rs
+index 38b8645..b258515 100644
+--- a/crates/koharu-leptonica/src/colorseg.rs
++++ b/crates/koharu-leptonica/src/colorseg.rs
+@@ -8,7 +8,7 @@
+ 
+ use image::{GrayImage, Luma, RgbImage};
+ 
+-use crate::{Binary, Error, Result};
++use super::{Binary, Error, Result};
+ 
+ /// `MAX_ALLOWED_ITERATIONS`.
+ const MAX_ITERATIONS: u32 = 20;
+diff --git a/crates/koharu-leptonica/src/skew.rs b/crates/koharu-leptonica/src/skew.rs
+index 6ff1402..6602b33 100644
+--- a/crates/koharu-leptonica/src/skew.rs
++++ b/crates/koharu-leptonica/src/skew.rs
+@@ -7,7 +7,7 @@
+ 
+ use image::GrayImage;
+ 
+-use crate::{Binary, Error, Result};
++use super::{Binary, Error, Result};
+ 
+ const DEG2RAD: f32 = std::f32::consts::PI / 180.0;
+ /// `MinValidMaxscore`.
+diff --git a/crates/koharu-leptonica/src/strokes.rs b/crates/koharu-leptonica/src/strokes.rs
+index 57bb7a6..ecf27a4 100644
+--- a/crates/koharu-leptonica/src/strokes.rs
++++ b/crates/koharu-leptonica/src/strokes.rs
+@@ -5,7 +5,7 @@
+ 
+ use image::GrayImage;
+ 
+-use crate::Binary;
++use super::Binary;
+ 
+ /// The stroke width of `image`'s foreground: the average of its area over
+ /// half its boundary, and of a width read from its 8-connected distance
+diff --git a/crates/koharu-ml/src/koharu_layout_highres/measure.rs b/crates/koharu-ml/src/koharu_layout_highres/measure.rs
+index 6416a5b..f4e2140 100644
+--- a/crates/koharu-ml/src/koharu_layout_highres/measure.rs
++++ b/crates/koharu-ml/src/koharu_layout_highres/measure.rs
+@@ -3,6 +3,7 @@
+ //! lettering mask after it, and `Lettering::typography` measures one when a
+ //! caller asks.
+ 
++use crate::koharu_leptonica::{color_segment, find_stroke_width, otsu_adaptive_threshold};
+ use image::{GrayImage, ImageBuffer, Luma, RgbImage, imageops};
+ use imageproc::{
+     distance_transform::{Norm, euclidean_squared_distance_transform},
+@@ -11,7 +12,6 @@ use imageproc::{
+     morphology::{close, dilate},
+     region_labelling::{Connectivity, connected_components},
+ };
+-use koharu_leptonica::{color_segment, find_stroke_width, otsu_adaptive_threshold};
+ use serde::Serialize;
+ 
+ use super::{Lettering, Mask, outlined::outlined};
+diff --git a/crates/koharu-pipeline/src/stages/inpaint/align.rs b/crates/koharu-pipeline/src/stages/inpaint/align.rs
+index 77fec15..7ce3897 100644
+--- a/crates/koharu-pipeline/src/stages/inpaint/align.rs
++++ b/crates/koharu-pipeline/src/stages/inpaint/align.rs
+@@ -52,7 +52,7 @@ const FARTHEST: f64 = 24.0;
+ 
+ /// `drawn` warped onto `window`, as measured away from `mask`, or as it came
+ /// when it already sits there.
+-pub(super) fn aligned(window: &RgbImage, drawn: &RgbImage, mask: &GrayImage) -> RgbImage {
++pub fn aligned(window: &RgbImage, drawn: &RgbImage, mask: &GrayImage) -> RgbImage {
+     let Some(motion) = measured(window, drawn, mask) else {
+         return drawn.clone();
+     };
+diff --git a/crates/koharu-pipeline/src/stages/inpaint/flat.rs b/crates/koharu-pipeline/src/stages/inpaint/flat.rs
+index 16f5d50..5bf306b 100644
+--- a/crates/koharu-pipeline/src/stages/inpaint/flat.rs
++++ b/crates/koharu-pipeline/src/stages/inpaint/flat.rs
+@@ -16,13 +16,13 @@
+ 
+ use std::collections::HashSet;
+ 
++use crate::Rect;
+ use image::{GrayImage, Luma, Rgb, RgbImage, imageops};
+ use imageproc::{
+     distance_transform::Norm,
+     morphology::dilate,
+     region_labelling::{Connectivity, connected_components},
+ };
+-use koharu_scene::Rect;
+ use kurbo::BezPath;
+ 
+ use super::{inside, masked, telea};
+@@ -53,9 +53,9 @@ type Pixels = Vec<(u32, u32)>;
+ /// Where a lettering sits: its balloon's outline, and its panel's bounds on
+ /// the page.
+ #[derive(Clone, Default)]
+-pub(super) struct Place {
+-    pub(super) balloon: Option<BezPath>,
+-    pub(super) panel: Option<Rect>,
++pub struct Place {
++    pub balloon: Option<BezPath>,
++    pub panel: Option<Rect>,
+ }
+ 
+ /// Where a lettering's paper lies: in its balloon, whose pixels of `rect`
+@@ -104,12 +104,12 @@ impl Reach {
+ /// The tier that filled a lettering, as its C2PA action records it.
+ #[derive(Clone, Copy, Debug, strum::Display)]
+ #[strum(serialize_all = "snake_case")]
+-pub(super) enum Fill {
++pub enum Fill {
+     Color,
+     Smooth,
+ }
+ 
+-pub(super) enum Verdict {
++pub enum Verdict {
+     Filled(Fill),
+     /// What the model redraws, over the lettering's rectangle: its mask, or
+     /// the part of it no tier could rebuild.
+@@ -128,19 +128,19 @@ enum Paper {
+ }
+ 
+ /// A page's scan as the tiers fill it, and every lettering's grown mask.
+-pub(super) struct Page<'a> {
++pub struct Page<'a> {
+     image: &'a mut RgbImage,
+     covered: &'a GrayImage,
+ }
+ 
+ impl<'a> Page<'a> {
+-    pub(super) fn new(image: &'a mut RgbImage, covered: &'a GrayImage) -> Self {
++    pub fn new(image: &'a mut RgbImage, covered: &'a GrayImage) -> Self {
+         Self { image, covered }
+     }
+ 
+     /// Fills the lettering whose grown mask is `mask` over `rect`, as far as
+     /// the tiers can rebuild what's around it.
+-    pub(super) fn fill(&mut self, rect: Rect, mask: &GrayImage, place: &Place) -> Verdict {
++    pub fn fill(&mut self, rect: Rect, mask: &GrayImage, place: &Place) -> Verdict {
+         let ring = self.around(rect, mask, RING);
+         if let Some(color) = self.plain(&ring) {
+             self.paint(masked(rect, mask), color);
+diff --git a/crates/koharu-pipeline/src/stages/inpaint/telea.rs b/crates/koharu-pipeline/src/stages/inpaint/telea.rs
+index 9ad9a69..eb55561 100644
+--- a/crates/koharu-pipeline/src/stages/inpaint/telea.rs
++++ b/crates/koharu-pipeline/src/stages/inpaint/telea.rs
+@@ -55,7 +55,7 @@ const CHANGE: u8 = 3;
+ 
+ /// `image` with the pixels `mask` marks, nonzero, filled from the known pixels
+ /// within `radius` of each, OpenCV's `inpaintRadius` clamped to 1..=100.
+-pub(super) fn inpaint(image: &RgbImage, mask: &GrayImage, radius: u32) -> RgbImage {
++pub fn inpaint(image: &RgbImage, mask: &GrayImage, radius: u32) -> RgbImage {
+     let range = radius.clamp(1, 100) as isize;
+     let (cols, rows) = (image.width() as usize, image.height() as usize);
+     let grid = Grid {
+diff --git a/crates/koharu-pipeline/src/stages/inpaint/tone.rs b/crates/koharu-pipeline/src/stages/inpaint/tone.rs
+index bf129e1..fb85641 100644
+--- a/crates/koharu-pipeline/src/stages/inpaint/tone.rs
++++ b/crates/koharu-pipeline/src/stages/inpaint/tone.rs
+@@ -51,7 +51,7 @@ type Curve = [f32; 256];
+ /// what the model was asked to change, lettering with its outlines, glows and
+ /// shadows, which no test of the difference tells from a drifted tone; read
+ /// as one, an erased title's colour came back blurred.
+-pub(super) fn matched(original: &RgbImage, edited: &RgbImage, mask: &GrayImage) -> RgbImage {
++pub fn matched(original: &RgbImage, edited: &RgbImage, mask: &GrayImage) -> RgbImage {
+     let near = dilate(mask, Norm::LInf, CLEAR);
+     let away: Vec<bool> = near.pixels().map(|pixel| pixel.0[0] == 0).collect();
+     if !away.contains(&true) {
+diff --git a/crates/koharu-pipeline/src/stages/inpaint/windows.rs b/crates/koharu-pipeline/src/stages/inpaint/windows.rs
+index 81d0039..4551948 100644
+--- a/crates/koharu-pipeline/src/stages/inpaint/windows.rs
++++ b/crates/koharu-pipeline/src/stages/inpaint/windows.rs
+@@ -7,7 +7,7 @@
+ //! an edit model keeps what its reference shows, so a lettering an earlier
+ //! window already filled would come back as that fill, flaws and all.
+ 
+-use koharu_scene::Rect;
++use crate::Rect;
+ 
+ /// The context around a lettering the model sees.
+ const CONTEXT: i64 = 256;
+@@ -15,22 +15,22 @@ const CONTEXT: i64 = 256;
+ const MOST: i64 = 1 << 20;
+ 
+ /// A lettering the model redraws, and the panel it's in, in page pixels.
+-pub(super) struct Region {
+-    pub(super) rect: Rect,
+-    pub(super) panel: Option<Rect>,
++pub struct Region {
++    pub rect: Rect,
++    pub panel: Option<Rect>,
+ }
+ 
+ /// A window the model redraws, and the regions it redraws in it.
+-pub(super) struct Window {
+-    pub(super) rect: Rect,
++pub struct Window {
++    pub rect: Rect,
+     /// Indices into the regions planned; each is in exactly one window.
+-    pub(super) regions: Vec<usize>,
++    pub regions: Vec<usize>,
+ }
+ 
+ /// Each region's window, grown by the context within its panel and `side`,
+ /// merged with the windows it overlaps in the same panel while the merge
+ /// stays within a megapixel and `side`.
+-pub(super) fn plan(regions: &[Region], width: u32, height: u32, side: u32) -> Vec<Window> {
++pub fn plan(regions: &[Region], width: u32, height: u32, side: u32) -> Vec<Window> {
+     let side = i64::from(side);
+     let page = Bounds::of(Rect {
+         x: 0,
+@@ -89,7 +89,7 @@ pub(super) fn plan(regions: &[Region], width: u32, height: u32, side: u32) -> Ve
+ 
+ /// The part of `window` within the context of `lettering`: what a lettering's
+ /// clean-up keeps of an edit model's window, apart from its neighbours'.
+-pub(super) fn around(lettering: Rect, window: Rect) -> Rect {
++pub fn around(lettering: Rect, window: Rect) -> Rect {
+     Bounds::of(lettering)
+         .grow(CONTEXT, CONTEXT)
+         .meet(Bounds::of(window))

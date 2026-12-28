@@ -1,0 +1,19 @@
+[package]
+name = "sumi-koharu"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+description = "Vendored pure-Rust parts of Koharu: layout post-processing, leptonica ports and inpaint tiers"
+license = "MIT OR Apache-2.0 AND BSD-3-Clause"
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
+# Koharu pins its fork for image-rs/imageproc#824 (connected_components on 1x1 masks).
+# Default features would enable image/default (extra codecs) workspace-wide, bloating the CLI.
+imageproc = { git = "https://github.com/mayocream/imageproc", rev = "8c64b41c0c715449b250d6c4e06516fe8310a7fa", default-features = false, features = ["rayon"] }
+kurbo = "0.13"
+rayon = "1"
+serde = { version = "1", features = ["derive"] }
+strum = { version = "0.28", features = ["derive"] }
+thiserror = "2"
+tracing = "0.1"
