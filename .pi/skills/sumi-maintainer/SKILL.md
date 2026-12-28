@@ -8,13 +8,16 @@ description: Maintain the sumi manga translator (Rust): build, test, verify outp
 Local manga translation (JP->EN) in Rust. Package `manga-translate`, lib + binary `sumi`.
 Repo: https://github.com/jeryjs/sumi_lightweight-manga-translation
 
+## Workspace layout
+The repo root is a Cargo workspace. The CLI crate lives in `cli/` (package `manga-translate`, bin/lib `sumi`); `target/` and `.cargo/` stay at the root. Run cargo commands from the root. Project-level specs for the Sumi engine and the TachiyomiSY translation connector live in `docs/` at the root (start at `docs/README.md`).
+
 ## Layout
-- `src/` one module per stage: detect, ocr, translate (fume/spm, http), layout_mask, mask,
+- `cli/src/` one module per stage: detect, ocr, translate (fume/spm, http), layout_mask, mask,
   detect_moji + ocr_baberu + sfx, inpaint, typeset + shape (lettering), pipeline (wires it all).
-- `src/tui/` mouse TUI (bare `sumi`) and `sumi config` editor; `src/server.rs` = `sumi serve`.
-- `src/config.rs` = `sumi.toml` (no SUMI_* env vars; only HF_TOKEN, GEMINI_API_KEY/GOOGLE_API_KEY, CUDA_PATH).
-- `src/hardware.rs` cheap probe for defaults. Must never read config (it deadlocked once).
-- Gitignored: `models/` (`sumi download-models`), `runtime/` (ORT GPU + cuDNN DLLs), `outputs/`, `sumi.toml`.
+- `cli/src/tui/` mouse TUI (bare `sumi`) and `sumi config` editor; `cli/src/server.rs` = `sumi serve`.
+- `cli/src/config.rs` = `cli/sumi.toml` (no SUMI_* env vars; only HF_TOKEN, GEMINI_API_KEY/GOOGLE_API_KEY, CUDA_PATH).
+- `cli/src/hardware.rs` cheap probe for defaults. Must never read config (it deadlocked once).
+- Gitignored: `cli/models/` (`sumi download-models`), `cli/runtime/` (ORT GPU + cuDNN DLLs), `cli/outputs/`, `cli/sumi.toml`.
 
 ## Build and check
 ```bash
@@ -35,7 +38,7 @@ cargo build --release
 - `sumi doctor` shows hardware, defaults, model and runtime status.
 
 ## Verifying changes
-- Performance or refactor work: outputs must be byte-identical. Run `samples/` on the old and new
+- Performance or refactor work: outputs must be byte-identical. Run `cli/samples/` on the old and new
   build and `cmp` the `*-translated.png` files.
 - Lettering or visual work: write small JPEG previews (PIL, about 520 px wide) and look at them.
   Never open full-size PNGs. Check every sample page, not just the one you changed for.
@@ -45,7 +48,7 @@ cargo build --release
 ## Versioning (strict SemVer)
 - Patch = fixes only. Minor = new features or behaviour changes. Major is not planned.
 - CI- or docs-only changes get no version bump.
-- Every release: bump `Cargo.toml`, add a `## [X.Y.Z] - YYYY-MM-DD` section to `CHANGELOG.md`
+- Every release: bump `cli/Cargo.toml`, add a `## [X.Y.Z] - YYYY-MM-DD` section to `cli/CHANGELOG.md`
   (Keep a Changelog: Added / Changed / Fixed / Removed; short, human, user-facing), and update
   the compare links at the bottom. Unreleased work goes under `## [Unreleased]`.
 
@@ -59,7 +62,7 @@ cargo build --release
 git tag -s vX.Y.Z -m vX.Y.Z      # tags are signed (tag.gpgSign)
 git push origin vX.Y.Z
 ```
-- `.github/workflows/release.yml` (one job): checks the tag matches `Cargo.toml` and has a
+- `.github/workflows/release.yml` (one job): checks the tag matches `cli/Cargo.toml` and has a
   CHANGELOG section, then clippy, tests, build, then zips `sumi.exe` + fonts and publishes a GitHub
   Release with the CHANGELOG section as notes.
 - A manual run (`gh workflow run release.yml --ref main`) only checks and never publishes.

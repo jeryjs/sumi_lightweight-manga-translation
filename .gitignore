@@ -1,12 +1,12 @@
 # heavy / regenerable
 /target/
-/models/
-/runtime/
-/outputs/
+/cli/models/
+/cli/runtime/
+/cli/outputs/
 
 # machine-local files (MSVC linker path, local config with optional API keys)
 /.cargo/config.toml
-/sumi.toml
+/cli/sumi.toml
 
 # os cruft
 .DS_Store
