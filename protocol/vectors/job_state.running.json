@@ -1,0 +1,20 @@
+{
+  "def": "job_state",
+  "http": {
+    "method": "GET",
+    "path": "/v1/jobs/{id}",
+    "status": 200
+  },
+  "value": {
+    "id": "8943e048d79b4d2651c97d25749cca148db207241e2b606df07474b769a02624",
+    "state": "running",
+    "stage": "detect",
+    "queue_position": 0,
+    "size": [
+      400,
+      600
+    ],
+    "result": null,
+    "error": null
+  }
+}

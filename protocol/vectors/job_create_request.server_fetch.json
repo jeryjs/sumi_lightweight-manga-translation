@@ -1,0 +1,19 @@
+{
+  "def": "job_create_request",
+  "http": {
+    "method": "POST",
+    "path": "/v1/jobs"
+  },
+  "value": {
+    "image": {
+      "url": "https://example.org/img/p3.webp",
+      "headers": {
+        "User-Agent": "Mozilla/5.0",
+        "Cookie": "ipb_member_id=1; ipb_pass_hash=x"
+      }
+    },
+    "options": {
+      "target_lang": "en"
+    }
+  }
+}

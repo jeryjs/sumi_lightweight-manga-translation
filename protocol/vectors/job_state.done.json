@@ -1,0 +1,21 @@
+{
+  "def": "job_state",
+  "http": {
+    "method": "GET",
+    "path": "/v1/jobs/{id}?wait=5",
+    "status": 200
+  },
+  "value": {
+    "id": "65791111cd791f3e33c2827940eb7dc67eba70ad51279656848aed31174380b7",
+    "state": "done",
+    "stage": "sfx",
+    "queue_position": null,
+    "size": [
+      400,
+      600
+    ],
+    "result": "41d3862a41ca5f21e7c122f35f287da0e418ec73a0389d3f117defecbf221c21",
+    "error": null,
+    "context_used": []
+  }
+}

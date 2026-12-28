@@ -1,0 +1,8 @@
+{
+  "def": "job_create_request",
+  "value": {
+    "image": {
+      "sha256": "adfbca21dbed499cc66b62ae9c75b99024605e8177769cff62f08003f73270ab"
+    }
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "def": "job_state",
+  "http": {
+    "method": "DELETE",
+    "path": "/v1/jobs/{id}",
+    "status": 200
+  },
+  "value": {
+    "id": "8943e048d79b4d2651c97d25749cca148db207241e2b606df07474b769a02624",
+    "state": "failed",
+    "stage": "detect",
+    "queue_position": null,
+    "size": [
+      400,
+      600
+    ],
+    "result": null,
+    "error": {
+      "code": "cancelled",
+      "message": "cancelled by client",
+      "stage": "detect",
+      "retryable": true,
+      "request_id": "req-0001"
+    }
+  }
+}

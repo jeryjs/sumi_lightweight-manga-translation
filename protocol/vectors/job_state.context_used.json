@@ -1,0 +1,22 @@
+{
+  "def": "job_state",
+  "value": {
+    "id": "dae28af623edc10b94ac224ca60660da4e719180bea0f2debc4c3cdd4d7324be",
+    "state": "done",
+    "stage": "sfx",
+    "queue_position": null,
+    "size": [
+      400,
+      600
+    ],
+    "result": "c989e8c8fc769c8e3f1c6a2bb3627095f1fdb3c7d2696c7607ba8ab184b28585",
+    "error": null,
+    "context_used": [
+      {
+        "chapter": 101.0,
+        "page": 0,
+        "kind": "translation"
+      }
+    ]
+  }
+}

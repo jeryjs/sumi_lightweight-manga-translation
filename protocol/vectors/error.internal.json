@@ -1,0 +1,13 @@
+{
+  "def": "error",
+  "http": {
+    "via": "sse failed"
+  },
+  "value": {
+    "code": "internal",
+    "message": "injected failure at inpaint",
+    "stage": "inpaint",
+    "retryable": true,
+    "request_id": "req-0001"
+  }
+}

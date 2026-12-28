@@ -1,0 +1,13 @@
+{
+  "def": "error",
+  "http": {
+    "status": 502
+  },
+  "value": {
+    "code": "fetch_bad_image",
+    "message": "injected fetch failure (bad_image)",
+    "stage": "fetch",
+    "retryable": false,
+    "request_id": "req-0001"
+  }
+}

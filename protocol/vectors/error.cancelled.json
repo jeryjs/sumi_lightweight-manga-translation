@@ -1,0 +1,13 @@
+{
+  "def": "error",
+  "http": {
+    "via": "job_state.error after DELETE"
+  },
+  "value": {
+    "code": "cancelled",
+    "message": "cancelled by client",
+    "stage": null,
+    "retryable": true,
+    "request_id": "req-0001"
+  }
+}

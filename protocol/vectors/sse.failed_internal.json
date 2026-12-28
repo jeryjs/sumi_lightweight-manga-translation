@@ -1,0 +1,229 @@
+{
+  "def": "sse_transcript",
+  "http": {
+    "method": "GET",
+    "path": "/v1/jobs/{id}/events"
+  },
+  "value": [
+    {
+      "event": "snapshot",
+      "data": {
+        "state": "running",
+        "stage": null,
+        "size": [
+          400,
+          600
+        ],
+        "blocks": [],
+        "patches": []
+      }
+    },
+    {
+      "event": "stage",
+      "data": {
+        "stage": "detect",
+        "queue_position": 0
+      }
+    },
+    {
+      "event": "blocks",
+      "data": {
+        "blocks": [
+          {
+            "id": 0,
+            "kind": "dialogue",
+            "rect": [
+              248,
+              36,
+              112,
+              132
+            ]
+          },
+          {
+            "id": 1,
+            "kind": "caption",
+            "rect": [
+              24,
+              30,
+              120,
+              60
+            ]
+          },
+          {
+            "id": 2,
+            "kind": "sfx",
+            "rect": [
+              80,
+              372,
+              120,
+              108
+            ],
+            "polygon": [
+              [
+                80,
+                399
+              ],
+              [
+                200,
+                372
+              ],
+              [
+                200,
+                480
+              ],
+              [
+                80,
+                453
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "event": "stage",
+      "data": {
+        "stage": "ocr",
+        "queue_position": 0
+      }
+    },
+    {
+      "event": "blocks",
+      "data": {
+        "blocks": [
+          {
+            "id": 0,
+            "kind": "dialogue",
+            "rect": [
+              248,
+              36,
+              112,
+              132
+            ],
+            "source": "こんにちは！"
+          },
+          {
+            "id": 1,
+            "kind": "caption",
+            "rect": [
+              24,
+              30,
+              120,
+              60
+            ],
+            "source": "そのころ…"
+          },
+          {
+            "id": 2,
+            "kind": "sfx",
+            "rect": [
+              80,
+              372,
+              120,
+              108
+            ],
+            "polygon": [
+              [
+                80,
+                399
+              ],
+              [
+                200,
+                372
+              ],
+              [
+                200,
+                480
+              ],
+              [
+                80,
+                453
+              ]
+            ],
+            "source": "ドドド"
+          }
+        ]
+      }
+    },
+    {
+      "event": "stage",
+      "data": {
+        "stage": "translate",
+        "queue_position": 0
+      }
+    },
+    {
+      "event": "blocks",
+      "data": {
+        "blocks": [
+          {
+            "id": 0,
+            "kind": "dialogue",
+            "rect": [
+              248,
+              36,
+              112,
+              132
+            ],
+            "source": "こんにちは！",
+            "translation": "Hello!"
+          },
+          {
+            "id": 1,
+            "kind": "caption",
+            "rect": [
+              24,
+              30,
+              120,
+              60
+            ],
+            "source": "そのころ…",
+            "translation": "Meanwhile..."
+          },
+          {
+            "id": 2,
+            "kind": "sfx",
+            "rect": [
+              80,
+              372,
+              120,
+              108
+            ],
+            "polygon": [
+              [
+                80,
+                399
+              ],
+              [
+                200,
+                372
+              ],
+              [
+                200,
+                480
+              ],
+              [
+                80,
+                453
+              ]
+            ],
+            "source": "ドドド",
+            "translation": "RUMBLE"
+          }
+        ]
+      }
+    },
+    {
+      "event": "failed",
+      "data": {
+        "error": {
+          "code": "internal",
+          "message": "injected failure at inpaint",
+          "stage": "inpaint",
+          "retryable": true,
+          "request_id": "req-0001"
+        }
+      }
+    }
+  ]
+}

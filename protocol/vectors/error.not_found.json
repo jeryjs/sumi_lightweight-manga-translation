@@ -1,0 +1,13 @@
+{
+  "def": "error",
+  "http": {
+    "status": 404
+  },
+  "value": {
+    "code": "not_found",
+    "message": "unknown job 2222222222222222222222222222222222222222222222222222222222222222",
+    "stage": null,
+    "retryable": false,
+    "request_id": "req-0001"
+  }
+}

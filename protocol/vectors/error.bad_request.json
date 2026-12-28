@@ -1,0 +1,13 @@
+{
+  "def": "error",
+  "http": {
+    "status": 400
+  },
+  "value": {
+    "code": "bad_request",
+    "message": "$.image: matches 0 oneOf branches, need 1 ($.image: missing required 'sha256'; $.image: missing required 'url')",
+    "stage": null,
+    "retryable": false,
+    "request_id": "req-0001"
+  }
+}

@@ -1,0 +1,63 @@
+{
+  "def": "info",
+  "http": {
+    "method": "GET",
+    "path": "/v1/info",
+    "status": 200
+  },
+  "value": {
+    "protocol": 1,
+    "server": "sumi-mock 0.1.0",
+    "device": "mock",
+    "languages": {
+      "source": [
+        "ja",
+        "zh",
+        "ko",
+        "en"
+      ],
+      "target": [
+        "en",
+        "es",
+        "fr",
+        "de",
+        "pt-BR",
+        "id"
+      ]
+    },
+    "formats": [
+      "webp",
+      "jpeg",
+      "png"
+    ],
+    "stages": [
+      "detect",
+      "ocr",
+      "translate",
+      "inpaint",
+      "letter",
+      "sfx"
+    ],
+    "defaults": {
+      "target_lang": "en",
+      "format": "webp",
+      "quality": 95
+    },
+    "server_fetch": true,
+    "context": {
+      "default_depth": 1,
+      "max_depth": 8
+    },
+    "models": {
+      "ocr": [
+        "charspot-v2-base*",
+        "hayai-v2.7"
+      ],
+      "inpaint": [
+        "lama-ogkalu*",
+        "lama-liiesl-int8"
+      ]
+    },
+    "max_upload_bytes": 52428800
+  }
+}

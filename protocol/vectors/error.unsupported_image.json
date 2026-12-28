@@ -1,0 +1,13 @@
+{
+  "def": "error",
+  "http": {
+    "status": 415
+  },
+  "value": {
+    "code": "unsupported_image",
+    "message": "not a PNG/JPEG/WebP/GIF image",
+    "stage": null,
+    "retryable": false,
+    "request_id": "req-0001"
+  }
+}

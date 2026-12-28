@@ -1,0 +1,40 @@
+{
+  "def": "job_create_request",
+  "http": {
+    "method": "POST",
+    "path": "/v1/jobs"
+  },
+  "value": {
+    "image": {
+      "sha256": "adfbca21dbed499cc66b62ae9c75b99024605e8177769cff62f08003f73270ab"
+    },
+    "options": {
+      "source_lang": "ja",
+      "target_lang": "en",
+      "stages": [
+        "detect",
+        "ocr",
+        "inpaint",
+        "translate",
+        "letter",
+        "sfx"
+      ],
+      "format": "png",
+      "quality": 95,
+      "debug_boxes": false
+    },
+    "context": {
+      "position": {
+        "series": "a2658b3bc602004ed03a6f8e664c93a87893b479cad1c0ca8b07d42db563b933",
+        "chapter": 101.0,
+        "chapter_key": "faac3580f760843729d12f304ebbaef8d1a1f28d1fa4108a21e1ca08e40a78ab",
+        "page": 3
+      },
+      "depth": 1,
+      "client": "tachiyomisy/1.13",
+      "source_id": "1234567890",
+      "manga": "Example"
+    },
+    "force": false
+  }
+}
