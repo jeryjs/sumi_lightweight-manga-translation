@@ -192,6 +192,9 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
 - **E-Hentai-based sources** expose the gallery's real language in metadata (SY's EH metadata/tags, e.g. language:english,
   translated) → use it per manga, overriding the source language.
 - Manual "Translate" in the chapter menu ignores these filters.
+- **Done (P3c, feat/sumi 747abab54c..04b1b946b9):** `AutoTranslateFilter.shouldAutoTranslate` compares first BCP-47 subtag;
+  the manga hint beats the source language; all/multi/und fall through to the hint; unknown → translate.
+  `MangaLanguageHint` reads SY's stored EH metadata (no network). Not yet checked on device.
 
 ## D15 No technical debt
 - Every shortcut gets a removal task in ROADMAP.md. Pin dependencies. Tests for protocol models, cache

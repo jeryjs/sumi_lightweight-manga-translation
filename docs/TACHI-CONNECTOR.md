@@ -20,6 +20,7 @@ Repo `Y:/AndroidStudioProjects/TachiyomiSY`, branch `feat/sumi`. Facts verified 
 
 ## Sumi connection settings
 - Lesson (P3b): LAN/loopback endpoints bypass the system proxy (Proxy.NO_PROXY); /v1/info calls run off the main thread.
+- SY's Injekt only resolves types listed in `MetroInjektRegistrar` – new injectables need a binding there (`// Sumi -->`).
 - One small upstream hook: `TextPreference.icon` exposed in Preference.kt (`// Sumi -->`).
 - Endpoint URL, token, test connection.
 - Languages, profile, stage flags, debug overlays (show boxes).

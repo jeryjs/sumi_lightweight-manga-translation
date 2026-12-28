@@ -26,7 +26,8 @@
 - Done: P3b Tachi /v1/info client + Test connection, verified on m52 against a LAN mock (feat/sumi f9d864fb6a; 23 tests).
   Removal task: placeholder Translate icon → final icon. Stale pref key pref_translation_button_mode is harmless.
   Lesson: never run :app:spotlessApply (reformats ~35 unrelated upstream files); run spotlessApply on :translation only.
-- Queued (owner, after current runs; one claude-auto at a time): P3c auto-translate filters – see D22.
+- Done: P3c auto-translate filters (D22). P6 downloader hook must call `MangaLanguageHint.await(manga)` +
+  `AutoTranslateFilter.shouldAutoTranslate(...)`.
 - Done: I3 sumi-engine (tests/clippy/fmt green, CLI byte-identical). Follow-ups (I3b): inpaint default → whole-page ogkalu
   or fixed-512 Liiesl and re-time; memory cap for Fume; SFX path check (onomatopoeia threshold 0.3); Hayai Ocr impl;
   verify model spec downloads; visual quality audit.
