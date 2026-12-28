@@ -50,5 +50,30 @@
 - Side finding: transient LaMa OOM at 902x1280 under parallel GPU load → engine needs GPU admission control.
 - Artifacts: %TEMP%/sumi-research/p0b-compression/.
 
+## P0a Koharu as a library (2026-12-28, run on RTX 5070 Ti Laptop, CUDA, Koharu @3983cf81)
+- **Gate passed.** Library crates build + run headless outside Koharu's workspace. No Tauri/CEF in the library graph
+  (only `koharu`/`koharu-desktop`).
+- `koharu-ml` + `koharu-runtime` direct: detect → OCR → inpaint on page02, all 13 JP strings correct.
+  Warm per page: detect 221 ms, layout 6 ms, OCR (Hayai, 13 crops) 182 ms, LaMa 35 ms → **~445 ms**. First warm-up ~10 s.
+- `koharu-pipeline` + `koharu-scene` + `koharu-renderer`: same stages + post-processing, 0.43 s warm; two
+  concurrent sessions 0.86 s (GPU calls serialized on one `koharu-pipeline-gpu` thread). wgpu render 1.5 s first, 0.01 s warm.
+- **Quality logic lives in koharu-pipeline, not koharu-ml:** ~7.3k LOC (box/mask growth, ordering, crop prep,
+  inpaint tiers/Telea/tone matching, ~2.7k LOC placement/size-fitting). Placement is NOT in koharu-renderer.
+- Desktop/editor assumptions: koharu-scene = file-backed SQLite `.khr` only (exclusive lock, WAL, undo, C2PA);
+  koharu-pipeline = global `stop()`, never-pruned run history, fixed AHEAD=3, config via koharu-config (keyring).
+  koharu-renderer needs koharu-scene types; starts a fonts-index download (6.5 MB) on `new()`.
+- koharu-ml direct has **no GPU serialization** on CUDA → Sumi needs its own single-owner GPU queue.
+- koharu-runtime: `device()` downloads **everything** for the backend (~3.16 GB: CUDA 13.3 wheels 1.5 GB, libtorch
+  2.16 1.1 GB, llama.cpp 261 MB, stable-diffusion 260 MB) even if unused; store path not configurable
+  (Windows release: `<exe>/store` else %LOCALAPPDATA%/koharu/store; Linux ~/.cache/koharu/store); no CPU fallback;
+  CUDA driver ≥13.0, cc ≥7.5. Cold first start 178 s.
+- Build prerequisites: LLVM/libclang ≥22.1.8, NASM, MSVC via vcvars64 (git-bash link.exe shadows it), Rust 1.101.
+  **Must copy Koharu's Cargo.lock** (opencl-sys 0.6.8 breaks; 0.6.7 works) and replicate its `[patch.crates-io]`
+  forks (imageproc, wgpu) – they don't propagate to dependents.
+- Licenses: crates MIT/Apache (pipeline + BSD-3 Telea, leptonica + BSD-2). Models used: layout apache-2.0, Hayai OCR
+  apache-2.0, lama-manga MIT, yuzumarker MIT. Avoid Qwen-Image (research-only), Ideogram (non-commercial).
+  **Fonts dataset mayocream/fonts has no license metadata** and defaults include commercial/freeware faces → risk.
+- Artifacts: %TEMP%/sumi-research/p0a-koharu-lib/spike (bins `direct`, `pipeline_run`).
+
 ## Scratch clones
 `%TEMP%/sumi-research/`: `koharu`, `Yakuyomi` (with `mihon` remote), `yakuyomi-engine`.

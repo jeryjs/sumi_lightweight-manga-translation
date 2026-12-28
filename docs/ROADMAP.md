@@ -14,10 +14,10 @@
 ## Status
 - Done: Sumi branch `feat/sumi-engine` – CLI moved to `cli/` (workspace), tests + `sumi doctor` pass.
 - Done: Tachi branch `feat/sumi` created off `master` (no changes yet).
-- Done: P0d prior-art + protocol research (see RESEARCH.md). Done: P0b compression (RESEARCH.md; D9 amendment pending owner). Done: P0c Tachi recon (TACHI-CONNECTOR.md). Running: P0a Koharu-as-library.
+- Done: P0d prior-art + protocol research (see RESEARCH.md). Done: P0b compression (RESEARCH.md; D9 amendment pending owner). Done: P0c Tachi recon. Done: P0a Koharu-as-library – gate passed (RESEARCH.md; option A/B/C pending owner, ENGINE.md). Running: P0b2 full-res compression.
 
 ## Open questions
-- R1 Which Koharu crates build outside its workspace; libtorch acquisition on Windows/Linux.
+- ~~R1~~ resolved by P0a. New: R7 koharu-runtime package selection + store root (upstream PR?). R8 fonts licensing for server-rendered output.
 - R2 GPU scheduling across clients; batching; admission control (P0b saw LaMa OOM under parallel load).
 - R6 Re-run P0b harness on full-res JP manga pulled from the owner's m52 (adb, sdcard `tachiyomisy/`, manga only, no webtoon/manhwa) to pick the single shared D9 value. Running (p0b2).
 - R3 Reliable proactive signal that a source's images can't be server-fetched.

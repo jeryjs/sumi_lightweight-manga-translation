@@ -23,6 +23,15 @@ A profile picks implementations; client flags enable stages and debug overlays.
 - Output encoding to requested format/quality (D9).
 - Bearer-token auth; configurable bind address.
 
+## Integration options after P0a (owner decision pending)
+| Option | Depend on | Cost | Debt risk |
+|---|---|---|---|
+| A (recommended) | koharu-ml + koharu-runtime; port the needed koharu-pipeline post-processing into Sumi (MIT/Apache, attributed) | port ~3–7k LOC selectively; own GPU queue; own page model | low – we own the logic, Koharu = models + runtime |
+| B | koharu-pipeline + scene + renderer, temp `.khr` per job | little code | high – editor model, SQLite per page, global stop, keyring config, desktop defaults leak in |
+| C | A for vision, **Sumi CLI letterer for JP→EN** now; adopt koharu-renderer later only if worth koharu-scene | smallest MVP | low; fonts licence stays under our control |
+- koharu-runtime downloads llama + diffusion (520 MB) unconditionally and fixes the store path → needs an upstream PR
+  (package selection + store root) or a minimal patch carried with a removal task. Prefer upstream PR.
+
 ## Koharu facts (verified 2026-12-28, koharu-rs/koharu @ 3983cf8)
 - koharu-pipeline: `Pipeline::new(config)`, `run(session, Request{target, stages, config})`,
   `events()`, `history`, `stop`, `unload`, `close(project)`.

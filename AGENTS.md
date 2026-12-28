@@ -25,6 +25,8 @@ for the **translation connector** in the owner's TachiyomiSY fork. Read in this 
 
 - TachiyomiSY builds: `./gradlew` is broken in git-bash (JAVA_HOME has only java.exe); see the java.exe wrapper command in `docs/TACHI-CONNECTOR.md`.
 
+- Building Koharu crates: LLVM ≥22.1.8 + NASM + run cargo inside `vcvars64.bat`; copy Koharu's Cargo.lock and its [patch.crates-io] (see RESEARCH.md P0a).
+
 ## Working model
 - The main agent is the **orchestrator**: owns the specs, splits work, reviews results, keeps docs
   current. A subagent executes tests, research, experiments and implementation on request.
