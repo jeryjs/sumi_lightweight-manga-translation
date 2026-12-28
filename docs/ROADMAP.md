@@ -1,0 +1,23 @@
+# Roadmap
+
+| Phase | Content | Gate |
+|---|---|---|
+| P0 | Spikes in scratch: (a) Koharu crates headless on one page (CUDA, RTX 5070 Ti Laptop); (b) per-stage timings; (c) WebP 80 vs 90/95/lossless effect on detection/OCR; (d) server-fetch of an ExHentai image with phone headers/cookies | Koharu crates build standalone, or an alternative is chosen per stage |
+| P1 | Protocol v1 spec + JSON schema + test vectors | Owner review |
+| P2 | `engine/` + `server/` MVP: one-shot, then SSE; README rebrand + joke | Samples match CLI quality |
+| P3 | Tachi `:translation` module + Sumi connection settings + test connection | Builds; settings persist |
+| P4 | Reader one-shot translate + cache + show original | Downloaded + online chapters |
+| P5 | Stream overlay | Live boxes → erase → text |
+| P6 | Background queue, download/delete hooks, keep/delete original, button-mode swipe, error dialog | Owner satisfied → PR |
+| Later | On-device mode (LemonMTL/Yakuyomi as reference) | Only if remote proves itself |
+
+## Status
+- Done: Sumi branch `feat/sumi-engine` – CLI moved to `cli/` (workspace), tests + `sumi doctor` pass.
+- Done: Tachi branch `feat/sumi` created off `master` (no changes yet).
+
+## Open questions
+- R1 Which Koharu crates build outside its workspace; libtorch acquisition on Windows/Linux.
+- R2 GPU scheduling across clients; batching.
+- R3 Reliable proactive signal that a source's images can't be server-fetched.
+- R4 Streaming patch granularity vs mobile bandwidth.
+- R5 Yakuyomi license clarification.

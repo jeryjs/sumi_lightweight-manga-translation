@@ -1,0 +1,33 @@
+# AGENTS.md — start here
+
+This repo is **Sumi**: a self-hostable manga processing engine + server, and the home of the specs
+for the **translation connector** in the owner's TachiyomiSY fork. Read in this order:
+
+1. `docs/README.md` – map of the docs, repos/branches, glossary.
+2. `docs/DECISIONS.md` – every decision with its reasoning. Do not re-litigate a decision without new
+   evidence; if you have evidence, write it down and raise it with the owner.
+3. `docs/ENGINE.md`, `docs/PROTOCOL.md`, `docs/TACHI-CONNECTOR.md` – the specs.
+4. `docs/RESEARCH.md` – prior art and verified facts (Koharu, Yakuyomi, LemonMTL, …).
+5. `docs/ROADMAP.md` – phases, gates, open questions.
+
+## Hard rules
+- **Check prior art before building anything sizeable.** This project exists because a whole pipeline
+  was reinvented before discovering Koharu and Yakuyomi. Search GitHub (topic `manga-translation`,
+  Mihon/Tachiyomi forks) and record findings in `docs/RESEARCH.md`. Push back on the owner when a
+  decision looks like wasted effort – that is explicitly requested.
+- **No technical debt.** No "temporary" hack without a removal task in `docs/ROADMAP.md`.
+- **Never claim something is verified unless it was run.** Mark unverified items as such.
+- Scratch work (clones, spikes, temp scripts) goes in `%TEMP%/sumi-research/`, never in the repos.
+- The CLI (`cli/`) is a working, published tool. Its maintainer skill is
+  `.pi/skills/sumi-maintainer/SKILL.md`; refactors must keep outputs byte-identical.
+- Shell quirk on this machine: commands run through an `eval` wrapper – avoid `${PIPESTATUS[..]}` and
+  large heredocs; write files with the write tool. Use `rg`/`find`, never grep/find from the home dir.
+
+## Working model
+- The main agent is the **orchestrator**: owns the specs, splits work, reviews results, keeps docs
+  current. A subagent executes tests, research, experiments and implementation on request.
+- Every finished task updates the relevant doc (decision, fact, or roadmap status) in the same commit.
+
+## Owner
+Jery (jeryjs). Prefers concise bullets he can ask to expand; deep technical detail welcome; hates
+wasted effort and hidden debt.

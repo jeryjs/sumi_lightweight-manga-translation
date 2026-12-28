@@ -1,0 +1,107 @@
+# Decisions
+
+Format: decision – why – rejected alternatives. All dated 2026-12-28 unless noted.
+
+## D1 Project identity
+- Sumi becomes **a self-hostable engine + server that brings Koharu-grade processing to the owner's
+  TachiyomiSY fork, and to any client of its protocol**.
+- Why: the original goal (about a year ago) was translation inside the Tachi fork, motivated by the
+  **ExHentai** source. A prototype to judge pipeline quality turned into a Rust CLI/TUI that got
+  published; Koharu then turned out to be a far more complete version of it. Remote GPU processing
+  streamed into a reader is the gap no existing project fills (RESEARCH.md).
+- The CLI stays in `cli/` for people who want a lighter pipeline; painted-SFX is its one pro.
+- README (P2): a light self-deprecating joke – "forgot what I was doing and reinvented a whole
+  pipeline; since it exists now, it stays on the side".
+
+## D2 Sumi is its own engine; Koharu is a parts bin
+- Sumi defines its **own stage traits and data model**. Koharu crates (MIT/Apache-2.0) fill gaps where
+  they are better: multi-language, colour pages, detection, inpainting, rendering. Any other project's
+  code/models may be used if superior.
+- Owner is satisfied with the CLI's JP→EN output; Koharu is adopted for breadth and maturity, not to
+  replace what already works.
+- Koharu's desktop-app limitations (loopback-only MCP on 7878, no HTTP API, one open project, Tauri
+  commands) **must not** shape Sumi. Real pipeline limits (native deps, GPU scheduling) are ours to
+  solve; being a from-scratch app is the advantage.
+- Depend on the lowest-level Koharu crates that build cleanly; skip `koharu-scene`/`koharu-pipeline` if
+  they bring editor/desktop assumptions. Pin Koharu to an exact commit; upgrades are deliberate commits
+  gated on sample-page benchmarks.
+- Rejected: a thin API layer over Koharu desktop; re-implementing multi-language/colour in the CLI.
+
+## D3 Tachi side lives in the SY fork
+- Base `jeryjs/TachiyomiSY-with-discord-RPC`, branch `feat/sumi` off `master`, PR into `master`.
+- Protocol is public so others (e.g. Yakuyomi) could add a Sumi backend.
+- Rejected: contributing to Yakuyomi (Mihon base, their roadmap, license ambiguity); forking Yakuyomi
+  (153 modified upstream files on Mihon would never merge with SY).
+
+## D4 Upstream-merge friendliness
+- Everything possible lives in a new module **`:translation`**. Upstream edits are minimal hooks marked
+  `// Sumi -->` … `// Sumi <--` (same convention as the fork's 821 `// SY -->` markers).
+- Development, experiments and tests are driven from the Sumi repo; only what must be in Tachi goes there.
+- Name: `:translation` chosen by the owner for lack of a better one. Not `:sumi` – Sumi is one backend.
+
+## D5 Server renders everything
+- Plates, lettering and final pages are rendered on the server; the phone only composites what it
+  receives. Streaming sends geometry + image patches, not text to lay out on-device.
+- Why: one renderer, pixel-identical output; no Kotlin typesetting engine to maintain.
+- Rejected: hybrid (phone draws live, server final replaces) – two renderers to keep in sync;
+  phone-renders-all – quality limited by our own Kotlin layout.
+
+## D6 Streaming
+- Reader uses `stream:true` by default: in real time, and only if the matching flag is on, boxes are
+  drawn, source text vanishes, translations appear as each block finishes. Rendered in the reader.
+- `stream:false` = one-shot final image; used for background/queued translation.
+
+## D7 Language scope
+- JP→EN first. Protocol is language-agnostic from day one (BCP-47 fields, no JP assumptions).
+
+## D8 Image acquisition
+- **Default: the phone uploads the page bytes it already has.** Extensions descramble, stitch and add
+  headers/cookies in OkHttp interceptors, so the phone's bytes are the real page.
+- **Server-fetch** (opt-in): the phone sends the image URL + request headers/cookies; the server
+  downloads it. Saves phone upload bandwidth and latency on permissive sources – ExHentai is the
+  motivating case (serves images when headers/cookies match). Over time this saves a lot of mobile data.
+- Blacklist is **per source id**, not per domain (a source owns its interceptors; domains only help
+  for CDNs shared across sources, which is rare). A source is added after its **first deterministic
+  server-fetch failure** (4xx, undecodable/scrambled image, size mismatch); network errors and timeouts
+  never blacklist. Proactive blacklisting only with a reliable signal (open question R3).
+- **IP spoofing is impossible** (TCP replies must reach the sender, HTTPS or not). No resolver for now.
+- Sending headers/cookies to the server is an **opt-in privacy switch** (server is self-hosted anyway).
+
+## D9 Compression (one shared setting)
+- One compression block on the connection page, used for **both upload and download**: format
+  **WebP / JPEG / Auto (smaller)**, quality slider, default **WebP 80**. No duplicated UI.
+- Download endpoint accepts `format` and `quality` params and returns that encoding.
+- UI note: over-compressing costs detection/OCR accuracy.
+- Default aims to match source quality at large size savings. If P0 shows 80 measurably hurts
+  accuracy, raise it (95/90). Same for output.
+
+## D10 Storage and lifecycle
+- Translations are cached like downloads, in their own storage, never overwriting originals.
+- Deleting a downloaded chapter deletes its translation.
+- Setting "After translating: **Keep original** (default) / Delete original". Delete saves space but
+  disables "show original" and re-translation needs a re-download (say so in the summary).
+
+## D11 Chapter button mode
+- Swiping the chapter **download** button switches a **persistent global mode** to Translate; every
+  chapter list then renders the translate button, surviving restarts. Swiping the translate button
+  switches back. It is app state, not a per-icon toggle.
+- Accessibility/custom actions on each button expose both "Download" and "Translate" in any mode.
+- Call sites: `MangaChapterListItem.kt`, `UpdatesUiItem.kt` (both use `ChapterDownloadIndicator`).
+
+## D12 Errors
+- Failed page/chapter: **tap to retry**; **long-press opens a dialog** with stage, error code, server
+  message, source, page, request id, time, server version, and a Copy button.
+
+## D13 Strings
+- Reuse existing strings where they fit: SY `translated`, `token`, `data_saver_image_quality`,
+  `data_saver_image_quality_summary`; base `action_retry`, `pref_category_connections`,
+  `connected_to_wifi`. New strings go in a Sumi section.
+
+## D14 References: ideas, not code
+- Yakuyomi's license is ambiguous (GitHub: Apache-2.0; README/LICENSE-YAKUYOMI: GPL-3.0). Copy ideas
+  only until resolved: `TranslatingPageLoader` wrapper, queue, "materials" cache for re-render, "never
+  replace a page with something worse".
+
+## D15 No technical debt
+- Every shortcut gets a removal task in ROADMAP.md. Pin dependencies. Tests for protocol models, cache
+  keys and blacklist logic come before UI.
