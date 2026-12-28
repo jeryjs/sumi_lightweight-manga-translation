@@ -27,9 +27,9 @@ A profile picks implementations; client flags enable stages and debug overlays.
 - **One runtime: ONNX Runtime (D18).** Koharu models as ONNX + Koharu's pure post-processing; no libtorch.
 - Vision = Koharu: layout-highres (onomatopoeia on, tuned threshold), Hayai OCR, Koharu masks/cleanup, LaMa, renderer +
   placement (fork patch series, D16). Drop Moji, Baberu, Paddle, manga-ocr, ONNX layout/LaMa from the engine.
-- Sumi's model-free code moves into shared crates used by both cli/ and engine/: `sumi-letter` (typeset+shape),
-  `sumi-sfx` (lexicon + painted-SFX lettering), `sumi-text` (reading order, page-context prompts). CLI output must stay
-  byte-identical after the move.
+- **Done (I1, 23132c7):** Sumi's model-free code moved into shared crates used by both cli/ and engine/: `sumi-letter` (typeset+shape),
+  `sumi-sfx` (lexicon + painted-SFX lettering), `sumi-text` (reading order, page-context prompts). CLI output verified
+  byte-identical. `DetBox` + detection labels live in `sumi-text`; prompts in `sumi_text::prompt` (no HTTP).
 - Translation: OpenAI-compatible / local LLM with page context. Fume stays CLI-only unless a later port is benchmarked.
 - Beat Koharu by: Koharu vision + Sumi SFX lettering + page/chapter context translation, measured on the benchmark corpus.
 
