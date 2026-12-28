@@ -133,5 +133,29 @@
 - Hayai ONNX export has no licence tag → prefer re-exporting from the Apache-2.0 safetensors.
 - Artifacts: %TEMP%/sumi-research/p1d-ort/.
 
+## P1c lettering placement, Koharu vs Sumi (2026-12-28, run, same English text both sides)
+### Verdict
+- Fair test passed: identical Sumi English lettered by real Koharu `placement::place` on 15 fresh sessions; 97 blocks matched on 12 pages. Genuine hosted Translate stage also ran end-to-end (15/15 pages, 1.0–1.8 s/page, 110 laid out, 13 ovf, 16 hy).
+- **Trade-off, not a clear winner.** Koharu: larger, page-consistent dialogue (median font size +15%, 57/97 >1.1×, only 1/97 tiny-text) but **13/97 hyphenated blocks** and **12/97 renderer-flagged overflow** (4/14 blocks on the 4-koma page; 2 visibly severe spills). Sumi: **0 visible spills, 1/97 hyphenated**, but **17/97 micro-text blocks** (10 Yotsuba dialogue, 6 4-koma, 1 SFX) — worst 7 px vs 23 px in a 139×229 bubble.
+- By-eye over 97 pairs: Koharu ~30 better, Sumi ~17, rest ties; Sumi wins SFX/free text and Koharu overflow/hyphen cases, Koharu wins Yotsuba dialogue readability.
+- **Port the ideas, not the module:** Koharu `placement` is ~2.7k LOC entangled with `&Project`, `Renderer::get()`, `koharu-ml` split, `imageproc`. Sumi `typeset.rs` + `shape.rs` = 974 LOC, `ab_glyph` + `RgbImage` only.
+
+### Findings
+- **Koharu deps:** `mod.rs`/`size.rs`/`room.rs`/`kernel.rs`/`free.rs` need `&Project` (only via SQLite `Session`); `size.rs` + `mod.rs` need `Renderer::get().layout()`; `room.rs` needs `koharu_layout_highres::{Split,split,straddles}`; `simplify.rs`/`kernel.rs` need `imageproc`/`yuzumarker_font_detection`. Callable with a 2-line visibility patch; placement ~19.5 ms/page.
+- **Koharu policy by design** (`mod.rs` doc): lift text to page median size; a balloon that can't hold it keeps the size and runs past the room → why overflow exists.
+- **Sumi policy:** max font = 1.1× median detector-box short side (`pipeline.rs:617-629`) + page-median cap pass 2; fit order plain → widen 1.15 → hyphen (strict `split_word`: ≥6 letters, ≥3 per side, not near apostrophe). Tiny text comes from the source-glyph cap collapsing on vertical text/ruby.
+- **`overflowed` ≠ visible spill:** renderer `lines.rs:134`/`fit.rs:464`; only 6/12 have ink outside `frame_rect`, 4 severe-ish, worst +10.6 px on a 33.7 px 4-koma frame; 2 clearly visible.
+
+### Numbers
+- Totals (97 matched): Sumi hyphen 1 block (2 marks), Koharu **13 blocks/13 marks**; Koharu overflow flag 12/97; K/S font ratio median **1.15**, mean **1.31**; Koharu >1.1× 57/97, ±10% 28/97, <0.9× 12/97. By kind median K/S: bubble 1.16, free 0.87, SFX 0.71.
+- Per-page font mean (S → K): p01 8.6→8.7; p02 10.1→10.3; p03 6.1→7.8 (4 ovf, 3 hy); ch101_p010 18.8→21.2; p018 16.9
+...
+### Recommendation
+1. Engine core letterer = Sumi `typeset.rs` + `shape.rs` (→ `sumi-letter`): pure, no `&Project`/scene, fits bubbles, rare hyphen, byte-identical CLI.
+2. Backport two Koharu ideas into Sumi's fitter: **page-level size floor/growth** (`size.rs` idea; kills the 17/97 micro-text blocks) and **balloon room splitting** (`room.rs` idea for multi-text bubbles).
+3. Do **not** adopt unbounded overflow (12/97 flags, 4/14 4-koma) or eager dictionary hyphenation (13/97 vs 1/97); use bounded spill (≤3–5% of room) or readable floor, keep Sumi's hyphen order.
+4. Keep `placement::place` as a benchmark oracle behind `sumi-koharu` / `placement_compat` (D16) — proven callable, ~20 ms/page — not a runtime dependency. Adopt `koharu-renderer` later only as glyph rasterizer if needed.
+5. Gate any port on re-running this fair test: 0 visible spills, hyphenated ≤1, micro-text ≈0, K/S size near 1 without Koharu's overflow rate.
+
 ## Scratch clones
 `%TEMP%/sumi-research/`: `koharu`, `Yakuyomi` (with `mihon` remote), `yakuyomi-engine`.
