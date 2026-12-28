@@ -9,11 +9,16 @@ Local manga translation (JP->EN) in Rust. Package `manga-translate`, lib + binar
 Repo: https://github.com/jeryjs/sumi_lightweight-manga-translation
 
 ## Workspace layout
-The repo root is a Cargo workspace. The CLI crate lives in `cli/` (package `manga-translate`, bin/lib `sumi`); `target/` and `.cargo/` stay at the root. Run cargo commands from the root. Project-level specs for the Sumi engine and the TachiyomiSY translation connector live in `docs/` at the root (start at `docs/README.md`).
+The repo root is a Cargo workspace. The CLI crate lives in `cli/` (package `manga-translate`, bin/lib `sumi`); `target/` and `.cargo/` stay at the root. Run cargo commands from the root. Project-level specs for the Sumi engine and the TachiyomiSY translation connector live in `docs/` at the root (start at `docs/README.md`). Model-free shared crates live under `crates/`: `sumi-letter` (typeset + shape + RGB image primitives), `sumi-sfx` (SFX lexicon, measurement, lettering), `sumi-text` (blocks/reading order, page/SFX prompts). `cli/src/{typeset,shape,sfx,blocks}.rs` are thin re-exports of them; keep CLI output byte-identical when touching these crates.
 
 ## Layout
 - `cli/src/` one module per stage: detect, ocr, translate (fume/spm, http), layout_mask, mask,
-  detect_moji + ocr_baberu + sfx, inpaint, typeset + shape (lettering), pipeline (wires it all).
+  detect_moji + ocr_baberu, inpaint, pipeline (wires it all). `typeset`, `shape`, `sfx` and `blocks`
+  are thin re-exports of the shared crates below.
+- `crates/sumi-letter/src/` lettering engine (`typeset.rs`), shape-aware fitting (`shape.rs`), minimal
+  `RgbImage` (`image.rs`). `crates/sumi-sfx/src/` SFX lexicon + look measurement + in-place lettering.
+  `crates/sumi-text/src/` block grouping/reading order (`blocks.rs`), `DetBox` + labels (`detect.rs`),
+  page/SFX prompts (`prompt.rs`).
 - `cli/src/tui/` mouse TUI (bare `sumi`) and `sumi config` editor; `cli/src/server.rs` = `sumi serve`.
 - `cli/src/config.rs` = `cli/sumi.toml` (no SUMI_* env vars; only HF_TOKEN, GEMINI_API_KEY/GOOGLE_API_KEY, CUDA_PATH).
 - `cli/src/hardware.rs` cheap probe for defaults. Must never read config (it deadlocked once).
