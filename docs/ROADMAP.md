@@ -29,13 +29,14 @@
 - Done: P3c auto-translate filters (D22). P6 downloader hook must call `MangaLanguageHint.await(manga)` +
   `AutoTranslateFilter.shouldAutoTranslate(...)`.
 - Running in parallel with R1: P1h protocol kit (schema, vectors, mock server), R3-pre zh OCR check, P1g2 context re-check.
-- Running: R1 extract sumi-runtime / sumi-translate / sumi-image; engine stops depending on cli (D23).
+- Done: R1 (engine no longer depends on cli; CLI byte-identical; corpus 0 failures at I3 timings).
+- Owner priority (2026-12-28): reduce latency at every opportunity.
+- Was running: R1 extract sumi-runtime / sumi-translate / sumi-image; engine stops depending on cli (D23).
 - Next: R2 CLI runs on sumi-engine (gate: 15-page benchmark ≥ old CLI); R3 delete old pipeline + old models (check zh/Paddle
   replacement first); then I3b (fixed-size windowed inpaint, Fume VRAM cap, SFX path), then I4 sumi serve.
 - Done: I3 sumi-engine (tests/clippy/fmt green, CLI byte-identical). Follow-ups (I3b): inpaint default → whole-page ogkalu
   or fixed-512 Liiesl and re-time; memory cap for Fume; SFX path check (onomatopoeia threshold 0.3); Hayai Ocr impl;
   verify model spec downloads; visual quality audit.
-  Removal task: move translators + pil_resize into model-light crates and drop sumi-engine's dependency on the CLI crate.
 - Done: I2 sumi-koharu (43 tests, CLI byte-identical). Next: I3 engine crate (ORT sessions + GPU queue + stage graph).
 - Removal task: imageproc git dep → crates.io release containing image-rs/imageproc#824.
 - Done: P1g context (D19 defaults set). Follow-ups: Fume context input; per-series glossary; re-check LLM result with

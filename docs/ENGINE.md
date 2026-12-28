@@ -27,6 +27,8 @@ A profile picks implementations; client flags enable stages and debug overlays.
 
 **Done (I3, eaa11a5 + 4818811):** `crates/sumi-engine` – ORT stages, `Engine::run` emitting PROTOCOL.md events, single-owner `GpuQueue`, `examples/corpus.rs`. Stage order: detect → ocr → translate → inpaint → letter → sfx (translate before inpaint so only translated blocks are erased).
 
+Crates (D23): sumi-engine → sumi-{runtime,translate,image,koharu,letter,sfx,text}; cli → sumi-engine.
+
 ## Proposed engine layout after P1a/P1b (owner sign-off pending)
 - **One runtime: ONNX Runtime (D18).** Koharu models as ONNX + Koharu's pure post-processing; no libtorch.
 - Vision = Koharu: layout-highres (onomatopoeia on, tuned threshold), Hayai OCR, Koharu masks/cleanup, LaMa, renderer +

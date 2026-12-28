@@ -201,6 +201,8 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
   No crate under `crates/` may depend on `cli`; enforced by a CI `cargo tree` check.
 - Library crates never read `sumi.toml` or other global config; they take explicit settings. Only `cli` reads config.
 - One pipeline: the CLI (run, TUI, serve) runs on sumi-engine; the old CLI pipeline is deleted (R2/R3).
+- **Done (R1, 541be23..43ef52a):** sumi-image, sumi-runtime (`RuntimeSettings`, installed once per process by the host,
+  CLI first), sumi-translate (`TranslateSettings` passed explicitly). Guard: `scripts/check-deps.py` in CI on every push/PR.
 - Lesson: I3 imported from the CLI crate and it was accepted as a "removal task". Backwards dependencies are rejected
   at review, never deferred.
 

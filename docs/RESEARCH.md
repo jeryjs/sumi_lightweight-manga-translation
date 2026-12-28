@@ -216,5 +216,8 @@ Follow-ups: lock OCR policy (charspot-base default vs Hayai dialogue), drop font
 - 0 failures; median 1585 ms/page; peak VRAM 7135 MiB (caps total 5.6 GB; Fume uncapped). Stage medians: detect 412,
   ocr 138, translate 104, inpaint 932 (windowed ogkalu = bottleneck; whole-page was 333 in P1f), letter 10, sfx 0 (never fired).
 
+## R1 corpus (2026-12-28; GPU not idle at start: 32%, 2.4 GB)
+- Medians ms: detect 409, ocr 130, translate 94, inpaint 953, letter 9; total 1582; peak VRAM 7167 MiB (≈ I3).
+
 ## Scratch clones
 `%TEMP%/sumi-research/`: `koharu`, `Yakuyomi` (with `mihon` remote), `yakuyomi-engine`.

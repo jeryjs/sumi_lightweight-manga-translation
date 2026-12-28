@@ -1,0 +1,24 @@
+name: Checks
+
+# Runs on every push and PR. release.yml stays tag/manual only.
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+      - uses: Swatinem/rust-cache@v2
+      - run: python scripts/check-deps.py
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --release --workspace --all-targets -- -D warnings
+      - run: cargo test --release --workspace
+      - run: python protocol/tests/test_protocol.py
