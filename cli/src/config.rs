@@ -202,7 +202,9 @@ fn bootstrap_root() -> PathBuf {
             .any(|a| a.file_name().is_some_and(|n| n == "target"));
         // dev build: target/ sits in the crate or (workspace layout) in its parent
         let built_here = dir.starts_with(crate_dir)
-            || crate_dir.parent().is_some_and(|ws| dir.starts_with(ws.join("target")));
+            || crate_dir
+                .parent()
+                .is_some_and(|ws| dir.starts_with(ws.join("target")));
         if in_target && crate_dir.join("Cargo.toml").is_file() && built_here {
             return crate_dir.to_path_buf();
         }

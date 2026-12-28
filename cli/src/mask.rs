@@ -166,8 +166,8 @@ mod tests {
         let m = build_mask(20, 20, &[b], 0.06, 1, None);
         // pad = max(3, round(0.06*5)) = 3 -> [2,2,13,13) + 1px cross dilation
         assert_eq!(m[2 * 20 + 2], 255);
-        assert_eq!(m[1 * 20 + 2], 255);
-        assert_eq!(m[0 * 20 + 0], 0);
+        assert_eq!(m[20 + 2], 255);
+        assert_eq!(m[0], 0);
     }
 
     #[test]
