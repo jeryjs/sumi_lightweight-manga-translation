@@ -19,7 +19,7 @@
 ## Open questions
 - ~~R1~~ resolved by P0a. New: R7 koharu-runtime package selection + store root (upstream PR?). ~~R8 fonts~~ owner: OK to use. Done: P1a, P1b (engine layout proposed in ENGINE.md). Next: P1c fair Koharu placement test via its translate stage. Running: P0b2; CLI↔engine map + Sumi-vs-Koharu quality baseline.
 - R2 GPU scheduling across clients; batching; admission control (P0b saw LaMa OOM under parallel load).
-- R6 Re-run P0b harness on full-res JP manga pulled from the owner's m52 (adb, sdcard `tachiyomisy/`, manga only, no webtoon/manhwa) to pick the single shared D9 value. Running (p0b2).
+- ~~R6~~ done (P0b2): D9 default WebP 95. Was: Re-run P0b harness on full-res JP manga pulled from the owner's m52 (adb, sdcard `tachiyomisy/`, manga only, no webtoon/manhwa) to pick the single shared D9 value. Running (p0b2).
 - R3 Reliable proactive signal that a source's images can't be server-fetched.
 - R4 Streaming patch granularity vs mobile bandwidth.
 - ~~R5 Yakuyomi license~~ – resolved: GPL-3.0, ideas only (P0d).

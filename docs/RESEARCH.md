@@ -102,5 +102,10 @@
   reading order (blocks.rs), Fume offline JP→EN (ORT-only), page-context prompts.
 - Artifacts: %TEMP%/sumi-research/p1b-cli-map/ (sheets/, analysis*.txt).
 
+## P0b2 full-res compression (2026-12-28, run; Yotsuba to! from m52 + labelled substitutes)
+- WebP 95 recommended as the single shared value. WebP 80: lost SFX (Sailor Moon 4/6 kept), matched CER 0.0152 (2.3x q95),
+  softer lettering edges, and with passthrough-if-larger only ~6% (device pages 2.8%) more upload savings than q95.
+- Full report: %TEMP%/sumi-research/p0b2/REPORT.md.
+
 ## Scratch clones
 `%TEMP%/sumi-research/`: `koharu`, `Yakuyomi` (with `mihon` remote), `yakuyomi-engine`.
