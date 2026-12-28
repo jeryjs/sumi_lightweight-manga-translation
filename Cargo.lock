@@ -1502,7 +1502,6 @@ dependencies = [
 name = "manga-translate"
 version = "0.6.1"
 dependencies = [
- "ab_glyph",
  "anyhow",
  "clap",
  "crossterm",
@@ -1512,6 +1511,9 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "sumi-letter",
+ "sumi-sfx",
+ "sumi-text",
  "tiny_http",
  "tokenizers",
  "toml",
@@ -2621,6 +2623,33 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "sumi-letter"
+version = "0.1.0"
+dependencies = [
+ "ab_glyph",
+ "anyhow",
+ "image",
+ "serde_json",
+]
+
+[[package]]
+name = "sumi-sfx"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde_json",
+ "sumi-letter",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "sumi-text"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

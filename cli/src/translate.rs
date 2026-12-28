@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use crate::fume::FumeTranslator;
 use crate::opus::OpusTranslator;
 use crate::runtime::{DevicePref, oe};
+use sumi_text::prompt::{Prompt, page_prompt, sfx_prompt};
 
 pub enum Translator {
     Local(Box<FumeTranslator>),
@@ -54,21 +55,6 @@ pub fn make_translator(backend: &str, lang: &str, pref: DevicePref) -> Result<Tr
         other => bail!("unknown translator backend: {other:?}"),
     }
 }
-
-const SYSTEM_PROMPT: &str = "\
-You are a professional manga translator (Japanese or Chinese to English). \
-You get every dialogue block of ONE manga page in reading order, as a JSON array of strings. \
-Translate each block into natural, idiomatic English that keeps the speaker's voice, register and humor. \
-Keep the same array length and order. Reply with ONLY a JSON array of strings, no commentary.";
-
-const SFX_SYSTEM_PROMPT: &str = "\
-You are a professional manga letterer. Input: a JSON array of Japanese or Chinese manga sound \
-effects / onomatopoeia (possibly slightly garbled OCR). Translate each into the short, \
-punchy English sound effect a scanlation would letter, in ALL CAPS \
-(e.g. ドキッ -> THUMP!, ビクッ -> FLINCH!, はぁ -> SIGH..., ザワザワ -> MURMUR, \
-ぴゅーん -> WHOOSH, スクラップ -> SCRAP). Keep the same array length and order. \
-If an item is not readable as a sound effect, return an empty string for it. \
-Reply with ONLY a JSON array of strings, no commentary.";
 
 pub struct OpenAiCompat {
     base_url: String,
@@ -122,12 +108,12 @@ impl OpenAiCompat {
         }
     }
 
-    fn chat(&self, system: &str, lines: &[String]) -> Result<Vec<String>> {
+    fn chat(&self, prompt: &Prompt, lines: &[String]) -> Result<Vec<String>> {
         let payload = json!({
             "model": self.model,
             "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": serde_json::to_string(lines)?},
+                {"role": "system", "content": prompt.system},
+                {"role": "user", "content": prompt.user},
             ],
             "temperature": 0.2,
         });
@@ -179,11 +165,11 @@ impl OpenAiCompat {
     }
 
     pub fn translate_page(&self, lines: &[String]) -> Result<Vec<String>> {
-        self.chat(SYSTEM_PROMPT, lines)
+        self.chat(&page_prompt(lines)?, lines)
     }
 
     pub fn translate_sfx(&self, lines: &[String]) -> Result<Vec<String>> {
-        self.chat(SFX_SYSTEM_PROMPT, lines)
+        self.chat(&sfx_prompt(lines)?, lines)
     }
 }
 

@@ -1,0 +1,13 @@
+[package]
+name = "sumi-sfx"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+description = "Sumi painted-SFX path: Japanese SFX lexicon, look measurement and in-place lettering"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+serde_json = "1"
+sumi-letter = { path = "../sumi-letter" }
+unicode-normalization = "0.1"

@@ -14,34 +14,7 @@ use ort::value::Tensor;
 use crate::image_util::{PilKernel, RgbImage, pil_resize};
 use crate::runtime::{self, Device, DevicePref, Stage, oe};
 
-pub const LABEL_BUBBLE: i32 = 0;
-pub const LABEL_TEXT_BUBBLE: i32 = 1;
-pub const LABEL_TEXT_FREE: i32 = 2;
-
-#[derive(Debug, Clone, Copy)]
-pub struct DetBox {
-    pub x1: i32,
-    pub y1: i32,
-    pub x2: i32,
-    pub y2: i32,
-    pub label: i32,
-    pub score: f32,
-}
-
-impl DetBox {
-    #[inline]
-    pub fn bbox(&self) -> [i32; 4] {
-        [self.x1, self.y1, self.x2, self.y2]
-    }
-    #[inline]
-    pub fn w(&self) -> i32 {
-        self.x2 - self.x1
-    }
-    #[inline]
-    pub fn h(&self) -> i32 {
-        self.y2 - self.y1
-    }
-}
+pub use sumi_text::detect::{DetBox, LABEL_BUBBLE, LABEL_TEXT_BUBBLE, LABEL_TEXT_FREE};
 
 pub fn default_model() -> PathBuf {
     crate::config::models_dir()

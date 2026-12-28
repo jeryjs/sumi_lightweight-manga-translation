@@ -23,8 +23,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
-ab_glyph = "0.2"
 unicode-normalization = "0.1"
+sumi-letter = { path = "../crates/sumi-letter" }
+sumi-sfx = { path = "../crates/sumi-sfx" }
+sumi-text = { path = "../crates/sumi-text" }
 unicode-general-category = "1"
 tokenizers = { version = "1.0", default-features = false, features = ["convert", "unigram"] }
 tiny_http = "0.12"
