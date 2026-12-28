@@ -14,7 +14,7 @@
 ## Status
 - Done: Sumi branch `feat/sumi-engine` – CLI moved to `cli/` (workspace), tests + `sumi doctor` pass.
 - Done: Tachi branch `feat/sumi` created off `master` (no changes yet).
-- Done: P0d prior-art + protocol research (see RESEARCH.md). Done: P0b compression (RESEARCH.md; D9 amendment pending owner). Running: P0a Koharu-as-library, P0c Tachi recon.
+- Done: P0d prior-art + protocol research (see RESEARCH.md). Done: P0b compression (RESEARCH.md; D9 amendment pending owner). Done: P0c Tachi recon (TACHI-CONNECTOR.md). Running: P0a Koharu-as-library.
 
 ## Open questions
 - R1 Which Koharu crates build outside its workspace; libtorch acquisition on Windows/Linux.

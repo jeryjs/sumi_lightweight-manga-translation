@@ -23,6 +23,8 @@ for the **translation connector** in the owner's TachiyomiSY fork. Read in this 
 - Shell quirk on this machine: commands run through an `eval` wrapper – avoid `${PIPESTATUS[..]}` and
   large heredocs; write files with the write tool. Use `rg`/`find`, never grep/find from the home dir.
 
+- TachiyomiSY builds: `./gradlew` is broken in git-bash (JAVA_HOME has only java.exe); see the java.exe wrapper command in `docs/TACHI-CONNECTOR.md`.
+
 ## Working model
 - The main agent is the **orchestrator**: owns the specs, splits work, reviews results, keeps docs
   current. A subagent executes tests, research, experiments and implementation on request.

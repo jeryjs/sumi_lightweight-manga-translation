@@ -26,6 +26,39 @@ Repo `Y:/AndroidStudioProjects/TachiyomiSY`, branch `feat/sumi`. Facts verified 
 - Server-fetch opt-in privacy switch + per-source blacklist view (D8).
 - After translating: keep/delete original (D10). Only on Wi-Fi (`connected_to_wifi`).
 
+## P0c recon results (2026-12-28, feat/sumi @ eacf861f10)
+### Build
+- Baseline green: `:app:assembleDebug` 1m42s incremental; universal APK 154 MB in `app/build/outputs/apk/debug/`.
+  No flavors; build types debug/release/foss/benchmark; applicationId `eu.kanade.tachiyomi.sy.debug`.
+- **Quirk:** `./gradlew` in git-bash fails (`JAVA_HOME=Z:/Applications/Android/jbr` has only `java.exe`). Use
+  `"Z:/Applications/Android/jbr/bin/java.exe" -Xmx4g -classpath gradle/wrapper/gradle-wrapper.jar org.gradle.wrapper.GradleWrapperMain <task> --console=plain`.
+### Module wiring (no cycle: :app → :translation)
+- `settings.gradle.kts`: add `include(":translation")` after l.58; `app/build.gradle.kts`: `implementation(projects.translation)` after l.191. Both in `// Sumi -->` markers.
+- Plugins: `mihonx.plugins.android.library`, `mihonx.plugins.compose`, `mihonx.plugins.spotless`, `kotlin.serialization`, `metro`. Namespace `eu.kanade.tachiyomi.translation`.
+- Deps allowed: `:core:common`, `:source-api`, `:domain`, `:i18n`, `:i18n-sy` (strings via `SYMR`), optional `:presentation-core`; okhttp/coroutines/serialization bundles, work, compose, metro, moko.
+- **Must not import :app types** (ConnectionsService, PageLoader, ReaderPage, ReaderPageImageView, Downloader/Download*, AppGraph). :translation exposes APIs; :app supplies adapters in tiny hooks.
+- DI: Metro `@Inject @SingleIn(AppScope::class)` classes in :translation resolve automatically. Workers need graph access: either keep the worker in :app (like DownloadWorker) or add a `TranslationGraph` interface that `AppGraph` (l.95) extends. Untested.
+- Sumi does **not** reuse `ConnectionsService` (tracker-login base); the Connections screen only links to the Sumi settings screen.
+### Reader
+- Viewers: pager (`PagerPageHolder` extends `ReaderPageImageView`), webtoon (`WebtoonPageHolder` with `WebtoonStripImageView`), and **`WebGpuViewer`** behind `highQualityRenderer` (default off) → gate/disable translation there at first.
+- One-shot swap: replace `page.stream` bytes before `process()` in `PagerPageHolder.setImage` (~177) / `WebtoonPageHolder.setImage` (~184). Pager may merge two pages (`extraPage`, `mergePages`, `splitInHalf`) → translate per source page, then let existing merge logic run. Or re-`setImage` SSIV with `ImageViewState` to keep zoom.
+- Animated pages (PhotoView + Coil) → unsupported, skip.
+- Live overlay: add a non-touch `TranslationOverlayView` child to the `ReaderPageImageView` FrameLayout above `pageView`; lifecycle independent of `prepare*` early returns; clear in `recycle()`.
+  - Pager mapping: SSIV `sourceToViewCoord`, `getScale`, `getCenter`, `setOnStateChangedListener` (verified in jar). Account for `cropBorders` and rotation.
+  - Webtoon mapping: pure scale `view = src * width / imageWidth`; recycler zoom scales children automatically. Needs image dims (expose getter or take from protocol).
+### Downloads → translation storage
+- Downloads: `<base>/downloads/<source>/<manga>/<chapter>` (folder or CBZ, CBZ default, optionally encrypted).
+- **Translations live in `<base>/translations/<chapterId>/<pageIndex>.*`** keyed by ids (survive renames, CBZ-agnostic). Add `StorageManager.getTranslationsDirectory()`.
+- Delete hooks: `DownloadManager.deleteChapters` (296), `deleteManga` (334), `cleanupChapters` (367); pending deleter funnels through deleteChapters. Skip when "delete original" removes only source pages.
+- Queue mirror: StateFlow queue + prefs-persisted store + foreground `CoroutineWorker` (pattern: `DownloadWorker`, `DownloadStore` "active_downloads").
+### ExHentai (server-fetch input)
+- Image fetch = `GET page.imageUrl` with `User-Agent` (default UA) + `Cookie: cookiesHeader()` (ipb_member_id, ipb_pass_hash, igneous, sk, s, hath_perks, sp, sl=dm_2, nw=1); no Referer, **no descrambling**. Image URL is resolved by the phone via `getImageUrl` (parses `#img`; 509.gif = quota).
+- Phone sends resolved imageUrl + headers map. Risks to test: igneous IP-binding, per-IP/account 509 quota from the server IP.
+- Precedent in SY: `exh/util/DataSaver.kt` already hands image URLs to external servers (wsrv.nl, Bandwidth Hero) with per-source exclusion – same shape as server-fetch.
+- EH pacing: `HttpPageLoader` uses 2 parallel loads, 10 pages ahead for EH – the translator must respect it.
+### Chapter button (D11)
+- Leave `ChapterDownloadIndicator.kt` untouched. :translation provides a wrapper composable taking the app's download indicator as a slot; it reads the global mode, renders download or translate indicator, adds `detectHorizontalDragGestures` + `semantics { customActions }`. Only two call sites change: `MangaChapterListItem.kt:184`, `UpdatesUiItem.kt:339`.
+
 ## Codebase facts
 - `ConnectionsService` stores username/password/token prefs; `ConnectionsPreferences` holds Discord
   prefs by key. DI: Metro (`@Inject @SingleIn(AppScope::class)`) plus Injekt.
