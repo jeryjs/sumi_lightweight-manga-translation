@@ -199,5 +199,18 @@
 
 Follow-ups: lock OCR policy (charspot-base default vs Hayai dialogue), drop font int8 and record batch-dependence, pick inpaint shipping policy (whole-page ogkalu vs fixed-shape Liiesl int8/nano), and second-audit ambiguous GT if OCR choice is contested.
 
+## P1g cross-page context (2026-12-28, run; Yotsuba to! ch102 p035–040 + ch103 p001–028, 30 text pages, 181 blocks)
+- **Caveat:** the LLM runs used a local Gemma 4 12B, not Gemini as briefed. Re-check with the production LLM before
+  treating the LLM numbers as final.
+- LLM: no robust gain. Depth 1 source-only best: checks 87.5% vs 86.8% baseline (after correcting regex misses),
+  judge 55.7% (7W/11T/4L, not significant). Depth 3, lookahead, source+translation and N=3 batching were at or below
+  baseline; source+translation propagates its own errors ("Enaga", "Tsubasa"). Context helps when the previous page
+  names the referent (p022, p024/25) and hurts when the model copies it wrong (p037 "Tsuba").
+- Cost: depth 1 doubles prompt tokens, +0.16 s/call median (0.72 → 0.88 s).
+- **Fume (offline) clearly benefits:** previous-page source fits its 256-token encoder window (180/180 lines, max 119
+  tokens); checks 55.9% → 63.2% (+7.4pp, deterministic) for +0.08 s/page. fume.rs needs a context parameter.
+- Chapter boundary not really exercised (boundary pages were empty) – unverified.
+- Report: %TEMP%/sumi-research/p1g-context/ (REPORT.md, results/).
+
 ## Scratch clones
 `%TEMP%/sumi-research/`: `koharu`, `Yakuyomi` (with `mihon` remote), `yakuyomi-engine`.

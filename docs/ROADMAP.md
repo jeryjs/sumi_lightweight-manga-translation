@@ -23,7 +23,8 @@
   untracked translation/ folder left in the Tachi repo – review or delete before resuming P3a.
 
 ## Running (2026-12-28, after owner restart)
-- P1g cross-page context spike.
+- Done: P1g context (D19 defaults set). Follow-ups: Fume context input; per-series glossary; re-check LLM result with
+  the production model; chapter-boundary test on pages with text.
 - Done: P3a Tachi skeleton on feat/sumi (:translation module, TranslationPreferences, SettingsTranslationScreen, Connections entry). Next P3b: /v1/info client, test connection, on-device check.
 - Done: I1 shared crates (23132c7, 23aed79, 7de4ba3) – CLI output byte-identical, clippy --all-targets + tests green.
 - Removal task: sumi-letter test loads its font from ../../cli/assets (fine in-workspace; fix if the crate is ever published).

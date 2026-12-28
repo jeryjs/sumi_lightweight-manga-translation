@@ -45,7 +45,7 @@ Status: **draft for owner review** (2026-12-28). Written by the orchestrator aft
   "stages": ["detect", "ocr", "inpaint", "translate", "letter", "sfx"],
   "defaults": { "target_lang": "en", "format": "webp", "quality": 95 },
   "server_fetch": true,
-  "context": { "default_depth": 3, "max_depth": 8 },
+  "context": { "default_depth": 1, "max_depth": 8 },
   "models": { "ocr": ["charspot-v2-base*", "hayai-v2.7"], "inpaint": ["lama-ogkalu*", "lama-liiesl-int8"] },
   "max_upload_bytes": 52428800
 }
@@ -129,6 +129,8 @@ lays text out itself (D5).
 - The server keeps a small index (series, chapter_key, chapter, page) → job. Neighbours are computed, not sent:
   previous = page-1; for page 0, the last indexed page of the nearest lower chapter number in the same series.
   No phone-side storage, no hashing of pages that aren't loaded yet, works for online chapters.
+- Defaults from P1g: depth 1, previous **source text only**, no lookahead, batch 1, `context_wait_ms` 0 – a page never
+  waits for another page's translation. Kinds below stay in the spec for depth > 1 / future glossary work.
 - At translate time the server takes up to `depth` previous pages (default and max in `/v1/info`, 0 = off) plus the next
   page: translated → source + translation; OCR'd only → source text; never seen → skipped. It never runs vision on a
   page only to build context.

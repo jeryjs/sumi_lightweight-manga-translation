@@ -152,6 +152,10 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
   its cache via prev/next page sha256 links) kept in spirit; links are position keys (series, chapter, page) so the
   phone needs no storage and cross-chapter works for online chapters. Defaults (depth, wait cap, batch size) come from P1g.
 
+- **P1g defaults:** depth 1, context = previous page's source text only (no translations, no lookahead), batch 1,
+  `context_wait_ms` = 0 (a page never waits for another page's translate). Per-series glossary planned next, since
+  name drift (Yotsuba → "Tsuba") is the main context failure. Fume gets a previous-page context input (+7.4pp).
+
 ## D20 Models (2026-12-28, P1f)
 - Defaults: layout koharu-layout-highres split ONNX; OCR charspot-v2-base (Hayai v2.7 FP32 optional download); inpaint
   ogkalu LaMa, auto-fallback to Liiesl int8 when VRAM is tight; font detection fp32 (never int8). Light/CPU tier:
