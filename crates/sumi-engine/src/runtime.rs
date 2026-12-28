@@ -74,7 +74,9 @@ impl RuntimeConfig {
             cuda_bin: None,
             cuda: true,
             threads: 8,
-            translate_mem_mb: 1024,
+            // I3c: Fume (int8) needs ~1.07 GB with no cap, so 1024 never bound; caps < ~1 GB make
+            // the CUDA EP arena fail at init and ORT silently drops Fume to CPU (+~65 ms/page).
+            translate_mem_mb: 0,
         }
     }
 }

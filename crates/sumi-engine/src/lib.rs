@@ -11,6 +11,8 @@ pub mod romaji;
 pub mod runtime;
 pub mod stages;
 
-pub use pipeline::{Block, BlockKind, Engine, Event, Layer, PageOptions, PageResult, Patch, Stage};
-pub use queue::{Busy, GpuQueue};
+pub use pipeline::{
+    Block, BlockKind, Engine, Event, Finisher, Layer, Mid, PageOptions, PageResult, Patch, Stage,
+};
+pub use queue::{Busy, Finish, GpuQueue};
 pub use stages::{EngineConfig, MemCaps, TranslateConfig};

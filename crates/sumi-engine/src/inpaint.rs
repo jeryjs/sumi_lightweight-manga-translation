@@ -157,6 +157,8 @@ pub enum InpaintMode {
     Buckets,
     /// One run over the whole page (dynamic shape per page size).
     Whole,
+    /// pick Whole / Buckets / Liiesl int8 from free VRAM at load (D20 inpaint policy)
+    Auto,
 }
 
 const BUCKETS: [usize; 3] = [512, 768, 1024];

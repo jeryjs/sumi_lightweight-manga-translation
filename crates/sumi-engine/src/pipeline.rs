@@ -1,4 +1,4 @@
-//! Stage traits and the page job API. `Engine::run` processes one page and emits
+//! Stage traits and the page job API. `Engine::gpu` + `Finisher::finish` process one page and emit
 //! [`Event`]s with PROTOCOL.md semantics: `stage`, `blocks` (after detect, re-sent with
 //! `source` after OCR and `translation` after translate), one `patch` per block
 //! (`plate` erases, `text`/`sfx` letters; compose in `seq` order), then `done`.
@@ -75,6 +75,9 @@ pub struct Block {
     /// index into the layout's lettering
     #[serde(skip)]
     pub lettering: usize,
+    /// SFX text came from the romaji fallback (no lexicon/LLM meaning)
+    #[serde(skip)]
+    pub sfx_fallback: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -146,7 +149,12 @@ impl PageOptions {
 }
 
 pub trait Detect {
-    fn detect(&mut self, page: &RgbImage) -> Result<Layout>;
+    /// `pre` = [`Engine::prepare`]`(page)` (run ahead on the queue's prep thread).
+    fn detect(&mut self, page: &RgbImage, pre: Vec<f32>) -> Result<Layout>;
+    /// sub-timings of the last call (name, ms)
+    fn split(&self) -> Vec<(&'static str, f64)> {
+        Vec::new()
+    }
 }
 
 pub trait Ocr {
@@ -198,8 +206,8 @@ pub struct Engine {
     pub ocr: Box<dyn Ocr>,
     pub inpaint: Box<dyn Inpaint>,
     pub translate: Option<Box<dyn Translate + Send>>,
-    pub letter: Box<dyn Letter>,
-    pub sfx: Box<dyn Sfx>,
+    /// CPU post phase; the queue moves it to its post thread
+    pub finish: Option<Finisher>,
     /// stage currently running (for `failed` events)
     pub stage: Option<Stage>,
     /// (stage, device) as loaded
@@ -305,6 +313,7 @@ pub fn blocks_from(layout: &Layout) -> Vec<Block> {
                 bbox,
                 bubble,
                 lettering: i,
+                sfx_fallback: false,
             }
         })
         .collect()
@@ -318,7 +327,7 @@ fn translate_blocks(
     previous: &[String],
     sfx: &[usize],
     sfx_lines: &[String],
-) -> Result<Vec<(usize, String)>> {
+) -> Result<Vec<(usize, String, bool)>> {
     let mut out = Vec::new();
     if !dialogue.is_empty() {
         let r = tr.page(lines, previous)?;
@@ -326,7 +335,7 @@ fn translate_blocks(
             dialogue
                 .iter()
                 .zip(r)
-                .map(|(&i, e)| (i, e.trim().to_string())),
+                .map(|(&i, e)| (i, e.trim().to_string(), false)),
         );
     }
     if !sfx.is_empty() {
@@ -344,16 +353,32 @@ fn translate_blocks(
                 .and_then(|v| v.get(k))
                 .map(|s| s.trim().to_string())
                 .unwrap_or_default();
+            let mut fallback = false;
             if t.is_empty() {
-                // lexicon first, then romaji (local backends have no SFX LLM)
-                t = sumi_sfx::lookup_sfx(&sfx_lines[k])
-                    .or_else(|| crate::romaji::sfx_romaji(&sfx_lines[k]))
-                    .unwrap_or_default();
+                // lexicon first, then romaji only when it reads as a real sound (I3c)
+                t = match sumi_sfx::lookup_sfx(&sfx_lines[k]) {
+                    Some(v) => v,
+                    None => {
+                        fallback = true;
+                        crate::romaji::sfx_fallback(&sfx_lines[k]).unwrap_or_default()
+                    }
+                };
             }
-            out.push((i, t));
+            out.push((i, t, fallback));
         }
     }
     Ok(out)
+}
+
+/// GPU-phase output handed to the post thread.
+pub struct Mid {
+    blocks: Vec<Block>,
+    timings: BTreeMap<&'static str, f64>,
+    source_lines: Vec<String>,
+    /// inpainted page and the speculative holes it was run on
+    inpainted: Option<(RgbImage, Vec<Hole>)>,
+    inpaint_model: &'static str,
+    t_all: Instant,
 }
 
 impl Engine {
@@ -362,21 +387,45 @@ impl Engine {
         emit(Event::Stage(s));
     }
 
-    /// Process one page. Emits events as stages finish; the final `Done` carries the result.
+    /// Process one page synchronously (no queue): GPU phase then post phase on this thread.
     pub fn run(
         &mut self,
         page: &RgbImage,
         opts: &PageOptions,
         emit: &mut dyn FnMut(Event),
     ) -> Result<()> {
+        let mid = self.gpu(page, Self::prepare(page), opts, emit)?;
+        let f = self
+            .finish
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("finisher moved to the queue"))?;
+        f.finish(page, opts, mid, emit)
+    }
+
+    /// CPU layout preprocess; the queue runs it on its prep thread while the GPU is busy.
+    pub fn prepare(page: &RgbImage) -> Vec<f32> {
+        crate::layout::preprocess(page)
+    }
+
+    /// GPU phase of one page (detect, OCR, translate ∥ inpaint); `pre` = [`Engine::prepare`].
+    /// Emits `stage`/`blocks`; [`Finisher::finish`] does the rest.
+    pub fn gpu(
+        &mut self,
+        page: &RgbImage,
+        pre: Vec<f32>,
+        opts: &PageOptions,
+        emit: &mut dyn FnMut(Event),
+    ) -> Result<Mid> {
         let mut timings = BTreeMap::new();
-        let mut seq = 0u32;
         let t_all = Instant::now();
 
         self.enter(Stage::Detect, emit);
         let t = Instant::now();
-        let layout = self.detect.detect(page)?;
+        let layout = self.detect.detect(page, pre)?;
         timings.insert("detect", ms(t));
+        for (k, v) in self.detect.split() {
+            timings.insert(k, v);
+        }
         let mut blocks = blocks_from(&layout);
         emit(Event::Blocks(blocks.clone()));
 
@@ -414,7 +463,7 @@ impl Engine {
             .map(|&i| blocks[i].lettering)
             .collect();
         let do_inp = do_tr && opts.has(Stage::Inpaint) && !cand.is_empty();
-        let mut plate = page.clone();
+        let mut inpainted = None;
         if do_tr {
             self.enter(Stage::Translate, emit);
             if do_inp {
@@ -452,45 +501,102 @@ impl Engine {
                     return Err(e);
                 }
             };
-            for (i, t) in translated {
+            for (i, t, fb) in translated {
+                blocks[i].sfx_fallback = fb;
                 blocks[i].translation = (!t.is_empty()).then_some(t);
             }
             emit(Event::Blocks(blocks.clone()));
             if let Some((ir, inp_ms)) = ires {
                 self.stage = Some(Stage::Inpaint);
-                let (clean, hs) = ir?;
+                inpainted = Some(ir?);
                 timings.insert("inpaint", inp_ms);
-                let keep: HashSet<usize> = blocks
-                    .iter()
-                    .filter(|b| {
-                        b.translation.is_some()
-                            && (b.kind != BlockKind::Sfx || opts.has(Stage::Sfx))
-                    })
-                    .map(|b| b.lettering)
-                    .collect();
-                let kept: Vec<&Hole> = hs.iter().filter(|h| keep.contains(&h.lettering)).collect();
-                for hole in &kept {
-                    let r = hole.rect;
-                    let (x0, y0) = (r.x as u32, r.y as u32);
-                    for y in y0..y0 + r.height {
-                        for x in x0..x0 + r.width {
-                            if hole.mask.get_pixel(x, y).0[0] != 0 {
-                                plate.put_pixel(x, y, *clean.get_pixel(x, y));
-                            }
+            }
+        }
+        self.stage = None;
+        timings.insert("gpu", ms(t_all));
+        Ok(Mid {
+            blocks,
+            timings,
+            source_lines,
+            inpainted,
+            inpaint_model: self.inpaint.model(),
+            t_all,
+        })
+    }
+}
+
+/// CPU post phase (plate compose, lettering, SFX). The queue runs it on its post thread so it
+/// overlaps the next page's GPU phase (I3c).
+pub struct Finisher {
+    pub letter: Box<dyn Letter + Send>,
+    pub sfx: Box<dyn Sfx + Send>,
+    stage: Option<Stage>,
+}
+
+impl Finisher {
+    pub fn new(letter: Box<dyn Letter + Send>, sfx: Box<dyn Sfx + Send>) -> Self {
+        Self {
+            letter,
+            sfx,
+            stage: None,
+        }
+    }
+
+    /// stage currently running (for `failed` events)
+    pub fn stage(&self) -> Option<Stage> {
+        self.stage
+    }
+
+    /// Compose the plate, letter and SFX one page; emits patches, then `Done`.
+    pub fn finish(
+        &mut self,
+        page: &RgbImage,
+        opts: &PageOptions,
+        mid: Mid,
+        emit: &mut dyn FnMut(Event),
+    ) -> Result<()> {
+        let Mid {
+            blocks,
+            mut timings,
+            source_lines,
+            inpainted,
+            inpaint_model,
+            t_all,
+        } = mid;
+        let t_post = Instant::now();
+        let mut seq = 0u32;
+        let mut plate = page.clone();
+        if let Some((clean, hs)) = inpainted {
+            self.stage = Some(Stage::Inpaint);
+            let keep: HashSet<usize> = blocks
+                .iter()
+                .filter(|b| {
+                    b.translation.is_some() && (b.kind != BlockKind::Sfx || opts.has(Stage::Sfx))
+                })
+                .map(|b| b.lettering)
+                .collect();
+            let kept: Vec<&Hole> = hs.iter().filter(|h| keep.contains(&h.lettering)).collect();
+            for hole in &kept {
+                let r = hole.rect;
+                let (x0, y0) = (r.x as u32, r.y as u32);
+                for y in y0..y0 + r.height {
+                    for x in x0..x0 + r.width {
+                        if hole.mask.get_pixel(x, y).0[0] != 0 {
+                            plate.put_pixel(x, y, *clean.get_pixel(x, y));
                         }
                     }
                 }
-                for hole in kept {
-                    let r = hole.rect;
-                    let b = [r.x, r.y, r.x + r.width as i32, r.y + r.height as i32];
-                    emit(Event::Patch(Patch {
-                        seq,
-                        rect: [r.x as u32, r.y as u32, r.width, r.height],
-                        layer: Layer::Plate,
-                        image: crop(&plate, b),
-                    }));
-                    seq += 1;
-                }
+            }
+            for hole in kept {
+                let r = hole.rect;
+                let b = [r.x, r.y, r.x + r.width as i32, r.y + r.height as i32];
+                emit(Event::Patch(Patch {
+                    seq,
+                    rect: [r.x as u32, r.y as u32, r.width, r.height],
+                    layer: Layer::Plate,
+                    image: crop(&plate, b),
+                }));
+                seq += 1;
             }
         }
 
@@ -520,7 +626,8 @@ impl Engine {
         };
 
         if opts.has(Stage::Letter) {
-            self.enter(Stage::Letter, emit);
+            self.stage = Some(Stage::Letter);
+            emit(Event::Stage(Stage::Letter));
             let t = Instant::now();
             // pass 0 measures the page's bubble font size; pass 1 letters with a cap relative to it
             let mut cap: Option<f64> = None;
@@ -567,7 +674,8 @@ impl Engine {
         }
 
         if opts.has(Stage::Sfx) {
-            self.enter(Stage::Sfx, emit);
+            self.stage = Some(Stage::Sfx);
+            emit(Event::Stage(Stage::Sfx));
             let t = Instant::now();
             for b in blocks
                 .iter()
@@ -582,6 +690,7 @@ impl Engine {
             }
             timings.insert("sfx", ms(t));
         }
+        timings.insert("post", ms(t_post));
         timings.insert("total", ms(t_all));
         self.stage = None;
         emit(Event::Done(Box::new(PageResult {
@@ -591,7 +700,7 @@ impl Engine {
             timings_ms: timings,
             source_lines,
             patches: seq,
-            inpaint_model: self.inpaint.model(),
+            inpaint_model,
         })));
         Ok(())
     }

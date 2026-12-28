@@ -51,7 +51,7 @@ fn main() -> Result<()> {
         InpaintKind::Ogkalu,
         MemCaps::default().inpaint,
     );
-    let (mut warm, mut translate_mem) = (true, None);
+    let (mut warm, mut translate_mem, mut ahead) = (true, None, false);
     let mut pages: Vec<PathBuf> = Vec::new();
     while let Some(a) = args.next() {
         let mut val = || args.next().context("missing value");
@@ -69,6 +69,7 @@ fn main() -> Result<()> {
                     "windows" => InpaintMode::Windows,
                     "buckets" => InpaintMode::Buckets,
                     "whole" => InpaintMode::Whole,
+                    "auto" => InpaintMode::Auto,
                     m => bail!("unknown --inpaint-mode {m}"),
                 }
             }
@@ -81,6 +82,7 @@ fn main() -> Result<()> {
             }
             "--inpaint-mem" => inpaint_mem = val()?.parse()?,
             "--no-warm" => warm = false,
+            "--ahead" => ahead = true,
             "--translate-mem" => translate_mem = Some(val()?.parse()?),
             _ => pages.push(PathBuf::from(a)),
         }
@@ -90,6 +92,9 @@ fn main() -> Result<()> {
     let layout = layout.context("--layout-dir required")?;
     if pages.is_empty() {
         bail!("no pages");
+    }
+    if ahead && context {
+        bail!("--ahead submits every page up front: no previous-page context");
     }
     std::fs::create_dir_all(&out)?;
     let cfg = EngineConfig {
@@ -157,27 +162,48 @@ fn main() -> Result<()> {
     let mut rows = Vec::new();
     let mut previous: Vec<String> = Vec::new();
     let mut failed = 0;
-    for p in &pages {
+    let t_run = Instant::now();
+    // --ahead: submit every page up front (throughput; pipelining overlaps pages)
+    let mut pre_rx = Vec::new();
+    if ahead {
+        for p in &pages {
+            let img = image::open(p)
+                .with_context(|| format!("open {}", p.display()))?
+                .to_rgb8();
+            let t = Instant::now();
+            let (_, rx) = queue
+                .submit(img, PageOptions::default(), true)
+                .map_err(|b| anyhow::anyhow!("busy: {b:?}"))?;
+            pre_rx.push(Some((t, rx)));
+        }
+    }
+    for (n, p) in pages.iter().enumerate() {
         let stem = p
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("page")
             .to_string();
-        let img = image::open(p)
-            .with_context(|| format!("open {}", p.display()))?
-            .to_rgb8();
-        let opts = PageOptions {
-            previous_source: if context {
-                previous.clone()
-            } else {
-                Vec::new()
-            },
-            ..Default::default()
+        let (t, rx) = match pre_rx.get_mut(n).and_then(Option::take) {
+            Some(v) => v,
+            None => {
+                let img = image::open(p)
+                    .with_context(|| format!("open {}", p.display()))?
+                    .to_rgb8();
+                let opts = PageOptions {
+                    previous_source: if context {
+                        previous.clone()
+                    } else {
+                        Vec::new()
+                    },
+                    ..Default::default()
+                };
+                let t = Instant::now();
+                let (_, rx) = queue
+                    .submit(img, opts, true)
+                    .map_err(|b| anyhow::anyhow!("busy: {b:?}"))?;
+                (t, rx)
+            }
         };
-        let t = Instant::now();
-        let (_, rx) = queue
-            .submit(img, opts, true)
-            .map_err(|b| anyhow::anyhow!("busy: {b:?}"))?;
         let (mut n_blocks_ev, mut n_patch) = (0, 0);
         for ev in rx {
             match ev {
@@ -214,6 +240,7 @@ fn main() -> Result<()> {
             }
         }
     }
+    let elapsed_s = t_run.elapsed().as_secs_f64();
     stop.store(true, Ordering::Relaxed);
     let _ = poller.join();
     let peak = peak.load(Ordering::Relaxed);
@@ -224,7 +251,7 @@ fn main() -> Result<()> {
     let summary = serde_json::json!({
         "pages": pages.len(), "failed": failed, "load_s": load_s,
         "vram_idle_mib": idle, "vram_after_load_mib": after_load, "vram_peak_mib": peak, "vram_peak_delta_mib": peak.saturating_sub(idle),
-        "median_ms": medians, "context": context, "rows": rows,
+        "median_ms": medians, "context": context, "ahead": ahead, "elapsed_s": elapsed_s, "rows": rows,
     });
     std::fs::write(
         out.join("summary.json"),

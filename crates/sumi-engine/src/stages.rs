@@ -17,12 +17,21 @@ use sumi_runtime::runtime::DevicePref;
 use crate::inpaint::{Hole, InpaintKind, InpaintMode, Inpainter};
 use crate::layout::LayoutModel;
 use crate::ocr::Charspot;
-use crate::pipeline::{Block, Detect, Engine, Inpaint, Letter, Ocr, Sfx, Translate};
+use crate::pipeline::{Block, Detect, Engine, Finisher, Inpaint, Letter, Ocr, Sfx, Translate};
 use crate::runtime::{Runtime, RuntimeConfig};
 
 impl Detect for LayoutModel {
-    fn detect(&mut self, page: &RgbImage) -> Result<Layout> {
-        LayoutModel::detect(self, page)
+    fn detect(&mut self, page: &RgbImage, pre: Vec<f32>) -> Result<Layout> {
+        self.detect_with(page, pre)
+    }
+    fn split(&self) -> Vec<(&'static str, f64)> {
+        let s = self.split;
+        vec![
+            ("detect_pre", s[0]),
+            ("detect_main", s[1]),
+            ("detect_head", s[2]),
+            ("detect_post", s[3]),
+        ]
     }
 }
 
@@ -144,7 +153,15 @@ impl Sfx for SumiSfx {
         let Some(text) = b.translation.as_deref() else {
             return Ok(());
         };
-        let look = sumi_sfx::measure_sfx(original, clean, b.bbox);
+        let mut look = sumi_sfx::measure_sfx(original, clean, b.bbox);
+        if b.sfx_fallback {
+            // romaji fallback: anti-aliased small originals measure mid-grey; snap to the
+            // sumi-sfx ink rule (solid black or white, outline added by typeset_sfx)
+            if let Some(l) = look.as_mut() {
+                let y = image::Rgb(l.fill).0.iter().map(|&v| v as u32).sum::<u32>() / 3;
+                l.fill = if y < 128 { [0, 0, 0] } else { [255, 255, 255] };
+            }
+        }
         sumi_sfx::typeset_sfx(
             page,
             b.bbox,
@@ -207,9 +224,47 @@ pub struct EngineConfig {
     pub translate: Option<TranslateConfig>,
 }
 
+/// Free VRAM (MiB) on GPU 0 via nvidia-smi; None when unavailable (no NVML dep in the tree).
+pub fn free_vram_mib() -> Option<u64> {
+    let o = std::process::Command::new("nvidia-smi")
+        .args(["--query-gpu=memory.free", "--format=csv,noheader,nounits"])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .next()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// D20 inpaint policy from free VRAM. Thresholds = I3b measured process peaks (whole 9679,
+/// buckets 8253, Liiesl int8 6385 MiB) plus ~150 MiB margin.
+pub fn pick_inpaint(free: Option<u64>, has_fallback: bool) -> (InpaintKind, InpaintMode) {
+    match free {
+        None => (InpaintKind::Ogkalu, InpaintMode::Whole),
+        Some(f) if f >= 9830 => (InpaintKind::Ogkalu, InpaintMode::Whole),
+        Some(f) if f >= 8400 || !has_fallback => (InpaintKind::Ogkalu, InpaintMode::Buckets),
+        Some(_) => (InpaintKind::Liiesl, InpaintMode::Windows),
+    }
+}
+
 impl Engine {
     /// Load every stage. Call on the thread that will own the engine (the GPU queue worker).
     pub fn load(cfg: &EngineConfig) -> Result<Self> {
+        let (mut inp_path, mut inp_kind, mut inp_mode) =
+            (cfg.inpaint.clone(), cfg.inpaint_kind, cfg.inpaint_mode);
+        if inp_mode == InpaintMode::Auto {
+            let free = if cfg.gpu { free_vram_mib() } else { None };
+            let (k, m) = pick_inpaint(free, cfg.inpaint_fallback.is_some());
+            if k == InpaintKind::Liiesl
+                && let Some(p) = &cfg.inpaint_fallback
+            {
+                inp_path = p.clone();
+            }
+            (inp_kind, inp_mode) = (k, m);
+            eprintln!("inpaint auto: free VRAM {free:?} MiB -> {k:?} {m:?}");
+        }
         let rt = Runtime::init(&cfg.runtime)?;
         let layout = LayoutModel::load(
             &rt,
@@ -222,14 +277,14 @@ impl Engine {
         let ocr = Charspot::load(&rt, &cfg.ocr_dir, cfg.gpu, cfg.mem.ocr).context("loading OCR")?;
         let mut inp = Inpainter::load(
             &rt,
-            &cfg.inpaint,
-            cfg.inpaint_kind,
+            &inp_path,
+            inp_kind,
             cfg.inpaint_fallback.clone(),
             cfg.gpu,
             cfg.mem.inpaint,
         )
         .context("loading inpainter")?;
-        inp.set_mode(cfg.inpaint_mode);
+        inp.set_mode(inp_mode);
         let mut devices = vec![
             ("detect", layout.device.as_str().to_string()),
             ("ocr", ocr.device.as_str().to_string()),
@@ -254,12 +309,14 @@ impl Engine {
             ocr: Box::new(ocr),
             inpaint: Box::new(inp),
             translate,
-            letter: Box::new(SumiLetter {
-                font: Font::load(&cfg.dialogue_font)?,
-            }),
-            sfx: Box::new(SumiSfx {
-                font: Font::load(&cfg.sfx_font)?,
-            }),
+            finish: Some(Finisher::new(
+                Box::new(SumiLetter {
+                    font: Font::load(&cfg.dialogue_font)?,
+                }),
+                Box::new(SumiSfx {
+                    font: Font::load(&cfg.sfx_font)?,
+                }),
+            )),
             stage: None,
             devices,
         };
@@ -277,7 +334,7 @@ impl Engine {
                 page.put_pixel(x, y, image::Rgb([0, 0, 0]));
             }
         }
-        self.detect.detect(&page)?;
+        self.detect.detect(&page, Engine::prepare(&page))?;
         self.ocr
             .read(&image::imageops::crop_imm(&page, 480, 380, 100, 160).to_image())?;
         self.inpaint.warm(&page)?;

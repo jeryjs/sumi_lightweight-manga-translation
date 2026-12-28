@@ -185,9 +185,30 @@ pub fn sfx_romaji(text: &str) -> Option<String> {
     (!s.is_empty()).then(|| s.to_uppercase())
 }
 
+/// Romaji worth lettering: None for OCR noise (latin/digits mixed in), vowel-only grunts of
+/// at most two letters (う, えー) and single-mora sounds; those keep the original art.
+pub fn sfx_fallback(text: &str) -> Option<String> {
+    if text.chars().any(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let r = sfx_romaji(text)?;
+    let consonant = r.chars().any(|c| !"AEIOU".contains(c));
+    (r.chars().count() >= 3 || (consonant && r.chars().count() >= 2)).then_some(r)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::sfx_romaji;
+    use super::{sfx_fallback, sfx_romaji};
+
+    #[test]
+    fn fallback_skips_noise() {
+        assert_eq!(sfx_fallback("…う"), None);
+        assert_eq!(sfx_fallback("えー"), None);
+        assert_eq!(sfx_fallback("ッシャaebaッi"), None);
+        assert_eq!(sfx_fallback("にぃ").as_deref(), Some("NII"));
+        assert_eq!(sfx_fallback("♡こたえ♡ー").as_deref(), Some("KOTAEE"));
+        assert_eq!(sfx_fallback("ガチャ").as_deref(), Some("GACHA"));
+    }
 
     #[test]
     fn hepburn_basics() {

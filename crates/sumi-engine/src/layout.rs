@@ -130,6 +130,8 @@ pub struct LayoutModel {
     head: Session,
     pub device: Device,
     pub thresholds: Thresholds,
+    /// last detect: (pre, main, head, post) ms
+    pub split: [f64; 4],
 }
 
 impl LayoutModel {
@@ -141,11 +143,24 @@ impl LayoutModel {
             head,
             device,
             thresholds: Thresholds::default(),
+            split: [0.0; 4],
         })
     }
 
     pub fn detect(&mut self, img: &RgbImage) -> Result<Layout> {
+        let t = std::time::Instant::now();
         let chw = preprocess(img);
+        let pre = t.elapsed().as_secs_f64() * 1000.0;
+        let l = self.detect_with(img, chw)?;
+        self.split[0] = pre;
+        Ok(l)
+    }
+
+    /// Detect with a precomputed [`preprocess`] tensor (I3c: prepared off the GPU thread).
+    pub fn detect_with(&mut self, img: &RgbImage, chw: Vec<f32>) -> Result<Layout> {
+        let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1000.0;
+        self.split[0] = 0.0;
+        let t = std::time::Instant::now();
         let input = Tensor::from_array((vec![1usize, 3, RES, RES], chw)).map_err(oe)?;
         let outs = self
             .main
@@ -156,6 +171,8 @@ impl LayoutModel {
         let spatial = outs[2].try_extract_tensor::<f32>().map_err(oe)?.1.to_vec();
         let query = outs[3].try_extract_tensor::<f32>().map_err(oe)?.1.to_vec();
         drop(outs);
+        self.split[1] = ms(t);
+        let t = std::time::Instant::now();
         let (w, h) = (img.width(), img.height());
         let sels = klh::select(&boxes, &logits, w, h, self.thresholds);
         let mut masks = Vec::with_capacity(sels.len());
@@ -173,11 +190,14 @@ impl LayoutModel {
                 .run(ort::inputs!["spatial_features" => st, "query_features" => qt])
                 .map_err(oe)?;
             let (_, ml) = ho[0].try_extract_tensor::<f32>().map_err(oe)?;
+            self.split[2] = ms(t);
             let n = 480 * 480;
             for i in 0..k {
                 masks.push(klh::mask_at(&ml[i * n..(i + 1) * n], w, h));
             }
         }
-        Ok(klh::layout_from(sels, masks, img))
+        let l = klh::layout_from(sels, masks, img);
+        self.split[3] = ms(t) - self.split[2];
+        Ok(l)
     }
 }
