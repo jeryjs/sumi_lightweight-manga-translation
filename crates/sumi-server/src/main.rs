@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail};
 use sumi_engine::inpaint::{InpaintKind, InpaintMode};
 use sumi_engine::runtime::RuntimeConfig;
 use sumi_engine::{EngineConfig, MemCaps, TranslateConfig};
-use sumi_server::{ServerConfig, Settings};
+use sumi_server::{ServerConfig, Settings, TestHooks};
 
 const USAGE: &str = "\
 sumi-server — Sumi protocol v1 HTTP server
@@ -44,6 +44,12 @@ Options:
   --context-kinds LIST     info.context.kinds, comma list (default source)
   --retry-after SECS       Retry-After on busy (default 2)
   --quiet                  quiet logging
+  --test-hooks             enable test-only fault injection (protocol conformance tests):
+    --busy                   every new job -> 503 busy
+    --fail-fetch KIND        server fetch fails: forbidden|bad_image|timeout
+    --fail-stage STAGE       jobs fail when they reach STAGE
+    --fail-code CODE         error code for --fail-stage (default internal)
+    --hold-stage STAGE       the first job reaching STAGE holds the GPU until restarted/cancelled
   --help                   show this help
 ";
 
@@ -65,6 +71,10 @@ fn main() -> Result<()> {
     let mut inpaint_mem: usize = MemCaps::default().inpaint;
     let mut translate_mem: Option<usize> = None;
     let mut device: Option<String> = None;
+    let mut test_hooks = false;
+    let mut hooks = TestHooks::default();
+    let mut hook_flags: Vec<String> = Vec::new();
+    const STAGES: [&str; 6] = ["detect", "ocr", "translate", "inpaint", "letter", "sfx"];
 
     while let Some(a) = args.next() {
         let mut val = |name: &str| {
@@ -124,12 +134,47 @@ fn main() -> Result<()> {
             "--retry-after" => settings.retry_after_s = val("--retry-after")?.parse()?,
             "--device" => device = Some(val("--device")?),
             "--quiet" => settings.quiet = true,
+            "--test-hooks" => test_hooks = true,
+            "--busy" => {
+                hook_flags.push(a.clone());
+                hooks.busy = true
+            }
+            "--fail-fetch" => {
+                hook_flags.push(a.clone());
+                let k = val("--fail-fetch")?;
+                if !["forbidden", "bad_image", "timeout"].contains(&k.as_str()) {
+                    bail!("--fail-fetch must be forbidden|bad_image|timeout");
+                }
+                hooks.fail_fetch = Some(k)
+            }
+            "--fail-stage" | "--hold-stage" => {
+                hook_flags.push(a.clone());
+                let s = val(&a)?;
+                if !STAGES.contains(&s.as_str()) {
+                    bail!("{a}: unknown stage {s}");
+                }
+                if a == "--fail-stage" {
+                    hooks.fail_stage = Some(s)
+                } else {
+                    hooks.hold_stage = Some(s)
+                }
+            }
+            "--fail-code" => {
+                hook_flags.push(a.clone());
+                hooks.fail_code = Some(val("--fail-code")?)
+            }
             "--help" | "-h" => {
                 print!("{USAGE}");
                 return Ok(());
             }
             other => bail!("unknown argument {other} (see --help)"),
         }
+    }
+    if !test_hooks && !hook_flags.is_empty() {
+        bail!(
+            "{} requires --test-hooks (test-only fault injection)",
+            hook_flags.join(", ")
+        );
     }
     if let Some(f) = token_file {
         settings.token = std::fs::read_to_string(&f)
@@ -196,5 +241,9 @@ fn main() -> Result<()> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    rt.block_on(sumi_server::serve(ServerConfig { settings, engine }))
+    rt.block_on(sumi_server::serve(ServerConfig {
+        settings,
+        engine,
+        hooks,
+    }))
 }

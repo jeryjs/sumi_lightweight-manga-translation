@@ -5,10 +5,9 @@ use std::path::PathBuf;
 
 use sumi_engine::EngineConfig;
 
+use crate::hooks::TestHooks;
+
 pub const PROTOCOL: u32 = 1;
-/// Job ids are `sha256(image_sha || "\n" || canonical_options || "\n" || ENGINE_VERSION)`.
-/// Bumping this invalidates every cached job id on disk, so keep it stable per release.
-pub const ENGINE_VERSION: &str = concat!("sumi-server ", env!("CARGO_PKG_VERSION"));
 
 #[derive(Debug, Clone)]
 pub struct ContextConfig {
@@ -139,4 +138,6 @@ impl Default for Settings {
 pub struct ServerConfig {
     pub settings: Settings,
     pub engine: EngineConfig,
+    /// `--test-hooks` only; default = all off
+    pub hooks: TestHooks,
 }

@@ -14,7 +14,22 @@ pub(crate) fn spawn_fetch(
     headers: Vec<(String, String)>,
 ) {
     tokio::task::spawn_blocking(move || {
-        let res = fetch_bytes(&url, &headers, &st);
+        // --test-hooks --fail-fetch: deterministic failure, no network
+        let res = match st.hooks.fail_fetch.as_deref() {
+            Some("forbidden") => Err((
+                "fetch_forbidden",
+                "injected fetch failure (forbidden)".to_string(),
+            )),
+            Some("bad_image") => Err((
+                "fetch_bad_image",
+                "injected fetch failure (bad_image)".to_string(),
+            )),
+            Some(_) => Err((
+                "fetch_timeout",
+                "injected fetch failure (timeout)".to_string(),
+            )),
+            None => fetch_bytes(&url, &headers, &st),
+        };
         complete_fetch(&st, &url_id, token, res);
     });
 }

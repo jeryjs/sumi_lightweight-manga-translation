@@ -4,7 +4,7 @@ use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::config::{ENGINE_VERSION, Settings};
+use crate::config::Settings;
 
 pub const STAGES: [&str; 6] = ["detect", "ocr", "translate", "inpaint", "letter", "sfx"];
 
@@ -59,12 +59,13 @@ pub fn sha256_hex(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }
 
-pub fn image_job_id(image_sha: &str, opts: &CanonicalOptions) -> String {
-    sha256_hex(format!("{image_sha}\n{}\n{ENGINE_VERSION}", opts.canon()).as_bytes())
+/// `engine_version` is the run's identity (crate::identity): models, backend, build.
+pub fn image_job_id(image_sha: &str, opts: &CanonicalOptions, engine_version: &str) -> String {
+    sha256_hex(format!("{image_sha}\n{}\n{engine_version}", opts.canon()).as_bytes())
 }
 
-pub fn url_job_id(url: &str, opts: &CanonicalOptions) -> String {
-    sha256_hex(format!("url\n{url}\n{}\n{ENGINE_VERSION}", opts.canon()).as_bytes())
+pub fn url_job_id(url: &str, opts: &CanonicalOptions, engine_version: &str) -> String {
+    sha256_hex(format!("url\n{url}\n{}\n{engine_version}", opts.canon()).as_bytes())
 }
 
 pub fn is_sha(s: &str) -> bool {
@@ -502,10 +503,18 @@ mod tests {
         )
         .unwrap();
         let canon = req.options.canon();
-        let want = sha256_hex(format!("{}\n{canon}\n{ENGINE_VERSION}", "a".repeat(64)).as_bytes());
-        assert_eq!(image_job_id(&"a".repeat(64), &req.options), want);
-        let want_url =
-            sha256_hex(format!("url\nhttps://e/x.png\n{canon}\n{ENGINE_VERSION}").as_bytes());
-        assert_eq!(url_job_id("https://e/x.png", &req.options), want_url);
+        let want = sha256_hex(format!("{}\n{canon}\nV1", "a".repeat(64)).as_bytes());
+        assert_eq!(image_job_id(&"a".repeat(64), &req.options, "V1"), want);
+        let want_url = sha256_hex(format!("url\nhttps://e/x.png\n{canon}\nV1").as_bytes());
+        assert_eq!(url_job_id("https://e/x.png", &req.options, "V1"), want_url);
+        // a different engine identity gives different ids for the same page + options
+        assert_ne!(
+            image_job_id(&"a".repeat(64), &req.options, "V2"),
+            image_job_id(&"a".repeat(64), &req.options, "V1")
+        );
+        assert_ne!(
+            url_job_id("https://e/x.png", &req.options, "V2"),
+            url_job_id("https://e/x.png", &req.options, "V1")
+        );
     }
 }

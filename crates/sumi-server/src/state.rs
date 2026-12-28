@@ -17,6 +17,7 @@ use tokio::sync::{broadcast, mpsc};
 use crate::blob::BlobStore;
 use crate::config::{ServerConfig, Settings};
 use crate::encode::{base64_encode, draw_boxes, encode_image};
+use crate::hooks::{Hold, TestHooks, key as run_key};
 use crate::protocol::{
     ApiError, CanonicalOptions, ContextReq, ContextUsed, CreateRequest, CreateResp, ErrorObj,
     ImageRef, Position, STAGES, image_job_id, parse_create, sha256_hex, url_job_id,
@@ -84,6 +85,10 @@ pub struct State {
     pub changed: broadcast::Sender<()>,
     submit_tx: mpsc::UnboundedSender<SubmitReq>,
     pub req_seq: AtomicU64,
+    /// identity of models + backend + build that goes into every job id (crate::identity)
+    pub engine_version: String,
+    pub hooks: TestHooks,
+    hold: Option<Arc<Hold>>,
 }
 
 pub fn terminal(state: &str) -> bool {
@@ -123,6 +128,30 @@ impl State {
         )?);
         let (changed, _) = broadcast::channel(1024);
         let (submit_tx, mut submit_rx) = mpsc::unbounded_channel::<SubmitReq>();
+        // identity hashing (cached by size+mtime) overlaps the engine load
+        let id_cfg = cfg.engine.clone();
+        let id_dir = cfg.settings.data_dir.clone();
+        let identity = std::thread::Builder::new()
+            .name("sumi-identity".into())
+            .spawn(move || crate::identity::compute(&id_cfg, Some(&id_dir)))?;
+        let hold = cfg.hooks.hold_stage.clone().map(|s| Arc::new(Hold::new(s)));
+        let engine_cfg = cfg.engine;
+        let capacity = cfg.settings.queue_max.saturating_add(64).max(16);
+        let runner_hold = hold.clone();
+        let queue = Arc::new(GpuQueue::start(capacity, move || {
+            Ok(ServerRunner::new(
+                sumi_engine::Engine::load(&engine_cfg)?,
+                runner_hold,
+            ))
+        })?);
+        let identity = identity
+            .join()
+            .map_err(|_| anyhow::anyhow!("identity thread panicked"))?;
+        if !cfg.settings.quiet {
+            for (k, v) in &identity.manifest {
+                eprintln!("sumi-server: identity {k} = {v}");
+            }
+        }
         let state = Arc::new(Self {
             settings: cfg.settings,
             blobs,
@@ -130,12 +159,10 @@ impl State {
             changed,
             submit_tx,
             req_seq: AtomicU64::new(1),
+            engine_version: identity.version,
+            hooks: cfg.hooks,
+            hold,
         });
-        let engine_cfg = cfg.engine;
-        let capacity = state.settings.queue_max.saturating_add(64).max(16);
-        let queue = Arc::new(GpuQueue::start(capacity, move || {
-            Ok(ServerRunner::new(sumi_engine::Engine::load(&engine_cfg)?))
-        })?);
         let st = state.clone();
         std::thread::Builder::new()
             .name("sumi-submit".into())
@@ -257,7 +284,10 @@ fn submit_one(st: &Arc<State>, queue: &GpuQueue, req: SubmitReq) {
         }
     };
     match queue.submit(image, req.page_opts, stream) {
-        Ok((_engine_id, rx)) => {
+        Ok((engine_id, rx)) => {
+            if let Some(h) = &st.hold {
+                h.register(engine_id, run_key(&req.job_id, req.token));
+            }
             let ok = {
                 let mut db = st.db.lock().expect("state lock");
                 match db.jobs.get_mut(&req.job_id) {
@@ -447,7 +477,7 @@ fn requeue(db: &mut Db) {
 }
 
 fn admit(st: &State, db: &Db) -> Result<(), ApiError> {
-    if db.pending.len() >= st.settings.queue_max {
+    if st.hooks.busy || db.pending.len() >= st.settings.queue_max {
         return Err(ApiError::busy(st.settings.retry_after_s));
     }
     Ok(())
@@ -678,7 +708,7 @@ pub fn create_job(
             let size = image_size(&data).ok_or_else(|| {
                 ApiError::new("unsupported_image", "blob is not a PNG/JPEG/WebP/GIF image")
             })?;
-            let id = image_job_id(sha256, &req.options);
+            let id = image_job_id(sha256, &req.options, &st.engine_version);
             let resp = {
                 let mut db = st.db.lock().expect("state lock");
                 let mut submit = None;
@@ -820,6 +850,9 @@ fn start_rerun(
     {
         let j = db.jobs.get_mut(id).expect("job exists");
         reset_stream(j, request_id);
+        if let Some(h) = &st.hold {
+            h.release(&run_key(id, j.run_token));
+        }
         j.run_token += 1;
         token = j.run_token;
         j.submitted = false;
@@ -883,6 +916,9 @@ fn fail_job_code(
         let e = ErrorObj::new(code, message, stage, &rid);
         j.error = Some(e.clone());
         emit(j, "failed", json!({"error": e}));
+        if let Some(h) = &st.hold {
+            h.release(&run_key(id, j.run_token));
+        }
         j.run_token += 1;
         j.submitted = false;
         j.engine_stream = false;
@@ -902,7 +938,7 @@ fn create_url_job(
     req: &CreateRequest,
     request_id: &str,
 ) -> Result<(u16, CreateResp), ApiError> {
-    let url_id = url_job_id(url, &req.options);
+    let url_id = url_job_id(url, &req.options, &st.engine_version);
     enum Start {
         Return(u16, CreateResp),
         Fetch { token: u64, created: bool },
@@ -1155,7 +1191,7 @@ pub(crate) fn complete_fetch(
     if !put.evicted.is_empty() {
         st.prune_evicted(&put.evicted);
     }
-    let real = image_job_id(&sha, &opts);
+    let real = image_job_id(&sha, &opts, &st.engine_version);
     let mut submit: Option<SubmitReq> = None;
     {
         let mut db = st.db.lock().expect("state lock");
@@ -1392,6 +1428,28 @@ fn bridge(st: Arc<State>, id: String, token: u64, rx: std::sync::mpsc::Receiver<
                     if valid && db.pending.iter().any(|x| x == &id) {
                         db.pending.retain(|x| x != &id);
                         requeue(&mut db);
+                    }
+                    // --test-hooks --fail-stage: the job fails when it reaches that stage
+                    if valid && st.hooks.fail_stage.as_deref() == Some(s.as_str()) {
+                        let code = st
+                            .hooks
+                            .fail_code
+                            .clone()
+                            .unwrap_or_else(|| "internal".into());
+                        fail_job_code(
+                            &st,
+                            &mut db,
+                            &id,
+                            &code,
+                            &format!("injected failure at {}", s.as_str()),
+                            Some(s.as_str().to_string()),
+                            "failed",
+                            None,
+                        );
+                        requeue(&mut db);
+                        drop(db);
+                        st.notify();
+                        continue;
                     }
                     if valid && s == Stage::Translate {
                         // context is chosen when translate starts (P1g wait_ms = 0: no waiting)

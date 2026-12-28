@@ -1,0 +1,522 @@
+//! Engine identity for job ids (I4b). A job id must change whenever the bytes a page would
+//! produce can change, so `engine_version` is the SHA-256 of a manifest of:
+//! - the build: crate versions + a digest of the source of sumi-server and every workspace crate
+//!   it reaches through path dependencies (`build.rs`);
+//! - every model file the engine loads (content SHA-256, not paths), the ONNX Runtime library,
+//!   the fonts, the inpaint model/mode actually selected and the device;
+//! - the translate backend, its language routing and model (local model files, or the
+//!   OpenAI-compatible endpoint + model name).
+//!
+//! Hashing ~1 GB of models costs seconds, so file digests are cached in
+//! `<data_dir>/identity-cache.json` keyed by canonical path + size + mtime, hashed in parallel
+//! and computed while the engine loads (no added startup latency after the first run).
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use sumi_engine::EngineConfig;
+
+/// Build part of the identity (versions + source digest), fixed at compile time.
+pub const BUILD: &str = concat!(
+    "sumi-server ",
+    env!("CARGO_PKG_VERSION"),
+    "; sumi-engine ",
+    env!("SUMI_ENGINE_VERSION"),
+    "; sumi-translate ",
+    env!("SUMI_TRANSLATE_VERSION"),
+    "; src ",
+    env!("SUMI_SRC_DIGEST")
+);
+
+const CACHE_FILE: &str = "identity-cache.json";
+
+/// (file, digest, fresh cache entry to store)
+type Hashed = (PathBuf, String, Option<(String, Entry)>);
+
+#[derive(Debug, Clone)]
+pub struct Identity {
+    /// The value that goes into job ids.
+    pub version: String,
+    /// `key = value` lines it was derived from (logged at startup, used by tests).
+    pub manifest: BTreeMap<String, String>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct Cache {
+    files: BTreeMap<String, Entry>,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+struct Entry {
+    len: u64,
+    mtime_ns: u64,
+    sha256: String,
+}
+
+/// What a manifest entry needs hashed.
+enum Src {
+    Text(String),
+    File(PathBuf),
+    /// every file under a directory (recursive, `.cache` dirs skipped), by relative path
+    Dir(PathBuf),
+}
+
+fn stat(p: &Path) -> Option<(u64, u64)> {
+    let m = fs::metadata(p).ok()?;
+    let mtime = m
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_nanos() as u64;
+    Some((m.len(), mtime))
+}
+
+fn hash_file(p: &Path) -> std::io::Result<String> {
+    let mut f = fs::File::open(p)?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", h.finalize()))
+}
+
+fn dir_files(root: &Path) -> Vec<PathBuf> {
+    fn walk(d: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(rd) = fs::read_dir(d) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                if p.file_name().map(|n| n != ".cache").unwrap_or(true) {
+                    walk(&p, out);
+                }
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, &mut out);
+    out.sort();
+    out
+}
+
+fn key_of(p: &Path) -> String {
+    p.canonicalize()
+        .unwrap_or_else(|_| p.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// The manifest sources for an engine config (no I/O).
+fn sources(cfg: &EngineConfig) -> BTreeMap<String, Src> {
+    let mut m = BTreeMap::new();
+    m.insert("build".into(), Src::Text(BUILD.into()));
+    m.insert(
+        "device".into(),
+        Src::Text(if cfg.gpu { "cuda" } else { "cpu" }.into()),
+    );
+    m.insert("ort".into(), Src::File(cfg.runtime.ort_dylib.clone()));
+    m.insert("layout.main".into(), Src::File(cfg.layout_main.clone()));
+    m.insert("layout.head".into(), Src::File(cfg.layout_head.clone()));
+    m.insert("ocr".into(), Src::Dir(cfg.ocr_dir.clone()));
+    m.insert("inpaint".into(), Src::File(cfg.inpaint.clone()));
+    m.insert(
+        "inpaint.select".into(),
+        Src::Text(format!("{:?}/{:?}", cfg.inpaint_kind, cfg.inpaint_mode)),
+    );
+    m.insert(
+        "inpaint.fallback".into(),
+        match &cfg.inpaint_fallback {
+            Some(p) => Src::File(p.clone()),
+            None => Src::Text("none".into()),
+        },
+    );
+    m.insert("font.dialogue".into(), Src::File(cfg.dialogue_font.clone()));
+    m.insert("font.sfx".into(), Src::File(cfg.sfx_font.clone()));
+    match &cfg.translate {
+        None => {
+            m.insert("translate".into(), Src::Text("none".into()));
+        }
+        Some(t) => {
+            let models = &t.settings.models_dir;
+            match t.backend.as_str() {
+                // mirrors sumi_translate::make_translator's routing
+                "local" if t.lang == "zh" => {
+                    m.insert("translate".into(), Src::Text("local/opus-zh-en".into()));
+                    m.insert(
+                        "translate.model".into(),
+                        Src::Dir(models.join("opus-zh-en")),
+                    );
+                }
+                "local" => {
+                    m.insert("translate".into(), Src::Text("local/fume".into()));
+                    m.insert(
+                        "translate.model".into(),
+                        Src::Dir(models.join("fume-translate")),
+                    );
+                }
+                other => {
+                    // remote model: its name is the identity; a None model means the
+                    // sumi-translate default, which the build digest already covers
+                    let o = &t.settings.openai;
+                    m.insert(
+                        "translate".into(),
+                        Src::Text(format!(
+                            "{other} {} model={}",
+                            o.base_url.trim_end_matches('/'),
+                            o.model.as_deref().unwrap_or("<default>")
+                        )),
+                    );
+                }
+            }
+            m.insert("translate.lang".into(), Src::Text(t.lang.clone()));
+        }
+    }
+    m
+}
+
+/// Digest of one file, from the cache when size + mtime still match.
+fn file_digest(p: &Path, cache: &BTreeMap<String, Entry>) -> (String, Option<(String, Entry)>) {
+    let Some((len, mtime_ns)) = stat(p) else {
+        return ("missing".into(), None);
+    };
+    let key = key_of(p);
+    if let Some(e) = cache.get(&key)
+        && e.len == len
+        && e.mtime_ns == mtime_ns
+    {
+        return (e.sha256.clone(), None);
+    }
+    match hash_file(p) {
+        Ok(sha) => (
+            sha.clone(),
+            Some((
+                key,
+                Entry {
+                    len,
+                    mtime_ns,
+                    sha256: sha,
+                },
+            )),
+        ),
+        Err(e) => (format!("unreadable ({})", e.kind()), None),
+    }
+}
+
+/// Compute the identity. `cache_dir` holds the digest cache (None = no cache, always hash).
+pub fn compute(cfg: &EngineConfig, cache_dir: Option<&Path>) -> Identity {
+    let cache_path = cache_dir.map(|d| d.join(CACHE_FILE));
+    let cache: Cache = cache_path
+        .as_ref()
+        .and_then(|p| fs::read(p).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+
+    // every file to hash, so they can be hashed in parallel
+    let srcs = sources(cfg);
+    let mut files: Vec<PathBuf> = Vec::new();
+    for s in srcs.values() {
+        match s {
+            Src::File(p) => files.push(p.clone()),
+            Src::Dir(d) => files.extend(dir_files(d)),
+            Src::Text(_) => {}
+        }
+    }
+    files.sort();
+    files.dedup();
+    let results: Vec<Hashed> = std::thread::scope(|s| {
+        let handles: Vec<_> = files
+            .iter()
+            .map(|p| {
+                let c = &cache.files;
+                s.spawn(move || {
+                    let (d, fresh) = file_digest(p, c);
+                    (p.clone(), d, fresh)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("hash thread"))
+            .collect()
+    });
+    let digests: BTreeMap<PathBuf, String> = results
+        .iter()
+        .map(|(p, d, _)| (p.clone(), d.clone()))
+        .collect();
+
+    let mut manifest = BTreeMap::new();
+    for (k, s) in &srcs {
+        let v = match s {
+            Src::Text(t) => t.clone(),
+            Src::File(p) => digests[p].clone(),
+            Src::Dir(d) => {
+                let fs_ = dir_files(d);
+                if fs_.is_empty() {
+                    "missing".to_string()
+                } else {
+                    let mut h = Sha256::new();
+                    for f in fs_ {
+                        let rel = f
+                            .strip_prefix(d)
+                            .unwrap_or(&f)
+                            .to_string_lossy()
+                            .replace('\\', "/");
+                        h.update(rel.as_bytes());
+                        h.update([0u8]);
+                        h.update(digests.get(&f).map(String::as_str).unwrap_or("missing"));
+                        h.update(b"\n");
+                    }
+                    format!("{:x}", h.finalize())
+                }
+            }
+        };
+        manifest.insert(k.clone(), v);
+    }
+
+    let fresh: Vec<(String, Entry)> = results.into_iter().filter_map(|(_, _, f)| f).collect();
+    if let Some(path) = &cache_path
+        && !fresh.is_empty()
+    {
+        let mut c = cache;
+        c.files.extend(fresh);
+        if let Ok(bytes) = serde_json::to_vec_pretty(&c) {
+            let tmp = path.with_extension("json.tmp");
+            if fs::write(&tmp, bytes).is_ok() {
+                let _ = fs::rename(&tmp, path);
+            }
+        }
+    }
+
+    let text: String = manifest.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
+    let version = format!(
+        "sumi-server {} {:x}",
+        env!("CARGO_PKG_VERSION"),
+        Sha256::digest(text.as_bytes())
+    );
+    Identity { version, manifest }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sumi_engine::inpaint::{InpaintKind, InpaintMode};
+    use sumi_engine::runtime::RuntimeConfig;
+    use sumi_engine::{MemCaps, TranslateConfig};
+
+    fn tmpdir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "sumi-identity-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn write(p: &Path, b: &[u8]) {
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, b).unwrap();
+    }
+
+    /// A fake model tree with every file the config references.
+    fn setup(root: &Path) -> EngineConfig {
+        for (f, b) in [
+            ("runtime/ort/onnxruntime.dll", "ort"),
+            ("models/layout-highres/main.onnx", "layout"),
+            ("models/layout-highres/head.onnx", "head"),
+            ("models/ocr/model.onnx", "ocr"),
+            ("models/ocr/vocab.json", "vocab"),
+            ("models/ocr/.cache/meta", "ignored"),
+            ("models/lama.onnx", "lama"),
+            ("models/fume-translate/int8/encoder.int8.onnx", "fume-enc"),
+            ("models/opus-zh-en/onnx/model.onnx", "opus"),
+            ("fonts/a.ttf", "font-a"),
+            ("fonts/b.ttf", "font-b"),
+        ] {
+            write(&root.join(f), b.as_bytes());
+        }
+        EngineConfig {
+            runtime: RuntimeConfig::from_root(root),
+            gpu: true,
+            mem: MemCaps::default(),
+            layout_main: root.join("models/layout-highres/main.onnx"),
+            layout_head: root.join("models/layout-highres/head.onnx"),
+            ocr_dir: root.join("models/ocr"),
+            inpaint: root.join("models/lama.onnx"),
+            inpaint_kind: InpaintKind::Ogkalu,
+            inpaint_mode: InpaintMode::Whole,
+            warm_up: false,
+            inpaint_fallback: None,
+            dialogue_font: root.join("fonts/a.ttf"),
+            sfx_font: root.join("fonts/b.ttf"),
+            translate: Some(TranslateConfig {
+                backend: "local".into(),
+                lang: "ja".into(),
+                settings: sumi_translate::TranslateSettings {
+                    models_dir: root.join("models"),
+                    openai: sumi_translate::OpenAiSettings::default(),
+                },
+            }),
+        }
+    }
+
+    #[test]
+    fn every_identity_input_changes_the_version() {
+        let root = tmpdir("inputs");
+        let cfg = setup(&root);
+        let base = compute(&cfg, None).version;
+        assert_eq!(compute(&cfg, None).version, base, "deterministic");
+        assert!(base.starts_with(concat!("sumi-server ", env!("CARGO_PKG_VERSION"), " ")));
+
+        // model file contents (same path, same size: content hash, not path/size)
+        for f in [
+            "models/layout-highres/main.onnx",
+            "models/layout-highres/head.onnx",
+            "models/ocr/vocab.json",
+            "models/lama.onnx",
+            "models/fume-translate/int8/encoder.int8.onnx",
+            "runtime/ort/onnxruntime.dll",
+            "fonts/a.ttf",
+        ] {
+            let p = root.join(f);
+            let old = fs::read(&p).unwrap();
+            let mut new = old.clone();
+            new[0] ^= 0x55;
+            fs::write(&p, &new).unwrap();
+            assert_ne!(compute(&cfg, None).version, base, "{f} content");
+            fs::write(&p, &old).unwrap();
+            assert_eq!(compute(&cfg, None).version, base, "{f} restored");
+        }
+        // a new file in a model dir; .cache contents do not count
+        write(&root.join("models/ocr/extra.json"), b"x");
+        assert_ne!(compute(&cfg, None).version, base, "new ocr file");
+        fs::remove_file(root.join("models/ocr/extra.json")).unwrap();
+        write(&root.join("models/ocr/.cache/meta"), b"changed");
+        assert_eq!(compute(&cfg, None).version, base, ".cache ignored");
+
+        type Variant = (&'static str, Box<dyn Fn(&mut EngineConfig)>);
+        let variants: Vec<Variant> = vec![
+            ("cpu", Box::new(|c| c.gpu = false)),
+            (
+                "inpaint mode",
+                Box::new(|c| c.inpaint_mode = InpaintMode::Buckets),
+            ),
+            (
+                "inpaint kind",
+                Box::new(|c| c.inpaint_kind = InpaintKind::Liiesl),
+            ),
+            (
+                "fallback",
+                Box::new(|c| c.inpaint_fallback = Some(c.inpaint.clone())),
+            ),
+            ("no translate", Box::new(|c| c.translate = None)),
+            (
+                "zh routes to opus",
+                Box::new(|c| c.translate.as_mut().unwrap().lang = "zh".into()),
+            ),
+            (
+                "openai backend",
+                Box::new(|c| c.translate.as_mut().unwrap().backend = "openai".into()),
+            ),
+        ];
+        for (name, f) in &variants {
+            let mut c = cfg.clone();
+            f(&mut c);
+            assert_ne!(compute(&c, None).version, base, "{name}");
+        }
+        // remote model name and endpoint
+        let mut a = cfg.clone();
+        a.translate.as_mut().unwrap().backend = "openai".into();
+        let va = compute(&a, None).version;
+        let mut b = a.clone();
+        b.translate.as_mut().unwrap().settings.openai.model = Some("other-model".into());
+        assert_ne!(compute(&b, None).version, va, "openai model");
+        let mut b = a.clone();
+        b.translate.as_mut().unwrap().settings.openai.base_url = "http://localhost:1/v1".into();
+        assert_ne!(compute(&b, None).version, va, "openai endpoint");
+        // opus model files matter only when routed to opus
+        let mut z = cfg.clone();
+        z.translate.as_mut().unwrap().lang = "zh".into();
+        let vz = compute(&z, None).version;
+        write(&root.join("models/opus-zh-en/onnx/model.onnx"), b"opus2");
+        assert_ne!(compute(&z, None).version, vz, "opus model");
+        assert_eq!(
+            compute(&cfg, None).version,
+            base,
+            "fume config ignores opus files"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn build_identity_is_part_of_the_manifest() {
+        let root = tmpdir("build");
+        let cfg = setup(&root);
+        let id = compute(&cfg, None);
+        assert_eq!(id.manifest["build"], BUILD);
+        assert!(BUILD.contains(env!("CARGO_PKG_VERSION")));
+        assert_eq!(env!("SUMI_SRC_DIGEST").len(), 64);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cache_is_used_and_invalidated_by_size_or_mtime() {
+        let root = tmpdir("cache");
+        let cfg = setup(&root);
+        let cache = root.join("data");
+        fs::create_dir_all(&cache).unwrap();
+        let cold = compute(&cfg, Some(&cache));
+        assert!(cache.join(CACHE_FILE).is_file());
+        assert_eq!(
+            compute(&cfg, Some(&cache)).version,
+            cold.version,
+            "warm == cold"
+        );
+
+        // poison the cached digest: a matching stat must be trusted (proves the cache is read)
+        let p = cache.join(CACHE_FILE);
+        let mut c: Cache = serde_json::from_slice(&fs::read(&p).unwrap()).unwrap();
+        let lama = key_of(&root.join("models/lama.onnx"));
+        c.files.get_mut(&lama).unwrap().sha256 = "poisoned".into();
+        fs::write(&p, serde_json::to_vec(&c).unwrap()).unwrap();
+        let warm = compute(&cfg, Some(&cache));
+        assert_eq!(warm.manifest["inpaint"], "poisoned");
+
+        // a content change (different size) re-hashes and repairs the entry
+        write(&root.join("models/lama.onnx"), b"lama-v2");
+        let changed = compute(&cfg, Some(&cache));
+        assert_ne!(changed.manifest["inpaint"], "poisoned");
+        assert_ne!(changed.version, cold.version);
+        assert_eq!(
+            changed.version,
+            compute(&cfg, None).version,
+            "cache == no cache"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn missing_files_are_recorded_not_fatal() {
+        let root = tmpdir("missing");
+        let mut cfg = setup(&root);
+        cfg.inpaint = root.join("nope.onnx");
+        let id = compute(&cfg, None);
+        assert_eq!(id.manifest["inpaint"], "missing");
+        let _ = fs::remove_dir_all(&root);
+    }
+}

@@ -3,6 +3,7 @@
 //! erase every detected block), which the engine only runs speculatively alongside translate.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::Result;
@@ -12,8 +13,12 @@ use sumi_engine::pipeline::blocks_from;
 use sumi_engine::queue::{Finish, JobInput, Runner};
 use sumi_engine::{Block, Engine, Event, Finisher, Layer, Mid, PageResult, Patch, Stage};
 
+use crate::hooks::Hold;
+
 pub struct ServerRunner {
     engine: Engine,
+    /// `--test-hooks --hold-stage`: block the worker after announcing that stage
+    hold: Option<Arc<Hold>>,
 }
 
 pub enum ServerMid {
@@ -50,8 +55,8 @@ fn crop(img: &RgbImage, b: [i32; 4]) -> RgbImage {
 }
 
 impl ServerRunner {
-    pub fn new(engine: Engine) -> Self {
-        Self { engine }
+    pub fn new(engine: Engine, hold: Option<Arc<Hold>>) -> Self {
+        Self { engine, hold }
     }
 }
 
@@ -68,8 +73,21 @@ impl Runner for ServerRunner {
         &mut self,
         input: &JobInput,
         pre: Vec<f32>,
-        emit: &mut dyn FnMut(Event),
+        emit_raw: &mut dyn FnMut(Event),
     ) -> Result<ServerMid> {
+        let hold = self.hold.clone();
+        let engine_id = input.id;
+        let mut wrapped = |e: Event| {
+            let hit = match (&e, &hold) {
+                (Event::Stage(s), Some(h)) => h.stage == s.as_str(),
+                _ => false,
+            };
+            emit_raw(e);
+            if hit && let Some(h) = &hold {
+                h.reached(engine_id);
+            }
+        };
+        let emit: &mut dyn FnMut(Event) = &mut wrapped;
         let opts = &input.options;
         if !(opts.has(Stage::Inpaint) && !opts.has(Stage::Translate)) {
             let mid = Engine::gpu(&mut self.engine, &input.image, pre, opts, emit)?;
