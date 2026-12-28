@@ -139,6 +139,14 @@ impl Runtime {
             cuda_bin: cfg.cuda_bin.as_deref().map(abs),
             ..cfg.clone()
         };
+        // Sessions built by sumi-runtime (the translators) use the same ORT + cuDNN paths.
+        // First source wins: when the CLI hosts the engine its config-backed source applies.
+        let shared = sumi_runtime::runtime::RuntimeSettings {
+            ort_dylib: Some(cfg.ort_dylib.clone()),
+            cudnn_bin: cfg.cudnn_bin.clone(),
+            ..Default::default()
+        };
+        sumi_runtime::runtime::set_settings_source(move || shared.clone());
         if !cfg.ort_dylib.is_file() {
             bail!("onnxruntime not found at {}", cfg.ort_dylib.display());
         }

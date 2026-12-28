@@ -48,11 +48,13 @@ pub struct RuntimeSettings {
     pub verbose: bool,
 }
 
-static SETTINGS: OnceLock<fn() -> RuntimeSettings> = OnceLock::new();
+type SettingsSource = Box<dyn Fn() -> RuntimeSettings + Send + Sync>;
+
+static SETTINGS: OnceLock<SettingsSource> = OnceLock::new();
 
 /// Install the settings source (first call wins). Without one, defaults apply (root = current dir).
-pub fn set_settings_source(source: fn() -> RuntimeSettings) {
-    let _ = SETTINGS.set(source);
+pub fn set_settings_source(source: impl Fn() -> RuntimeSettings + Send + Sync + 'static) {
+    let _ = SETTINGS.set(Box::new(source));
 }
 
 fn settings() -> RuntimeSettings {
