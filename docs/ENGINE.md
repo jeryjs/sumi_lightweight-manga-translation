@@ -25,6 +25,8 @@ A profile picks implementations; client flags enable stages and debug overlays.
 
 > Koharu reuse mechanism: see DECISIONS D21 (vendored pure files + sync script; no fork, no runtime dependency).
 
+**Done (I3, eaa11a5 + 4818811):** `crates/sumi-engine` – ORT stages, `Engine::run` emitting PROTOCOL.md events, single-owner `GpuQueue`, `examples/corpus.rs`. Stage order: detect → ocr → translate → inpaint → letter → sfx (translate before inpaint so only translated blocks are erased).
+
 ## Proposed engine layout after P1a/P1b (owner sign-off pending)
 - **One runtime: ONNX Runtime (D18).** Koharu models as ONNX + Koharu's pure post-processing; no libtorch.
 - Vision = Koharu: layout-highres (onomatopoeia on, tuned threshold), Hayai OCR, Koharu masks/cleanup, LaMa, renderer +

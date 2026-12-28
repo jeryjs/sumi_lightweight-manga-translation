@@ -27,6 +27,10 @@
   Removal task: placeholder Translate icon → final icon. Stale pref key pref_translation_button_mode is harmless.
   Lesson: never run :app:spotlessApply (reformats ~35 unrelated upstream files); run spotlessApply on :translation only.
 - Queued (owner, after current runs; one claude-auto at a time): P3c auto-translate filters – see D22.
+- Done: I3 sumi-engine (tests/clippy/fmt green, CLI byte-identical). Follow-ups (I3b): inpaint default → whole-page ogkalu
+  or fixed-512 Liiesl and re-time; memory cap for Fume; SFX path check (onomatopoeia threshold 0.3); Hayai Ocr impl;
+  verify model spec downloads; visual quality audit.
+  Removal task: move translators + pil_resize into model-light crates and drop sumi-engine's dependency on the CLI crate.
 - Done: I2 sumi-koharu (43 tests, CLI byte-identical). Next: I3 engine crate (ORT sessions + GPU queue + stage graph).
 - Removal task: imageproc git dep → crates.io release containing image-rs/imageproc#824.
 - Done: P1g context (D19 defaults set). Follow-ups: Fume context input; per-series glossary; re-check LLM result with

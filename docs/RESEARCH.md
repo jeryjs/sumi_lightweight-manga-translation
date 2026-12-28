@@ -212,5 +212,9 @@ Follow-ups: lock OCR policy (charspot-base default vs Hayai dialogue), drop font
 - Chapter boundary not really exercised (boundary pages were empty) – unverified.
 - Report: %TEMP%/sumi-research/p1g-context/ (REPORT.md, results/).
 
+## I3 engine corpus (2026-12-28, run, 15 pages, --backend local)
+- 0 failures; median 1585 ms/page; peak VRAM 7135 MiB (caps total 5.6 GB; Fume uncapped). Stage medians: detect 412,
+  ocr 138, translate 104, inpaint 932 (windowed ogkalu = bottleneck; whole-page was 333 in P1f), letter 10, sfx 0 (never fired).
+
 ## Scratch clones
 `%TEMP%/sumi-research/`: `koharu`, `Yakuyomi` (with `mihon` remote), `yakuyomi-engine`.
