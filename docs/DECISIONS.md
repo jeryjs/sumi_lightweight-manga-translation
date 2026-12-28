@@ -216,6 +216,10 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
 ## D25 Protocol latency additions approved (owner, 2026-12-28)
 - Kept: priority "stream", ?inline small patches, early blocks after detect, optimistic upload (skip HEAD).
 
+## D26 Server stack (2026-12-28, I4)
+- sumi-server: axum 0.8 on tokio/hyper; WebP via webp-turbo (pure Rust; libwebp-sys needed cl.exe). Real-server protocol
+  tests via `--target`; owner: no accepted gaps – fixtures must use real pages.
+
 ## D15 No technical debt
 - Every shortcut gets a removal task in ROADMAP.md. Pin dependencies. Tests for protocol models, cache
   keys and blacklist logic come before UI.

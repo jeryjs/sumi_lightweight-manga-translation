@@ -32,6 +32,11 @@
 - Done: R1 (engine no longer depends on cli; CLI byte-identical; corpus 0 failures at I3 timings).
 - Owner priority (2026-12-28): reduce latency at every opportunity.
 - Was running: R1 extract sumi-runtime / sumi-translate / sumi-image; engine stops depending on cli (D23).
+- Done: I4 sumi-server (f018cfd, 720eae1, e9f5275): axum/tokio, protocol v1, webp-turbo (pure Rust, 2x faster than libwebp).
+  Warm latency from POST: first event ~20 ms, early blocks ~345 ms, done ~840 ms. Mock 30/30; real server 20/5 fail/5 skip
+  (blank-page fixtures + force timing).
+- Queue (one claude-auto at a time): I4b real-page fixtures + ENGINE_VERSION from model/backend identity → E1
+  GpuQueue::cancel/promote → R3 delete old pipeline, Paddle into engine.
 - Done: R2 (1d33dcf): CLI (run/TUI/serve/doctor/models) on sumi-engine; 15/15 ok, 1.64 s/page median (old CLI OOMs 12/15
   at 12 GB). zh 8/8 via CLI-side EnginePaddle (move into engine in R3). Removed flags: --conf, --min-ocr-conf, --sfx-conf,
   --no-layout-mask. Open: CPU-only detect regression (~16 s/page vs ~4 s in 0.6.1); no OCR-confidence filter; zh watermark
