@@ -72,6 +72,12 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
   **WebP / JPEG / Auto (smaller)**, quality slider, default **WebP 80**. No duplicated UI.
 - Download endpoint accepts `format` and `quality` params and returns that encoding.
 - UI note: over-compressing costs detection/OCR accuracy.
+- **P0b evidence (pending owner decision):** re-encoding an already-lossy page only adds loss – WebP q80
+  measurably hurt OCR and dropped SFX; q95 was neutral but *larger* than the source. Proposed amendment:
+  upload **original bytes untouched by default** (passthrough); re-encode only when it actually shrinks the
+  page meaningfully (e.g. PNG/huge sources), then at WebP ≥95. Download keeps its own default WebP 80–90.
+  This means upload and download need separate values; keep one shared settings block (D9 UI) with two
+  sliders, or a "Passthrough" option. Re-confirm on full-res ExHentai pages before locking.
 - Default aims to match source quality at large size savings. If P0 shows 80 measurably hurts
   accuracy, raise it (95/90). Same for output.
 

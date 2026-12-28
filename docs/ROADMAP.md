@@ -14,11 +14,12 @@
 ## Status
 - Done: Sumi branch `feat/sumi-engine` – CLI moved to `cli/` (workspace), tests + `sumi doctor` pass.
 - Done: Tachi branch `feat/sumi` created off `master` (no changes yet).
-- Done: P0d prior-art + protocol research (see RESEARCH.md). Running: P0a Koharu-as-library, P0b compression, P0c Tachi recon.
+- Done: P0d prior-art + protocol research (see RESEARCH.md). Done: P0b compression (RESEARCH.md; D9 amendment pending owner). Running: P0a Koharu-as-library, P0c Tachi recon.
 
 ## Open questions
 - R1 Which Koharu crates build outside its workspace; libtorch acquisition on Windows/Linux.
-- R2 GPU scheduling across clients; batching.
+- R2 GPU scheduling across clients; batching; admission control (P0b saw LaMa OOM under parallel load).
+- R6 Re-run P0b harness on 1–3 full-res real pages before locking D9.
 - R3 Reliable proactive signal that a source's images can't be server-fetched.
 - R4 Streaming patch granularity vs mobile bandwidth.
 - ~~R5 Yakuyomi license~~ – resolved: GPL-3.0, ideas only (P0d).

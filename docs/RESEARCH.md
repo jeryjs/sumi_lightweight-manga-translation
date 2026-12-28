@@ -35,5 +35,20 @@
   nginx needs proxy_buffering off + long read timeout; Cloudflare needs no-transform + keepalive; Tailscale fine.
 - Scratch copies: %TEMP%/sumi-research/p0d/.
 
+## P0b compression vs OCR (2026-12-28, run; 3 low-res samples, 45 regions – weak statistics)
+- Pipeline is deterministic (same bytes → identical boxes/text), so differences are real.
+- Sample originals are already JPEG ≈q80. Re-encoding them:
+  | Upload variant | Size vs orig | Page CER vs orig | GT-audited ΔCER |
+  |---|---:|---:|---:|
+  | WebP q95 | 1.16 | 3.0% | +0.01 |
+  | WebP q90 | 0.95 | 6.1% | +0.17 |
+  | WebP q80 | 0.71 | 7.9% | +0.21 (lost both painted SFX on p01) |
+  | JPEG q80 | 0.96 | 4.4% | +0.06 |
+- Any re-encode perturbs borderline tiny text/SFX; results are non-monotonic.
+- Download (rendered output, not re-OCR'd): WebP q80 = 12.4% of PNG (PSNR 38.8), q90 = 16.7% (43.7).
+- Not yet checked: full-res real pages (ExHentai), Android encoder behaviour, visual check of outputs.
+- Side finding: transient LaMa OOM at 902x1280 under parallel GPU load → engine needs GPU admission control.
+- Artifacts: %TEMP%/sumi-research/p0b-compression/.
+
 ## Scratch clones
 `%TEMP%/sumi-research/`: `koharu`, `Yakuyomi` (with `mihon` remote), `yakuyomi-engine`.
