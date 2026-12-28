@@ -35,6 +35,8 @@
 - Done: I4 sumi-server (f018cfd, 720eae1, e9f5275): axum/tokio, protocol v1, webp-turbo (pure Rust, 2x faster than libwebp).
   Warm latency from POST: first event ~20 ms, early blocks ~345 ms, done ~840 ms. Mock 30/30; real server 20/5 fail/5 skip
   (blank-page fixtures + force timing).
+- Done: E1 (c8585c0, 4d57f7b): GpuQueue cancel/promote; DELETE/force free the GPU, SSE attach promotes. Protocol 34/34
+  mock + real (verified). Open: interrupt inside single model calls; profile the ~560 ms cancel→free.
 - Done: I4b (7e07704, 1c4335b): real-server protocol gate 30/30, 0 skipped (verified by orchestrator on idle GPU);
   job ids from engine identity (model hashes, backend, build digest); --test-hooks fault injection.
 - Queue (one claude-auto at a time): ~~I4b real-page fixtures~~ + ENGINE_VERSION from model/backend identity → E1
