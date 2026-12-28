@@ -32,6 +32,10 @@
 - Done: R1 (engine no longer depends on cli; CLI byte-identical; corpus 0 failures at I3 timings).
 - Owner priority (2026-12-28): reduce latency at every opportunity.
 - Was running: R1 extract sumi-runtime / sumi-translate / sumi-image; engine stops depending on cli (D23).
+- Done: R2 (1d33dcf): CLI (run/TUI/serve/doctor/models) on sumi-engine; 15/15 ok, 1.64 s/page median (old CLI OOMs 12/15
+  at 12 GB). zh 8/8 via CLI-side EnginePaddle (move into engine in R3). Removed flags: --conf, --min-ocr-conf, --sfx-conf,
+  --no-layout-mask. Open: CPU-only detect regression (~16 s/page vs ~4 s in 0.6.1); no OCR-confidence filter; zh watermark
+  filter; maintainer skill still says "byte-identical" (update to the engine corpus gate).
 - Done: P1g2 context re-check on Gemini (D19 defaults stand; see report). Todo: LLM JSON-parse recovery/backoff under load;
   PROTOCOL: empty pages don't consume a context depth slot.
 - Done: I3c (cac3252): 3-thread queue (+11% throughput, single page unchanged); Fume cap verified (needs ~1066 MiB, default 0);
