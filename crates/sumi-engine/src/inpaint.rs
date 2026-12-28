@@ -12,7 +12,7 @@ use imageproc::distance_transform::Norm;
 use imageproc::morphology::dilate;
 use ort::session::Session;
 use ort::value::Tensor;
-use sumi::image_util::{PilKernel, pil_resize};
+use sumi_image::{PilKernel, pil_resize};
 use sumi_koharu::koharu_layout_highres::Layout;
 use sumi_koharu::{Rect, Region, plan};
 
@@ -233,11 +233,7 @@ impl Model {
             (cw, ch)
         };
         let to_pil = |i: &RgbImage| {
-            sumi::image_util::RgbImage::new(
-                i.width() as usize,
-                i.height() as usize,
-                i.as_raw().clone(),
-            )
+            sumi_image::RgbImage::new(i.width() as usize, i.height() as usize, i.as_raw().clone())
         };
         let (srgb, smask): (Vec<u8>, Vec<u8>) = if scaled {
             let rgb = pil_resize(&to_pil(img), sw, sh, PilKernel::Bicubic).data;
@@ -282,7 +278,7 @@ impl Model {
         }
         let back = if scaled {
             pil_resize(
-                &sumi::image_util::RgbImage::new(sw, sh, cut),
+                &sumi_image::RgbImage::new(sw, sh, cut),
                 cw,
                 ch,
                 PilKernel::Bicubic,

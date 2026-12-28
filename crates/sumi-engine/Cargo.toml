@@ -17,6 +17,7 @@ sumi-koharu = { path = "../sumi-koharu" }
 sumi-letter = { path = "../sumi-letter" }
 sumi-sfx = { path = "../sumi-sfx" }
 sumi-text = { path = "../sumi-text" }
+sumi-image = { path = "../sumi-image" }
 manga-translate = { path = "../../cli" }
 
 [[example]]

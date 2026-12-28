@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use image::RgbImage;
 use ort::session::Session;
 use ort::value::Tensor;
-use sumi::image_util::{PilKernel, pil_resize};
+use sumi_image::{PilKernel, pil_resize};
 
 use crate::runtime::{Device, Runtime, oe};
 
@@ -52,7 +52,7 @@ pub fn preprocess(img: &RgbImage, budget: usize) -> (Vec<f32>, usize, usize) {
     let rh = ((h as f64 * s).round_ties_even() as i64)
         .min((gh * CELL) as i64)
         .max(1) as usize;
-    let src = sumi::image_util::RgbImage::new(w, h, img.as_raw().clone());
+    let src = sumi_image::RgbImage::new(w, h, img.as_raw().clone());
     let cur = pil_resize(&src, rw, h, PilKernel::Bicubic);
     let small = pil_resize(&cur, rw, rh, PilKernel::Bicubic).data;
     let mut ch: [Vec<u8>; 3] = Default::default();

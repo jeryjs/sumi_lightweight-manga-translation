@@ -1779,6 +1779,7 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "sumi-image",
  "sumi-letter",
  "sumi-sfx",
  "sumi-text",
@@ -3165,10 +3166,20 @@ dependencies = [
  "ort",
  "serde",
  "serde_json",
+ "sumi-image",
  "sumi-koharu",
  "sumi-letter",
  "sumi-sfx",
  "sumi-text",
+]
+
+[[package]]
+name = "sumi-image"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "image",
+ "sumi-letter",
 ]
 
 [[package]]
