@@ -122,6 +122,12 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
   1. call Koharu functions as-is; 2. upstream PR making them callable without koharu-scene; 3. small patch series on
   a fork branch rebased on each bump, each patch with an upstream PR link as its removal task; 4. verbatim vendored
   files + sync script + diff check (only if 1–3 fail).
+- P1a outcome: mechanism = **fork patch series** (visibility-only patch, rebased on each bump; removal task = upstream
+  PR) for PURE/LIGHT stages; placement is called through a temporary in-memory-free Session behind a feature flag
+  (`placement_compat`) until an upstream in-memory `Project` builder exists (removal task). Vendoring only for pure files
+  if rebases become painful. Runtime store-root/package-selection PR opened upstream first (owner authors it).
+- Each Koharu bump is gated by contract tests in `sumi-koharu` (prototype checks + Koharu's own stage unit tests) plus the
+  sample-page benchmark.
 - All Koharu-facing code sits in one adapter crate (`sumi-koharu`), the only place an upstream change can break.
 - Koharu's font set may be used regardless of missing licence metadata (owner ruling; R8 closed).
 

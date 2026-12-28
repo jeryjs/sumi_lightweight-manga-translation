@@ -75,5 +75,18 @@
   **Fonts dataset mayocream/fonts has no license metadata** and defaults include commercial/freeware faces → risk.
 - Artifacts: %TEMP%/sumi-research/p0a-koharu-lib/spike (bins `direct`, `pipeline_run`).
 
+## P1a Koharu reuse mechanics (2026-12-28, prototype run)
+- Only the `Pipeline` facade is public; all stage fns are private/pub(super)/pub(crate) (0 pub fns in stages).
+- Classes: PURE – inpaint telea/tone/align, detect tree, layers crops/masks; LIGHT (scene value types) – flat, windows,
+  redraw, simplify, free; ENTANGLED (Session/Task/Renderer::get) – stage entry points, read/write, placement mod/size,
+  translate/*. room.rs and kernel.rs need `&Project`, which can only come from a SQLite-backed Session.
+- Prototype: visibility-only patch (7 files, +31/−22) on a copy made the inpaint quality stack callable with images/rects;
+  all 7 checks passed. Artifacts: %TEMP%/sumi-research/p1a-koharu-entangle/ (koharu-pipeline-algorithms.patch, proto/).
+- Upstream: #904/#1476 (headless/server) closed "not planned" 2026-12-03. Focused pipeline PRs merge fast (#1651, #1929).
+  CONTRIBUTING: a human must author/own PRs (no autonomous PRs) → Jery submits.
+  Runtime PR (store root + skip llama/diffusion; store/mod.rs:20-29, packages/mod.rs:50-88, lib.rs:32-63, ~60-100 LOC) = plausible.
+- Churn: 108 releases and two breaking pipeline rewrites in 3 months. Pure files are stable once added; placement churns
+  (+1553/−222 per month). Estimated patch rebase 5–15 min per bump.
+
 ## Scratch clones
 `%TEMP%/sumi-research/`: `koharu`, `Yakuyomi` (with `mihon` remote), `yakuyomi-engine`.
