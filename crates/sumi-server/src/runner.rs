@@ -90,10 +90,19 @@ impl Runner for ServerRunner {
         let emit: &mut dyn FnMut(Event) = &mut wrapped;
         let opts = &input.options;
         if !(opts.has(Stage::Inpaint) && !opts.has(Stage::Translate)) {
-            let mid = Engine::gpu(&mut self.engine, &input.image, pre, opts, emit)?;
+            let mid = Engine::gpu(
+                &mut self.engine,
+                &input.image,
+                pre,
+                opts,
+                &input.cancel,
+                emit,
+            )?;
             return Ok(ServerMid::Std(mid));
         }
         // inpaint-only subset: detect -> erase every detected block -> cleaned page
+        let cancel = &input.cancel;
+        cancel.check()?;
         let t_all = Instant::now();
         let mut timings: BTreeMap<&'static str, f64> = BTreeMap::new();
         self.engine.stage = Some(Stage::Detect);
@@ -104,6 +113,7 @@ impl Runner for ServerRunner {
         let blocks: Vec<Block> = blocks_from(&layout);
         emit(Event::Blocks(blocks.clone()));
 
+        cancel.check()?;
         self.engine.stage = Some(Stage::Inpaint);
         emit(Event::Stage(Stage::Inpaint));
         let t = Instant::now();
@@ -137,6 +147,7 @@ impl Runner for ServerRunner {
             }
         }
         timings.insert("inpaint", ms(t));
+        cancel.check()?;
         self.engine.stage = None;
         timings.insert("gpu", ms(t_all));
         timings.insert("total", ms(t_all));
@@ -174,7 +185,7 @@ impl Finish<ServerMid> for ServerFinisher {
         match mid {
             ServerMid::Std(m) => {
                 if let Some(f) = self.inner.as_mut() {
-                    Finisher::finish(f, &input.image, &input.options, m, emit)?;
+                    Finisher::finish(f, &input.image, &input.options, m, &input.cancel, emit)?;
                 }
                 Ok(())
             }

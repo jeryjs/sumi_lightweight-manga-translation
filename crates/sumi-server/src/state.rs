@@ -61,6 +61,8 @@ pub struct Job {
     started: bool,
     submitted: bool,
     engine_stream: bool,
+    /// engine queue id of the current run once submitted (cancel/promote handle)
+    engine_id: Option<u64>,
     seq_enqueued: u64,
     ocr_done: bool,
     translate_done: bool,
@@ -76,6 +78,9 @@ pub struct Db {
     pub page_index: HashMap<(String, String, u64), String>,
     pub chapters: HashMap<(String, String), f64>,
     pub enqueue_counter: u64,
+    /// the engine queue: `requeue` mirrors pending order/priority into it, restarts and
+    /// cancellations stop the engine run (E1)
+    queue: Option<Arc<GpuQueue>>,
 }
 
 pub struct State {
@@ -155,7 +160,10 @@ impl State {
         let state = Arc::new(Self {
             settings: cfg.settings,
             blobs,
-            db: Mutex::new(Db::default()),
+            db: Mutex::new(Db {
+                queue: Some(queue.clone()),
+                ..Db::default()
+            }),
             changed,
             submit_tx,
             req_seq: AtomicU64::new(1),
@@ -274,16 +282,17 @@ fn submit_one(st: &Arc<State>, queue: &GpuQueue, req: SubmitReq) {
             return;
         }
     };
-    let stream = {
+    let (stream, order) = {
         let db = st.db.lock().expect("state lock");
         match db.jobs.get(&req.job_id) {
             Some(j) if j.run_token == req.token && j.state == "queued" && !j.started => {
-                j.watched(Instant::now())
+                (j.watched(Instant::now()), j.seq_enqueued)
             }
             _ => return,
         }
     };
-    match queue.submit(image, req.page_opts, stream) {
+    // same order key as `requeue`, so engine pick order == reported queue_position
+    match queue.submit_ordered(image, req.page_opts, stream, order) {
         Ok((engine_id, rx)) => {
             if let Some(h) = &st.hold {
                 h.register(engine_id, run_key(&req.job_id, req.token));
@@ -294,11 +303,18 @@ fn submit_one(st: &Arc<State>, queue: &GpuQueue, req: SubmitReq) {
                     Some(j) if j.run_token == req.token && !terminal(j.state) => {
                         j.submitted = true;
                         j.engine_stream = stream;
+                        j.engine_id = Some(engine_id);
+                        // a subscriber may have attached/left since `stream` was read
+                        requeue(&mut db);
                         true
                     }
                     _ => false,
                 }
             };
+            if !ok {
+                // restarted/cancelled while submitting: never let the stale run use the GPU
+                queue.cancel(engine_id);
+            }
             if ok {
                 let st2 = st.clone();
                 let id = req.job_id.clone();
@@ -372,6 +388,7 @@ impl Job {
             started: false,
             submitted: false,
             engine_stream: false,
+            engine_id: None,
             seq_enqueued: seq,
             ocr_done: false,
             translate_done: false,
@@ -445,6 +462,16 @@ fn pending_contains(db: &Db, id: &str) -> bool {
     db.pending.iter().any(|x| x == id)
 }
 
+/// Stop the job's engine run (removed if waiting, stops at the next stage check if running).
+fn cancel_engine(queue: &Option<Arc<GpuQueue>>, j: &mut Job) {
+    if let (Some(eid), Some(q)) = (j.engine_id.take(), queue) {
+        q.cancel(eid);
+    }
+    j.engine_stream = false;
+}
+
+/// Recompute queue positions and mirror the priority class into the engine queue (promote on
+/// SSE attach / `priority: stream`, demote when the last watcher leaves).
 fn requeue(db: &mut Db) {
     let now = Instant::now();
     let ids = std::mem::take(&mut db.pending);
@@ -467,6 +494,13 @@ fn requeue(db: &mut Db) {
     for (i, id) in live.iter().enumerate() {
         let pos = (i as u32) + 1;
         let j = db.jobs.get_mut(id).expect("pending job exists");
+        let watched = j.watched(now);
+        if let (Some(eid), Some(q)) = (j.engine_id, &db.queue)
+            && j.engine_stream != watched
+            && q.set_stream(eid, watched)
+        {
+            j.engine_stream = watched;
+        }
         if j.queue_position != Some(pos) {
             j.queue_position = Some(pos);
             let stage = j.stage.clone();
@@ -849,6 +883,8 @@ fn start_rerun(
     let token;
     {
         let j = db.jobs.get_mut(id).expect("job exists");
+        // the old run stops now and frees the GPU (before the test hold lets it continue)
+        cancel_engine(&db.queue, j);
         reset_stream(j, request_id);
         if let Some(h) = &st.hold {
             h.release(&run_key(id, j.run_token));
@@ -916,6 +952,7 @@ fn fail_job_code(
         let e = ErrorObj::new(code, message, stage, &rid);
         j.error = Some(e.clone());
         emit(j, "failed", json!({"error": e}));
+        cancel_engine(&db.queue, j);
         if let Some(h) = &st.hold {
             h.release(&run_key(id, j.run_token));
         }
@@ -1404,6 +1441,19 @@ pub fn cancel_job(st: &Arc<State>, id: &str, request_id: &str) -> Result<Value, 
 fn bridge(st: Arc<State>, id: String, token: u64, rx: std::sync::mpsc::Receiver<EngEvent>) {
     let mut blocks_seen = 0usize;
     while let Ok(ev) = rx.recv() {
+        // E1: a restarted/cancelled run was stopped in the engine (GpuQueue::cancel) and emits
+        // nothing after that; only events already buffered can remain. Stop bridging at once
+        // instead of draining a stale run.
+        let current = {
+            let db = st.db.lock().expect("state lock");
+            db.jobs
+                .get(&id)
+                .map(|j| j.run_token == token && !terminal(j.state))
+                .unwrap_or(false)
+        };
+        if !current {
+            return;
+        }
         match ev {
             EngEvent::Stage(s) => {
                 let mut valid = false;
@@ -1623,6 +1673,7 @@ fn bridge(st: Arc<State>, id: String, token: u64, rx: std::sync::mpsc::Receiver<
                             j.context_used = ctx_fallback;
                         }
                         j.state = "done";
+                        j.engine_id = None;
                         j.result = Some(sha.clone());
                         j.error = None;
                         j.queue_position = None;

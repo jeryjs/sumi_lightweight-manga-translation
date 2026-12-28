@@ -452,6 +452,94 @@ class InjectionAndFetch(unittest.TestCase):
             self.assertIn(st["queue_position"], (0, 1), st)  # ahead of the two waiting background jobs
 
 
+class CancelPromote(unittest.TestCase):
+    """E1: cancel/force free the GPU at once; an SSE attach promotes a background job.
+    Real server: --hold-stage detect pins job A on the GPU until it is cancelled/restarted."""
+
+    def _jobs(self, m, n, tag):
+        out = []
+        for i in range(n):
+            d = m.upload(real_page(i, f"e1-{tag}-{i}"))
+            out.append(m.json("POST", "/jobs", {"image": {"sha256": d}})[1]["id"])
+        return out
+
+    def _get(self, m, jid):
+        return m.json("GET", f"/jobs/{jid}")[1]
+
+    def _started(self, m, jid):
+        st = self._get(m, jid)
+        return st["state"] in ("running", "done") and st["stage"] is not None
+
+    def _free_after(self, action, tag):
+        with MockProc("--delay", "2.0", hold="detect") as m:
+            a, b = self._jobs(m, 2, tag)
+            self.assertTrue(wait_until(lambda: self._get(m, a)["state"] == "running", timeout=60))
+            self.assertEqual(self._get(m, b)["queue_position"], 1)
+            t = time.monotonic()
+            action(m, a)
+            self.assertTrue(wait_until(lambda: self._started(m, b), timeout=30, step=0.005), self._get(m, b))
+            dt = (time.monotonic() - t) * 1000
+            print(f"\n[E1] {tag} -> next job's first stage: {dt:.0f} ms", file=sys.stderr)
+            self.assertLess(dt, 1500, f"{tag} did not free the GPU quickly")
+            return m, a, b
+
+    def test_cancel_running_frees_gpu(self):
+        def cancel(m, a):
+            st = m.json("DELETE", f"/jobs/{a}")[1]
+            self.assertEqual(st["state"], "cancelled")
+        self._free_after(cancel, "cancel")
+
+    def test_force_running_frees_gpu(self):
+        def force(m, a):
+            s, st, _ = m.json("POST", "/jobs", {"image": {"sha256": sha(real_page(0, "e1-force-0"))}, "force": True})
+            self.assertEqual((s, st["id"]), (200, a))
+        self._free_after(force, "force")
+
+    def test_cancel_queued_removes_it(self):
+        with MockProc("--delay", "2.0", hold="detect") as m:
+            a, b, c = self._jobs(m, 3, "cq")
+            self.assertTrue(wait_until(lambda: self._get(m, a)["state"] == "running", timeout=60))
+            st = m.json("DELETE", f"/jobs/{b}")[1]
+            self.assertEqual((st["state"], st["queue_position"]), ("cancelled", None))
+            self.assertTrue(wait_until(lambda: self._get(m, c)["queue_position"] == 1, timeout=5))
+            m.json("DELETE", f"/jobs/{a}")
+            self.assertTrue(wait_until(lambda: self._started(m, c), timeout=30))
+            self.assertEqual(self._get(m, b)["state"], "cancelled")
+
+    def test_sse_attach_promotes_background_job(self):
+        with MockProc("--delay", "2.0", "--ping", "0.2", hold="detect") as m:
+            a, b, c = self._jobs(m, 3, "promote")
+            self.assertTrue(wait_until(lambda: self._get(m, a)["state"] == "running", timeout=60))
+            self.assertEqual([self._get(m, x)["queue_position"] for x in (b, c)], [1, 2])
+            stop = threading.Event()
+            got = {}
+            t0 = time.monotonic()
+
+            def watch():
+                def until(out):
+                    for e in out:
+                        if isinstance(e, dict) and e["data"].get("queue_position") == 1 and "seen" not in got:
+                            got["seen"] = (time.monotonic() - t0) * 1000
+                    return stop.is_set()
+                m.sse(c, keep_comments=True, until=until, timeout=60)
+
+            th = threading.Thread(target=watch, daemon=True)
+            th.start()
+            try:
+                self.assertTrue(wait_until(lambda: self._get(m, c)["queue_position"] == 1, timeout=10, step=0.005))
+                dt = (time.monotonic() - t0) * 1000
+                self.assertEqual(self._get(m, b)["queue_position"], 2)
+                print(f"\n[E1] SSE attach -> queue_position 1 (GET): {dt:.0f} ms; in stream: "
+                      f"{got.get('seen', float('nan')):.0f} ms", file=sys.stderr)
+                # the engine honours it: freeing the GPU runs the promoted job first
+                m.json("DELETE", f"/jobs/{a}")
+                self.assertTrue(wait_until(lambda: self._started(m, c), timeout=30), self._get(m, c))
+                self.assertEqual(self._get(m, b)["state"], "queued")
+            finally:
+                stop.set()
+                th.join(5)
+
+
 if __name__ == "__main__":
     import os
     import sys
