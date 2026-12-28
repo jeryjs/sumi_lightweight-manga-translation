@@ -62,7 +62,7 @@ impl Download {
                     if c.load(Ordering::Relaxed) {
                         break;
                     }
-                    let Some(spec) = models::SPECS.iter().find(|s| s.key == key) else {
+                    let Some(spec) = models::specs().iter().find(|s| s.key == key).copied() else {
                         continue;
                     };
                     let txe = tx.clone();
@@ -362,7 +362,7 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect) {
         let line = Line::from(vec![
             Span::styled(format!(" {icon} "), ist),
             Span::styled(
-                format!("{:<14}", m.spec.key),
+                format!("{:<18}", m.spec.key),
                 if unused { t::muted() } else { t::title() },
             ),
             Span::styled(format!("{:<9}", m.need.label()), tag),

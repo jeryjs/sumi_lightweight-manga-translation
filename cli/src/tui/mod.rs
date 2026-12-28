@@ -24,7 +24,7 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
 use sumi::config::Config;
-use sumi::pipeline::PipelineOptions;
+use sumi::engine::PipelineOptions;
 use sumi::runtime::DevicePref;
 
 pub use inputs::collect_images;

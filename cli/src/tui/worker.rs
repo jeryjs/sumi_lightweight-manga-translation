@@ -1,4 +1,4 @@
-//! Background translation job: loads models once on a worker thread and streams events.
+//! Background translation job: loads the engine once on the worker thread and streams events.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -7,7 +7,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use sumi::pipeline::{Pipeline, PipelineOptions};
+use sumi::engine::{BatchEvent, EngineHost, PipelineOptions};
 use sumi::runtime::DevicePref;
 
 #[derive(Debug)]
@@ -95,8 +95,8 @@ fn run(
     let t_all = Instant::now();
     let _ = tx.send(Event::Loading);
     let t = Instant::now();
-    let mut pipeline = match Pipeline::new(&opts, pref) {
-        Ok(p) => p,
+    let host = match EngineHost::load(&opts, pref) {
+        Ok(h) => h,
         Err(e) => {
             let _ = tx.send(Event::Fatal(format!("{e:#}")));
             return;
@@ -104,47 +104,36 @@ fn run(
     };
     let _ = tx.send(Event::Loaded {
         secs: t.elapsed().as_secs_f64(),
-        devices: pipeline.device_summary(pref),
+        devices: host.device_summary(),
     });
-    let (mut ok, mut failed) = (0, 0);
-    let mut cancelled = false;
-    for (index, page) in pages.iter().enumerate() {
-        if cancel.load(Ordering::Relaxed) {
-            cancelled = true;
-            break;
+    let (ok, failed) = host.run_batch(&pages, &out_dir, &opts, &cancel, &mut |ev| match ev {
+        BatchEvent::Start { index, .. } => {
+            let _ = tx.send(Event::PageStart { index });
         }
-        let _ = tx.send(Event::PageStart { index });
-        let t = Instant::now();
-        let txs = tx.clone();
-        let mut cb = move |stage: &'static str, _secs: f64| {
-            let _ = txs.send(Event::Stage { index, stage });
-        };
-        match pipeline.process_page_with(page, &out_dir, &opts, &mut cb) {
-            Ok(info) => {
-                ok += 1;
-                let _ = tx.send(Event::PageDone {
-                    index,
-                    secs: t.elapsed().as_secs_f64(),
-                    blocks: info
-                        .blocks
-                        .iter()
-                        .filter(|b| !b.translation.is_empty())
-                        .count(),
-                });
-            }
-            Err(e) => {
-                failed += 1;
-                let _ = tx.send(Event::PageFailed {
-                    index,
-                    error: format!("{e:#}"),
-                });
-            }
+        BatchEvent::Stage { index, stage } => {
+            let _ = tx.send(Event::Stage { index, stage });
         }
-    }
+        BatchEvent::Done {
+            index, info, secs, ..
+        } => {
+            let _ = tx.send(Event::PageDone {
+                index,
+                secs,
+                blocks: info
+                    .blocks
+                    .iter()
+                    .filter(|b| !b.translation.is_empty())
+                    .count(),
+            });
+        }
+        BatchEvent::Failed { index, error, .. } => {
+            let _ = tx.send(Event::PageFailed { index, error });
+        }
+    });
     let _ = tx.send(Event::Finished {
         ok,
         failed,
         secs: t_all.elapsed().as_secs_f64(),
-        cancelled,
+        cancelled: cancel.load(Ordering::Relaxed),
     });
 }

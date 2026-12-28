@@ -5,6 +5,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Changed
+- `sumi` runs on sumi-engine (one pipeline for the CLI, TUI, `serve` and `doctor`): Koharu layout-highres detection + glyph masks, charspot OCR (Japanese) / PaddleOCR (Chinese), LaMa picked by free VRAM (whole page, or int8 when VRAM is tight). Pages are pipelined one ahead and carry the previous page's text as translation context. On the 15-page sample corpus: 0 failures (0.6.1: 12 pages out of GPU memory), median 1.6 s/page.
+- `sumi doctor`, the Models dialog and `sumi download-models` list the engine's models (layout-highres, ocr-charspot-base/small, inpaint-lama, inpaint-lama-int8) plus translate, zh-ocr and zh-translate, with what each is needed for.
+
+### Removed
+- `--conf`, `--min-ocr-conf`, `--sfx-conf`, `--no-layout-mask` and the TUI threshold / glyph-mask controls: the engine's models have no such knobs.
+
+### Known issues
+- CPU-only runs are slower than 0.6.1: the layout model always runs (about 16 s/page on CPU).
+
 
 ## [0.6.1] - 2026-12-28
 ### Fixed

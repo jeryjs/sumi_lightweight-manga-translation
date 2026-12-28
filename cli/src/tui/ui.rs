@@ -6,20 +6,12 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Gauge, Paragraph, Wrap};
 
-use super::app::{App, DEVICES, Hit, Num, Opt};
+use super::app::{App, DEVICES, Hit, Opt};
 use super::models_dialog::MHit;
 use super::theme as t;
 use sumi::models::Need;
 
-const STAGES: &[&str] = &[
-    "detect",
-    "ocr",
-    "translate",
-    "mask_model",
-    "sfx",
-    "inpaint",
-    "typeset",
-];
+const STAGES: &[&str] = &["detect", "ocr", "translate", "inpaint", "letter", "sfx"];
 
 pub fn draw(f: &mut Frame, app: &mut App) {
     app.hits.clear();
@@ -442,7 +434,6 @@ fn draw_config(f: &mut Frame, app: &mut App, r: Rect) {
     label(f, x0, y, "Stages");
     let chips = [
         ("SFX", app.opts.sfx, Opt::Sfx),
-        ("glyph mask", app.opts.layout_mask, Opt::LayoutMask),
         ("CAPS", app.opts.uppercase, Opt::Uppercase),
         ("debug files", app.opts.debug, Opt::Debug),
         ("meta json", app.opts.meta, Opt::Meta),
@@ -458,38 +449,6 @@ fn draw_config(f: &mut Frame, app: &mut App, r: Rect) {
             break;
         }
         x += chip(f, app, x, y, name, on, Hit::Toggle(o)) + 1;
-    }
-    y += gap;
-
-    if y < bottom {
-        label(f, x0, y, "Thresholds");
-    }
-    let mut x = xv;
-    for (n, name, v) in [
-        (Num::Conf, "det", app.opts.conf),
-        (Num::SfxConf, "sfx", app.opts.sfx_conf),
-        (Num::MinOcr, "ocr", app.opts.min_ocr_conf),
-    ] {
-        if x > xv && x + 15 > right {
-            y += 1;
-            x = xv;
-        }
-        if y >= bottom {
-            break;
-        }
-        f.render_widget(
-            Paragraph::new(Span::styled(format!("{name} "), t::muted())),
-            Rect::new(x, y, 4, 1),
-        );
-        x += 4;
-        x += button(f, app, (x, y), "−", Hit::Step(n, -1), true, false);
-        f.render_widget(
-            Paragraph::new(Span::styled(format!("{v:.2}"), t::title()))
-                .alignment(Alignment::Center),
-            Rect::new(x, y, 5, 1),
-        );
-        x += 5;
-        x += button(f, app, (x, y), "+", Hit::Step(n, 1), true, false) + 1;
     }
     y += gap;
 

@@ -1,27 +1,24 @@
-//! `sumi serve`: a small local HTTP API around one loaded [`Pipeline`].
+//! `sumi serve`: a small local HTTP API around one loaded engine host.
 //!
 //! Endpoints:
 //!   GET  /health        -> {"ok":true,"version":"..."}
 //!   GET  /v1/info       -> resolved stage devices + default options
 //!   POST /v1/translate  body = image bytes (JPEG/PNG) -> image/png (lettered page)
 //!        ?format=json   -> page metadata (blocks, OCR text, translations, timings) instead
-//!        ?uppercase=0&sfx=0&layout_mask=0&conf=0.3&sfx_conf=0.25&min_ocr_conf=0.5
-//!                       per-request overrides (sfx/layout_mask can only be turned off)
+//!        ?uppercase=0&sfx=0   per-request overrides (sfx can only be turned off)
 //!
-//! Models load once at startup; a few worker threads accept requests and pages run one at a
-//! time through the shared pipeline.
+//! The engine loads once at startup; pages go through its GPU queue (one page on the GPU at a
+//! time), so the HTTP worker threads may accept requests concurrently.
 
 use std::io::{Cursor, Read};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{Result, anyhow};
 use serde::Serialize;
 use tiny_http::{Header, Method, Request, Response, Server};
 
-use crate::image_util::RgbImage;
-use crate::pipeline::{Pipeline, PipelineOptions};
-use crate::runtime::DevicePref;
+use crate::engine::{self, EngineHost, PipelineOptions};
 
 /// Largest accepted request body.
 const MAX_BODY: u64 = 64 * 1024 * 1024;
@@ -37,24 +34,19 @@ pub struct ServeOptions {
 }
 
 struct State {
-    pipeline: Mutex<Pipeline>,
+    host: EngineHost,
     opts: PipelineOptions,
     devices: String,
 }
 
-/// Serve `pipeline` until the process is stopped.
-pub fn serve(
-    pipeline: Pipeline,
-    opts: PipelineOptions,
-    pref: DevicePref,
-    so: &ServeOptions,
-) -> Result<()> {
+/// Serve `host` until the process is stopped.
+pub fn serve(host: EngineHost, opts: PipelineOptions, so: &ServeOptions) -> Result<()> {
     let addr = format!("{}:{}", so.host, so.port);
     let server = Arc::new(Server::http(&addr).map_err(|e| anyhow!("binding {addr}: {e}"))?);
-    let devices = pipeline.device_summary(pref);
+    let devices = host.device_summary();
     eprintln!("sumi serve: http://{addr}  ({devices})");
     let state = Arc::new(State {
-        pipeline: Mutex::new(pipeline),
+        host,
         opts,
         devices,
     });
@@ -126,13 +118,6 @@ fn flag(k: &str, v: &str) -> Result<bool, (u16, String)> {
     }
 }
 
-fn num(k: &str, v: &str) -> Result<f32, (u16, String)> {
-    v.parse::<f32>()
-        .ok()
-        .filter(|x| (0.0..=1.0).contains(x))
-        .ok_or_else(|| (400, format!("{k} must be a number in [0, 1] (got {v:?})")))
-}
-
 fn translate(state: &State, req: &mut Request, query: &str) -> Result<Resp, (u16, String)> {
     let mut opts = state.opts.clone();
     opts.debug = false;
@@ -148,12 +133,8 @@ fn translate(state: &State, req: &mut Request, query: &str) -> Result<Resp, (u16
                 }
             }
             "uppercase" => opts.uppercase = flag(k, v)?,
-            // models for these are loaded at startup: a request can only switch them off
+            // sfx can only be switched off: the stage set is fixed when the engine loads
             "sfx" => opts.sfx = state.opts.sfx && flag(k, v)?,
-            "layout_mask" => opts.layout_mask = state.opts.layout_mask && flag(k, v)?,
-            "conf" => opts.conf = num(k, v)?,
-            "sfx_conf" => opts.sfx_conf = num(k, v)?,
-            "min_ocr_conf" => opts.min_ocr_conf = num(k, v)?,
             _ => return Err((400, format!("unknown query parameter {k:?}"))),
         }
     }
@@ -171,22 +152,25 @@ fn translate(state: &State, req: &mut Request, query: &str) -> Result<Resp, (u16
     if body.is_empty() {
         return Err((400, "empty body: POST the image bytes".into()));
     }
-    let img = RgbImage::from_bytes(&body).map_err(|e| (415, format!("{e:#}")))?;
-    let out = {
-        let mut p = state.pipeline.lock().unwrap_or_else(|e| e.into_inner());
-        p.translate(&img, "request", &opts, &mut |_, _| {})
-    }
-    .map_err(|e| (500, format!("{e:#}")))?;
-    if want_json {
-        return Ok(json_resp(200, &out.info));
-    }
-    let png = out
-        .image
-        .to_png_bytes()
+    let img = image::load_from_memory(&body)
+        .map_err(|e| (415, format!("decoding image: {e}")))?
+        .to_rgb8();
+    let page_opts = engine::page_options(&opts, Vec::new());
+    let res = state
+        .host
+        .run_page(img, page_opts)
         .map_err(|e| (500, format!("{e:#}")))?;
-    let timings = serde_json::to_string(&out.info.timings_s).unwrap_or_default();
+    let info = engine::page_info(&res, "request".into(), String::new(), state.host.devices());
+    if want_json {
+        return Ok(json_resp(200, &info));
+    }
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgb8(res.image)
+        .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+        .map_err(|e| (500, format!("encoding png: {e}")))?;
+    let timings = serde_json::to_string(&info.timings_s).unwrap_or_default();
     Ok(Response::from_data(png)
         .with_header(header("Content-Type", "image/png"))
-        .with_header(header("X-Sumi-Blocks", &out.info.blocks.len().to_string()))
+        .with_header(header("X-Sumi-Blocks", &info.blocks.len().to_string()))
         .with_header(header("X-Sumi-Timings", &timings)))
 }

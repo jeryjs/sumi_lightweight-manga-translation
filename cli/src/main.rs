@@ -5,8 +5,8 @@
 //!   sumi serve [--host 127.0.0.1] [--port 7878] [--threads 4] [PIPELINE FLAGS]
 //!   sumi download-models [KEY...]
 //!
-//! PIPELINE FLAGS: --backend local|openai, --device auto|cuda|cpu, --conf 0.30,
-//!   --min-ocr-conf 0.5, --sfx-conf 0.25, --no-sfx, --no-layout-mask, --no-uppercase, --debug, --meta
+//! PIPELINE FLAGS: --backend local|openai, --lang ja|zh, --device auto|cuda|cpu,
+//!   --no-sfx, --no-uppercase, --debug, --meta
 //!
 //! Defaults for `--device` and `--backend` (and paths, GPU cap, translator endpoint) come from
 //! `sumi.toml` at the project root; CLI flags override the config.
@@ -19,8 +19,8 @@ use anyhow::{Result, anyhow};
 use clap::{Args, Parser, Subcommand};
 
 use sumi::config::{self, Config};
+use sumi::engine::{BatchEvent, EngineHost, PageInfo, PipelineOptions, default_out_dir};
 use sumi::models;
-use sumi::pipeline::{PageInfo, Pipeline, PipelineOptions, default_out_dir};
 use sumi::runtime::{DevicePref, project_root};
 use sumi::server::{self, ServeOptions};
 
@@ -86,8 +86,8 @@ enum Command {
     Serve(ServeArgs),
     /// Download the free ONNX model stack from Hugging Face into `models/`
     DownloadModels {
-        /// only fetch these models: detector, ocr, inpaint, translate, moji-detect,
-        /// baberu-ocr, koharu-layout (default: all)
+        /// only fetch these models: layout-highres, ocr-charspot-base, ocr-charspot-small,
+        /// inpaint-lama, inpaint-lama-int8, translate, zh-ocr, zh-translate (default: all used)
         keys: Vec<String>,
     },
 }
@@ -128,25 +128,9 @@ struct PipelineArgs {
     #[arg(long, value_parser = ["auto", "cuda", "cpu"])]
     device: Option<String>,
 
-    /// detector confidence threshold
-    #[arg(long, default_value_t = 0.30)]
-    conf: f32,
-
-    /// drop blocks whose mean OCR token probability is below this
-    #[arg(long, default_value_t = 0.5)]
-    min_ocr_conf: f32,
-
-    /// Moji SFX detector confidence threshold
-    #[arg(long, default_value_t = 0.25)]
-    sfx_conf: f32,
-
-    /// disable SFX (onomatopoeia) detection, translation and lettering
+    /// disable SFX (onomatopoeia) translation and lettering
     #[arg(long)]
     no_sfx: bool,
-
-    /// disable Koharu glyph masks (fall back to rectangle inpaint masks)
-    #[arg(long)]
-    no_layout_mask: bool,
 
     /// keep translation casing instead of ALL CAPS comic style
     #[arg(long)]
@@ -180,15 +164,8 @@ impl PipelineArgs {
                 .lang
                 .clone()
                 .unwrap_or_else(|| cfg.translate.source.clone()),
-            conf: self.conf,
             uppercase: !self.no_uppercase,
-            min_ocr_conf: self.min_ocr_conf,
             sfx: !self.no_sfx,
-            sfx_conf: self.sfx_conf,
-            // glyph masks default on only with CUDA (~30 s/page on CPU) unless --device cuda
-            layout_mask: !self.no_layout_mask
-                && pref != DevicePref::Cpu
-                && (sumi::hardware::profile().layout_mask() || pref == DevicePref::Cuda),
         };
         Ok((opts, pref))
     }
@@ -209,7 +186,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn load(opts: &PipelineOptions, pref: DevicePref) -> Result<Pipeline> {
+fn load(opts: &PipelineOptions, pref: DevicePref) -> Result<EngineHost> {
     anyhow::ensure!(
         sumi::runtime::ort_dll_path().is_some(),
         "ONNX Runtime not found: put onnxruntime.dll next to sumi.exe (or in runtime/ort/)"
@@ -221,12 +198,11 @@ fn load(opts: &PipelineOptions, pref: DevicePref) -> Result<Pipeline> {
         miss.join(", "),
         sumi::config::models_dir().display()
     );
-    let t = Instant::now();
-    let pipeline = Pipeline::new(opts, pref)?;
+    let host = EngineHost::load(opts, pref)?;
     if config::verbose() {
-        eprintln!("models loaded in {:.2}s", t.elapsed().as_secs_f64());
+        eprintln!("models loaded in {:.2}s", host.load_secs);
     }
-    Ok(pipeline)
+    Ok(host)
 }
 
 fn run() -> Result<()> {
@@ -253,7 +229,7 @@ fn run() -> Result<()> {
                 port: s.port,
                 threads: s.threads,
             };
-            return server::serve(pipeline, opts, pref, &so);
+            return server::serve(pipeline, opts, &so);
         }
         Some(Command::Tui { inputs, out, pipe }) => {
             let (opts, pref) = pipe.resolve(cfg)?;
@@ -295,40 +271,38 @@ fn run() -> Result<()> {
     let (opts, pref) = cli.pipe.resolve(cfg)?;
     let out_dir = cli.out.unwrap_or_else(default_out_dir);
     let json = cli.json;
-    let mut pipeline = load(&opts, pref)?;
-    eprintln!("{}", pipeline.device_summary(pref));
+    let host = load(&opts, pref)?;
+    eprintln!("{}", host.device_summary());
 
     let t_all = Instant::now();
-    let (mut ok, mut failed) = (0usize, 0usize);
-    for inp in &inputs {
-        let t0 = Instant::now();
-        let name = inp.file_name().and_then(|s| s.to_str()).unwrap_or("?");
-        match pipeline.process_page(inp, &out_dir, &opts) {
-            Ok(info) => {
-                ok += 1;
-                let dt = t0.elapsed().as_secs_f64();
-                if json {
-                    println!(
-                        "{}",
-                        serde_json::json!({ "ok": true, "secs": (dt * 100.0).round() / 100.0, "page": info })
-                    );
-                } else {
-                    print_page(name, &info, dt)?;
-                }
-            }
-            Err(e) => {
-                failed += 1;
-                if json {
-                    println!(
-                        "{}",
-                        serde_json::json!({ "ok": false, "input": inp.display().to_string(), "error": format!("{e:#}") })
-                    );
-                } else {
-                    eprintln!("\n=== {name}: FAILED: {e:#}");
-                }
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let (ok, failed) = host.run_batch(&inputs, &out_dir, &opts, &cancel, &mut |ev| match ev {
+        BatchEvent::Start { .. } | BatchEvent::Stage { .. } => {}
+        BatchEvent::Done {
+            path, info, secs, ..
+        } => {
+            let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("?");
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({ "ok": true, "secs": (secs * 100.0).round() / 100.0, "page": info })
+                );
+            } else if let Err(e) = print_page(name, info, secs) {
+                eprintln!("error: {e:#}");
             }
         }
-    }
+        BatchEvent::Failed { path, error, .. } => {
+            let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("?");
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({ "ok": false, "input": path.display().to_string(), "error": error })
+                );
+            } else {
+                eprintln!("\n=== {name}: FAILED: {error}");
+            }
+        }
+    });
     let secs = t_all.elapsed().as_secs_f64();
     if json {
         println!(
@@ -354,13 +328,13 @@ fn print_page(name: &str, info: &PageInfo, dt: f64) -> Result<()> {
     );
     println!("   timings: {}", serde_json::to_string(&info.timings_s)?);
     for (i, b) in info.blocks.iter().enumerate() {
-        if !b.text.is_empty() {
+        if !b.translation.is_empty() {
             println!(
                 "   #{i:<2} [{:6}] {:?} -> {:?}",
                 b.kind, b.text, b.translation
             );
-        } else {
-            println!("   #{i:<2} [{:6}] (skipped: no japanese text)", b.kind);
+        } else if !b.text.is_empty() {
+            println!("   #{i:<2} [{:6}] {:?} (not translated)", b.kind, b.text);
         }
     }
     Ok(())
@@ -377,11 +351,10 @@ fn doctor(cfg: &Config) -> Result<()> {
         if p.cuda { "found" } else { "not found" }
     );
     println!(
-        "profile    {} -> suggested device={} (config: {}), glyph masks {}",
+        "profile    {} -> suggested device={} (config: {})",
         p.name(),
         p.device(),
-        cfg.runtime.device,
-        if p.layout_mask() { "on" } else { "off (CPU)" }
+        cfg.runtime.device
     );
     println!(
         "translate  {} ({} @ {}, key {})",
@@ -399,9 +372,18 @@ fn doctor(cfg: &Config) -> Result<()> {
     );
     println!("root       {}", root.display());
     println!("models     {}", sumi::config::models_dir().display());
-    for spec in models::SPECS {
-        let present = models::installed(spec, &sumi::config::models_dir());
-        println!("model      {:<14} {}", spec.key, ok(present));
+    let opts = PipelineOptions {
+        backend: cfg.translate.backend.clone(),
+        lang: cfg.translate.source.clone(),
+        ..Default::default()
+    };
+    for m in models::status(&opts) {
+        println!(
+            "model      {:<18} {:<8} ({})",
+            m.spec.key,
+            ok(m.present),
+            m.need.label()
+        );
     }
     println!("ort        {}", ok(sumi::runtime::ort_dll_path().is_some()));
     Ok(())

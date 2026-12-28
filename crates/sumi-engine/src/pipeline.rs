@@ -159,6 +159,14 @@ pub trait Detect {
 
 pub trait Ocr {
     fn read(&mut self, crop: &RgbImage) -> Result<String>;
+    /// Device the OCR session actually runs on (for diagnostics).
+    fn device(&self) -> &'static str {
+        "cpu"
+    }
+    /// Extra pixels of page context around a block's bbox (D24: Paddle zh needs 4 px).
+    fn margin(&self) -> i32 {
+        0
+    }
 }
 
 pub trait Inpaint {
@@ -432,8 +440,11 @@ impl Engine {
         if opts.has(Stage::Ocr) {
             self.enter(Stage::Ocr, emit);
             let t = Instant::now();
+            let margin = self.ocr.margin();
+            let (pw, ph) = (page.width() as usize, page.height() as usize);
             for b in &mut blocks {
-                b.source = Some(self.ocr.read(&crop(page, b.bbox))?.trim().to_string());
+                let c = crop(page, grow(b.bbox, margin, pw, ph));
+                b.source = Some(self.ocr.read(&c)?.trim().to_string());
             }
             timings.insert("ocr", ms(t));
             emit(Event::Blocks(blocks.clone()));

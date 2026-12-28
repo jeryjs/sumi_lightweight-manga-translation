@@ -11,7 +11,7 @@ use crossterm::event::{
 use ratatui::layout::{Position, Rect};
 
 use sumi::config::Config;
-use sumi::pipeline::{PipelineOptions, default_out_dir};
+use sumi::engine::{PipelineOptions, default_out_dir};
 use sumi::runtime::DevicePref;
 
 use super::inputs::{InputSet, parse_dropped};
@@ -32,7 +32,6 @@ pub enum Hit {
     Device(usize),
     Backend(usize),
     Toggle(Opt),
-    Step(Num, i8),
     Start,
     Cancel,
     Serve,
@@ -44,17 +43,9 @@ pub enum Hit {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Opt {
     Sfx,
-    LayoutMask,
     Uppercase,
     Debug,
     Meta,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Num {
-    Conf,
-    SfxConf,
-    MinOcr,
 }
 
 pub const DEVICES: &[&str] = &["auto", "cuda", "cpu"];
@@ -245,20 +236,11 @@ impl App {
             Hit::Toggle(o) if !busy => {
                 let v = match o {
                     Opt::Sfx => &mut self.opts.sfx,
-                    Opt::LayoutMask => &mut self.opts.layout_mask,
                     Opt::Uppercase => &mut self.opts.uppercase,
                     Opt::Debug => &mut self.opts.debug,
                     Opt::Meta => &mut self.opts.meta,
                 };
                 *v = !*v;
-            }
-            Hit::Step(n, d) if !busy => {
-                let v = match n {
-                    Num::Conf => &mut self.opts.conf,
-                    Num::SfxConf => &mut self.opts.sfx_conf,
-                    Num::MinOcr => &mut self.opts.min_ocr_conf,
-                };
-                *v = ((*v + d as f32 * 0.05).clamp(0.05, 0.95) * 100.0).round() / 100.0;
             }
             Hit::Models(m) => self.models_click(m),
             Hit::Lang(i) if !busy => self.opts.lang = LANGS[i].to_string(),
@@ -378,9 +360,6 @@ impl App {
         cmd.args(["--lang", self.opts.lang.as_str()]);
         if !self.opts.sfx {
             cmd.arg("--no-sfx");
-        }
-        if !self.opts.layout_mask {
-            cmd.arg("--no-layout-mask");
         }
         if !self.opts.uppercase {
             cmd.arg("--no-uppercase");

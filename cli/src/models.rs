@@ -1,160 +1,99 @@
-//! `download-models`: fetch the free ONNX model stack from Hugging Face into `<root>/models/`.
+//! Model catalog for the CLI's engine pipeline (`sumi doctor`, the TUI models dialog,
+//! `sumi download-models`). The vision models are the engine's default set (D20,
+//! [`sumi_engine::models::SPECS`]); the CLI adds the translators (Fume / Opus-MT) and the
+//! Chinese OCR model that the engine loads through its zh route (D24).
 //!
-//! Sources (all public, ONNX-exported, small):
-//!   detector      ogkalu/comic-text-and-bubble-detector            RT-DETR-v2 r50vd, 3 classes
-//!   ocr           ogkalu/manga-ocr-onnx                            manga-ocr int8 encoder/decoder
-//!   inpaint       ogkalu/lama-manga-onnx-dynamic                   LaMa fine-tuned for manga
-//!   translate     fumetodev/fumetotranslate-manga-ja-translator    JP->EN page-context translator (int8)
-//!   moji-detect   adambarbato/moji-detect-rfdetr                   RF-DETR-Large, 5 classes incl. `sfx`
-//!   baberu-ocr    genshiai-daichi/baberu-ocr                       char-level OCR trained on SFX (ja/zh/en)
-//!   koharu-layout erdeneetemp/koharu-layout-highres-onnx           glyph/layout segmentation masks
-//!
-//! Files already present with the expected size are skipped, so re-running is cheap.
+//! Everything comes from public Hugging Face ONNX repos; files already present with the
+//! expected name are skipped, so re-running is cheap.
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
+use sumi_engine::models as eng;
 pub use sumi_runtime::models::{DlEvent, ModelInfo, ModelSpec, fetch, human, installed};
 
-use crate::pipeline::PipelineOptions;
+use crate::engine::PipelineOptions;
 
-pub const SPECS: &[ModelSpec] = &[
-    ModelSpec {
-        key: "detector",
-        repo: "ogkalu/comic-text-and-bubble-detector",
-        local: "detector",
-        info: ModelInfo {
-            mb: 11,
-            about: "bubble + text detector (RT-DETR)",
-            required: &["detector-v4-s_int8.onnx"],
-        },
-        allow: &["detector-v4-s_int8.onnx"],
-    },
-    ModelSpec {
-        key: "ocr",
-        repo: "ogkalu/manga-ocr-onnx",
-        local: "ocr-manga",
-        info: ModelInfo {
-            mb: 112,
-            about: "Japanese OCR (manga-ocr)",
-            required: &[
-                "encoder_model_int8.onnx",
-                "decoder_model_int8.onnx",
-                "vocab.txt",
-            ],
-        },
-        allow: &[
-            "encoder_model_int8.onnx",
-            "decoder_model_int8.onnx",
-            "vocab.txt",
+/// Offline JP->EN translator (Fume, sumi-translate).
+pub const TRANSLATE: ModelSpec = ModelSpec {
+    key: "translate",
+    repo: "fumetodev/fumetotranslate-manga-ja-translator",
+    local: "fume-translate",
+    info: ModelInfo {
+        mb: 439,
+        about: "offline JP->EN translator (Fume, int8)",
+        required: &[
+            "int8/encoder.int8.onnx",
+            "int8/decoder.int8.onnx",
+            "int8/meta.json",
         ],
     },
-    ModelSpec {
-        key: "inpaint",
-        repo: "ogkalu/lama-manga-onnx-dynamic",
-        local: "inpaint-lama",
-        info: ModelInfo {
-            mb: 197,
-            about: "text removal (LaMa manga)",
-            required: &["lama-manga-dynamic.onnx"],
-        },
-        allow: &["lama-manga-dynamic.onnx"],
+    allow: &["int8/*", "run.py", "config.json"],
+};
+
+/// Chinese dialogue OCR (PaddleOCR PP-OCRv4 recogniser, D24).
+pub const ZH_OCR: ModelSpec = ModelSpec {
+    key: "zh-ocr",
+    repo: "SWHL/RapidOCR",
+    local: "ocr-paddle-zh",
+    info: ModelInfo {
+        mb: 11,
+        about: "Chinese OCR (PaddleOCR v4)",
+        required: &["PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx"],
     },
-    ModelSpec {
-        key: "translate",
-        repo: "fumetodev/fumetotranslate-manga-ja-translator",
-        local: "fume-translate",
-        info: ModelInfo {
-            mb: 439,
-            about: "offline JP to EN translator (Fume)",
-            required: &[
-                "int8/encoder.int8.onnx",
-                "int8/decoder.int8.onnx",
-                "int8/meta.json",
-            ],
-        },
-        allow: &["int8/*", "run.py", "config.json"],
-    },
-    ModelSpec {
-        key: "moji-detect",
-        repo: "adambarbato/moji-detect-rfdetr",
-        local: "moji-detect",
-        info: ModelInfo {
-            mb: 116,
-            about: "SFX detector (Moji RF-DETR)",
-            required: &["model.onnx"],
-        },
-        allow: &["model.onnx", "config.json", "LICENSE"],
-    },
-    ModelSpec {
-        key: "baberu-ocr",
-        repo: "genshiai-daichi/baberu-ocr",
-        local: "baberu-ocr",
-        info: ModelInfo {
-            mb: 117,
-            about: "SFX OCR (Baberu)",
-            required: &[
-                "onnx/vision_int4.onnx",
-                "onnx/decoder_prefill_int8.onnx",
-                "onnx/decoder_step_int8.onnx",
-                "tokenizer/vocab.json",
-            ],
-        },
-        allow: &[
-            "onnx/vision_int4.onnx",
-            "onnx/decoder_prefill_int8.onnx",
-            "onnx/decoder_step_int8.onnx",
-            "tokenizer/vocab.json",
-            "config.json",
-            "LICENSE",
-        ],
-    },
-    ModelSpec {
-        key: "koharu-layout",
-        repo: "erdeneetemp/koharu-layout-highres-onnx",
-        local: "koharu-layout",
-        info: ModelInfo {
-            mb: 167,
-            about: "glyph masks (Koharu layout)",
-            required: &["model.onnx"],
-        },
-        allow: &["model.onnx", "LICENSE", "NOTICE"],
-    },
-    ModelSpec {
-        key: "zh-ocr",
-        repo: "SWHL/RapidOCR",
-        local: "ocr-paddle-zh",
-        info: ModelInfo {
-            mb: 11,
-            about: "Chinese OCR (PaddleOCR v4)",
-            required: &["PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx"],
-        },
-        allow: &["PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx"],
-    },
-    ModelSpec {
-        key: "zh-translate",
-        repo: "Xenova/opus-mt-zh-en",
-        local: "opus-zh-en",
-        info: ModelInfo {
-            mb: 113,
-            about: "offline ZH to EN translator (Opus-MT)",
-            required: &[
-                "tokenizer.json",
-                "onnx/encoder_model_quantized.onnx",
-                "onnx/decoder_model_merged_quantized.onnx",
-            ],
-        },
-        allow: &[
-            "config.json",
+    allow: &["PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx"],
+};
+
+/// Offline ZH->EN translator (Opus-MT, sumi-translate; D24 fallback).
+pub const ZH_TRANSLATE: ModelSpec = ModelSpec {
+    key: "zh-translate",
+    repo: "Xenova/opus-mt-zh-en",
+    local: "opus-zh-en",
+    info: ModelInfo {
+        mb: 113,
+        about: "offline ZH->EN translator (Opus-MT)",
+        required: &[
             "tokenizer.json",
             "onnx/encoder_model_quantized.onnx",
             "onnx/decoder_model_merged_quantized.onnx",
         ],
     },
-];
+    allow: &[
+        "config.json",
+        "tokenizer.json",
+        "onnx/encoder_model_quantized.onnx",
+        "onnx/decoder_model_merged_quantized.onnx",
+    ],
+};
+
+static SPECS: OnceLock<Vec<&'static ModelSpec>> = OnceLock::new();
+
+/// Every model the CLI knows: the engine's defaults first (D20), then the CLI extras.
+pub fn specs() -> &'static [&'static ModelSpec] {
+    SPECS.get_or_init(|| {
+        eng::SPECS
+            .iter()
+            .copied()
+            .chain([&TRANSLATE, &ZH_OCR, &ZH_TRANSLATE])
+            .collect()
+    })
+}
+
+/// Folder holding the OCR model for `lang` (charspot for ja, Paddle for zh). For ja the small
+/// charspot tier is used when the base model is missing.
+pub fn ocr_dir(models: &Path, lang: &str) -> PathBuf {
+    if lang == "zh" {
+        return models.join(ZH_OCR.local);
+    }
+    if !installed(&eng::OCR_BASE, models) && installed(&eng::OCR_SMALL, models) {
+        return models.join(eng::OCR_SMALL.local);
+    }
+    models.join(eng::OCR_BASE.local)
+}
 
 /// Hugging Face token: `[paths].hf_token` in sumi.toml, else the standard `HF_TOKEN` env var.
 pub fn hf_token() -> Option<String> {
@@ -198,20 +137,22 @@ fn need_for(key: &str, opts: &PipelineOptions) -> (Need, &'static str) {
     let local = opts.backend == "local";
     let zh = opts.lang == "zh";
     match key {
-        "detector" => (Need::Required, "finds bubbles and text"),
-        "inpaint" => (Need::Required, "erases the original text"),
-        "ocr" if !zh => (Need::Required, "reads Japanese dialogue"),
+        "layout-highres" => (Need::Required, "finds text, bubbles, SFX and glyph masks"),
+        "inpaint-lama" => (Need::Required, "erases the original text"),
+        "inpaint-lama-int8" => (
+            Need::Optional,
+            "LaMa fallback picked automatically when free VRAM is tight",
+        ),
+        "ocr-charspot-base" if !zh => (Need::Required, "reads Japanese dialogue"),
+        "ocr-charspot-small" if !zh => (
+            Need::Optional,
+            "smaller OCR used when ocr-charspot-base is missing",
+        ),
+        "ocr-charspot-base" | "ocr-charspot-small" => (Need::Unused, "other source language"),
         "zh-ocr" if zh => (Need::Required, "reads Chinese dialogue"),
+        "zh-ocr" => (Need::Unused, "other source language"),
         "translate" if local && !zh => (Need::Required, "offline Japanese to English translator"),
         "zh-translate" if local && zh => (Need::Required, "offline Chinese to English translator"),
-        "moji-detect" | "baberu-ocr" if opts.sfx => {
-            (Need::Required, "SFX lettering is on (turn SFX off to skip)")
-        }
-        "koharu-layout" if opts.layout_mask || opts.sfx => (
-            Need::Optional,
-            "glyph-accurate text removal; boxes are used without it",
-        ),
-        "ocr" | "zh-ocr" => (Need::Unused, "other source language"),
         "translate" | "zh-translate" if local => (Need::Unused, "other source language"),
         "translate" | "zh-translate" => (Need::Unused, "API translator in use"),
         _ => (Need::Unused, "stage is off"),
@@ -221,9 +162,9 @@ fn need_for(key: &str, opts: &PipelineOptions) -> (Need, &'static str) {
 /// Every model with its need under opts and whether it is installed.
 pub fn status(opts: &PipelineOptions) -> Vec<ModelStatus> {
     let models = crate::config::models_dir();
-    SPECS
+    specs()
         .iter()
-        .map(|spec| {
+        .map(|&spec| {
             let (need, why) = need_for(spec.key, opts);
             ModelStatus {
                 spec,
@@ -239,20 +180,25 @@ pub fn status(opts: &PipelineOptions) -> Vec<ModelStatus> {
 
 /// Keys of required models that are not installed.
 pub fn missing_required(opts: &PipelineOptions) -> Vec<&'static str> {
-    status(opts)
-        .into_iter()
+    let st = status(opts);
+    let small_ocr = st
+        .iter()
+        .any(|m| m.spec.key == "ocr-charspot-small" && m.present);
+    st.into_iter()
         .filter(|m| m.need == Need::Required && !m.present)
+        .filter(|m| !(m.spec.key == "ocr-charspot-base" && small_ocr))
         .map(|m| m.spec.key)
         .collect()
 }
 
 /// CLI: fetch only (by key), or everything the current settings use.
 pub fn download_models(only: &[String], opts: &PipelineOptions) -> Result<()> {
-    for k in only {
-        if !SPECS.iter().any(|s| s.key == k) {
-            let keys: Vec<&str> = SPECS.iter().map(|s| s.key).collect();
-            bail!("unknown model key {k:?}; valid keys: {}", keys.join(", "));
-        }
+    if let Some(k) = only
+        .iter()
+        .find(|k| !specs().iter().any(|s| s.key == k.as_str()))
+    {
+        let keys: Vec<&str> = specs().iter().map(|s| s.key).collect();
+        bail!("unknown model key {k:?}; valid keys: {}", keys.join(", "));
     }
     let models = crate::config::models_dir();
     println!("models -> {}", models.display());
@@ -308,10 +254,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn specs_cover_every_model_dir() {
-        let keys: Vec<&str> = SPECS.iter().map(|s| s.key).collect();
-        assert_eq!(keys.len(), 9);
-        assert!(keys.contains(&"koharu-layout"));
-        assert!(keys.contains(&"baberu-ocr"));
+    fn specs_are_the_engine_set_plus_the_cli_extras() {
+        let keys: Vec<&str> = specs().iter().map(|s| s.key).collect();
+        for k in eng::SPECS.iter().map(|s| s.key) {
+            assert!(keys.contains(&k), "engine model {k} missing");
+        }
+        for k in ["translate", "zh-ocr", "zh-translate"] {
+            assert!(keys.contains(&k), "cli model {k} missing");
+        }
+        let mut uniq = keys.clone();
+        uniq.sort();
+        uniq.dedup();
+        assert_eq!(uniq.len(), keys.len(), "duplicate model keys");
+        for s in specs() {
+            for r in s.info.required {
+                let allowed = s.allow.iter().any(|p| match p.strip_suffix('*') {
+                    Some(pre) => r.starts_with(pre),
+                    None => p == r,
+                });
+                assert!(allowed, "{} requires {r} but does not download it", s.key);
+            }
+        }
+    }
+
+    #[test]
+    fn zh_route_needs_paddle_and_opus_not_charspot_or_fume() {
+        let mut opts = PipelineOptions {
+            lang: "zh".into(),
+            ..Default::default()
+        };
+        let req: Vec<&str> = status(&opts)
+            .into_iter()
+            .filter(|m| m.need == Need::Required)
+            .map(|m| m.spec.key)
+            .collect();
+        assert!(req.contains(&"zh-ocr") && req.contains(&"zh-translate"));
+        assert!(!req.contains(&"ocr-charspot-base") && !req.contains(&"translate"));
+        opts.backend = "openai".into();
+        let req: Vec<&str> = status(&opts)
+            .into_iter()
+            .filter(|m| m.need == Need::Required)
+            .map(|m| m.spec.key)
+            .collect();
+        assert!(!req.contains(&"zh-translate"));
     }
 }

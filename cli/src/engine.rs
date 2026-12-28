@@ -1,0 +1,548 @@
+//! The CLI's front-end to `sumi-engine` (D17/D23: one pipeline). `sumi run`, the TUI, `serve`
+//! and `doctor` / the models dialog all go through the engine: build an [`EngineConfig`] from
+//! `sumi.toml`, load the stages on the GPU queue worker, submit pages and turn the engine's
+//! protocol-shaped events into `<stem>-translated.png` (+ optional clean plate / `<stem>.json`).
+//!
+//! Pages are pipelined: page N+1 is submitted as soon as page N's OCR text is known, so it
+//! carries the depth-1 previous-page context (D19) and overlaps N's post phase (I3c).
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use anyhow::{Context, Result, anyhow};
+use image::RgbImage;
+use serde::Serialize;
+
+use sumi_engine::inpaint::{InpaintKind, InpaintMode};
+use sumi_engine::runtime::RuntimeConfig;
+use sumi_engine::{
+    Block, BlockKind, Engine, EngineConfig, Event, GpuQueue, MemCaps, PageOptions, PageResult,
+    Stage, TranslateConfig,
+};
+
+use crate::config;
+use crate::models;
+use crate::runtime::DevicePref;
+
+const DIALOGUE_FONT: &str = "assets/fonts/anime_ace.ttf";
+const SFX_FONT: &str = "assets/fonts/Bangers-Regular.ttf";
+
+/// Per-page processing options (the CLI flags that the engine honours).
+#[derive(Debug, Clone, Serialize)]
+pub struct PipelineOptions {
+    /// also write the clean plate (`<stem>-03-clean.png`)
+    pub debug: bool,
+    /// also write `<stem>.json` page metadata
+    pub meta: bool,
+    pub backend: String,
+    /// source language: ja (manga) | zh (manhua)
+    pub lang: String,
+    pub uppercase: bool,
+    pub sfx: bool,
+}
+
+impl Default for PipelineOptions {
+    fn default() -> Self {
+        Self {
+            debug: false,
+            meta: false,
+            backend: "local".to_string(),
+            lang: "ja".to_string(),
+            uppercase: true,
+            sfx: true,
+        }
+    }
+}
+
+/// Devices each engine stage actually loaded on.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Devices {
+    pub detect: String,
+    pub ocr: String,
+    pub inpaint: String,
+    pub translate: String,
+}
+
+impl Devices {
+    fn from_engine(list: &[(&'static str, String)]) -> Self {
+        let get = |name: &str| {
+            list.iter()
+                .find(|(k, _)| *k == name)
+                .map_or_else(|| "none".to_string(), |(_, v)| v.clone())
+        };
+        Self {
+            detect: get("detect"),
+            ocr: get("ocr"),
+            inpaint: get("inpaint"),
+            translate: get("translate"),
+        }
+    }
+}
+
+/// Per-stage timings in seconds (engine stage names).
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Timings {
+    pub detect: Option<f64>,
+    pub ocr: Option<f64>,
+    pub translate: Option<f64>,
+    pub inpaint: Option<f64>,
+    pub letter: Option<f64>,
+    pub sfx: Option<f64>,
+    pub post: Option<f64>,
+    pub total: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BlockInfo {
+    pub kind: &'static str,
+    /// `[x, y, w, h]` in source pixels
+    pub rect: [i32; 4],
+    pub text: String,
+    pub translation: String,
+    pub sfx_fallback: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PageInfo {
+    pub input: String,
+    pub output: String,
+    pub size: [u32; 2],
+    pub devices: Devices,
+    pub timings_s: Timings,
+    pub blocks: Vec<BlockInfo>,
+    pub inpaint_model: String,
+    pub patches: u32,
+}
+
+/// Default output directory (`<project>/outputs`).
+pub fn default_out_dir() -> PathBuf {
+    config::project_root().join("outputs")
+}
+
+fn engine_config(opts: &PipelineOptions, pref: DevicePref) -> Result<EngineConfig> {
+    let c = config::get();
+    let root = config::project_root();
+    let models_dir = config::models_dir();
+    let gpu = pref != DevicePref::Cpu;
+    let mut rc = RuntimeConfig::from_root(&root);
+    if let Some(p) = &c.paths.ort_dylib {
+        rc.ort_dylib = p.clone();
+    }
+    if let Some(p) = &c.paths.cudnn_bin {
+        rc.cudnn_bin = Some(p.clone());
+    }
+    if c.runtime.threads > 0 {
+        rc.threads = c.runtime.threads;
+    }
+    rc.cuda = gpu;
+    rc.translate_mem_mb = c.runtime.gpu_mem_mb as usize;
+    let layout = models_dir.join(sumi_engine::models::LAYOUT.local);
+    let inpaint = models_dir.join(sumi_engine::models::INPAINT.local);
+    let fallback = models_dir
+        .join(sumi_engine::models::INPAINT_INT8.local)
+        .join("lama-manga_int8.onnx");
+    Ok(EngineConfig {
+        runtime: rc,
+        gpu,
+        mem: MemCaps::default(),
+        layout_main: layout.join("koharu-layout-highres.onnx"),
+        layout_head: layout.join("koharu-layout-highres-mask-head-fp16.onnx"),
+        ocr_dir: models::ocr_dir(&models_dir, &opts.lang),
+        inpaint: inpaint.join("lama-manga-dynamic.onnx"),
+        inpaint_kind: InpaintKind::Ogkalu,
+        // D20/I3c: whole-page LaMa when VRAM allows, buckets / int8 fallback otherwise
+        inpaint_mode: InpaintMode::Auto,
+        // first page skips CUDA init; never warm the API translator (network/key at load)
+        warm_up: opts.backend == "local",
+        inpaint_fallback: fallback.is_file().then_some(fallback),
+        dialogue_font: root.join(DIALOGUE_FONT),
+        sfx_font: root.join(SFX_FONT),
+        translate: Some(TranslateConfig {
+            backend: opts.backend.clone(),
+            lang: opts.lang.clone(),
+            settings: config::translate_settings(),
+        }),
+    })
+}
+
+/// Page options for the engine (stage subset, source language, casing, context).
+pub fn page_options(opts: &PipelineOptions, previous_source: Vec<String>) -> PageOptions {
+    let stages: Vec<Stage> = Stage::ALL
+        .iter()
+        .copied()
+        .filter(|s| opts.sfx || *s != Stage::Sfx)
+        .collect();
+    PageOptions {
+        stages,
+        source_lang: opts.lang.clone(),
+        uppercase: opts.uppercase,
+        previous_source,
+    }
+}
+
+/// Dialogue source lines of a page: the next page's depth-1 context (D19; same filter as the
+/// engine's own `PageResult::source_lines`).
+fn source_lines(blocks: &[Block], lang: &str) -> Vec<String> {
+    blocks
+        .iter()
+        .filter(|b| b.kind != BlockKind::Sfx)
+        .filter_map(|b| b.source.as_deref())
+        .filter(|s| !s.is_empty() && (lang != "ja" || sumi_text::blocks::has_japanese(s)))
+        .map(str::to_string)
+        .collect()
+}
+
+struct Active {
+    index: usize,
+    rx: Receiver<Event>,
+    t0: Instant,
+}
+
+/// Events of [`EngineHost::run_batch`].
+pub enum BatchEvent<'a> {
+    Start {
+        index: usize,
+        path: &'a Path,
+    },
+    Stage {
+        index: usize,
+        stage: &'static str,
+    },
+    Done {
+        index: usize,
+        path: &'a Path,
+        info: &'a PageInfo,
+        secs: f64,
+    },
+    Failed {
+        index: usize,
+        path: &'a Path,
+        error: String,
+    },
+}
+
+/// A loaded engine behind the single-owner GPU queue (one worker owns every model session).
+pub struct EngineHost {
+    queue: GpuQueue,
+    devices: Devices,
+    pub load_secs: f64,
+    pub pref: DevicePref,
+}
+
+impl EngineHost {
+    /// Start the engine's threads and load every stage (blocks until loaded).
+    pub fn load(opts: &PipelineOptions, pref: DevicePref) -> Result<Self> {
+        anyhow::ensure!(
+            crate::runtime::ort_dll_path().is_some(),
+            "ONNX Runtime not found: put onnxruntime.dll next to sumi.exe (or in runtime/ort/)"
+        );
+        let cfg = engine_config(opts, pref)?;
+        let zh = opts.lang == "zh";
+        let t = Instant::now();
+        let devices = Arc::new(Mutex::new(Vec::new()));
+        let d2 = devices.clone();
+        let queue = GpuQueue::start(16, move || {
+            let engine = if zh {
+                Engine::load_with_ocr(&cfg, move |_rt, _cfg| {
+                    Ok(Box::new(crate::ocr_paddle::EnginePaddle::new(pref)?))
+                })?
+            } else {
+                Engine::load(&cfg)?
+            };
+            *d2.lock().unwrap() = engine.devices.clone();
+            Ok(engine)
+        })
+        .context("loading sumi-engine")?;
+        let load_secs = t.elapsed().as_secs_f64();
+        let list = devices.lock().unwrap().clone();
+        Ok(Self {
+            queue,
+            devices: Devices::from_engine(&list),
+            load_secs,
+            pref,
+        })
+    }
+
+    pub fn devices(&self) -> &Devices {
+        &self.devices
+    }
+
+    /// One-line summary of the devices each stage resolved to.
+    pub fn device_summary(&self) -> String {
+        format!(
+            "device[{}]: detect={} ocr={} inpaint={} translate={}",
+            self.pref.as_str(),
+            self.devices.detect,
+            self.devices.ocr,
+            self.devices.inpaint,
+            self.devices.translate
+        )
+    }
+
+    /// Run one page through the queue and wait for its result.
+    pub fn run_page(&self, image: RgbImage, options: PageOptions) -> Result<PageResult> {
+        let (_, rx) = self
+            .queue
+            .submit(image, options, true)
+            .map_err(|b| anyhow!("engine busy ({} queued)", b.queued))?;
+        let mut done = None;
+        for ev in rx {
+            match ev {
+                Event::Done(r) => done = Some(*r),
+                Event::Failed { stage, message } => {
+                    return Err(anyhow!(
+                        "{}: {message}",
+                        stage.map_or("engine", |s| s.as_str())
+                    ));
+                }
+                _ => {}
+            }
+        }
+        done.ok_or_else(|| anyhow!("engine stopped without a result"))
+    }
+
+    /// Process `pages` in order, pipelining one page ahead: page N+1 is submitted as soon as
+    /// page N's OCR text is known (depth-1 context for N+1, N's post overlaps N+1's GPU phase).
+    /// Emits [`BatchEvent`]s in page order; `cancel` stops new submissions after the current page.
+    pub fn run_batch(
+        &self,
+        pages: &[PathBuf],
+        out_dir: &Path,
+        opts: &PipelineOptions,
+        cancel: &AtomicBool,
+        emit: &mut dyn FnMut(BatchEvent<'_>),
+    ) -> (usize, usize) {
+        let (mut ok, mut failed) = (0usize, 0usize);
+        let mut next = 0usize;
+        let mut cur: Option<Active> = None;
+        let mut upcoming: Option<Active> = None;
+        let mut prev_lines: Vec<String> = Vec::new();
+        loop {
+            if cur.is_none() {
+                if next >= pages.len() || cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let idx = next;
+                next += 1;
+                emit(BatchEvent::Start {
+                    index: idx,
+                    path: &pages[idx],
+                });
+                let img = match image::open(&pages[idx])
+                    .with_context(|| format!("open {}", pages[idx].display()))
+                {
+                    Ok(i) => i.to_rgb8(),
+                    Err(e) => {
+                        failed += 1;
+                        emit(BatchEvent::Failed {
+                            index: idx,
+                            path: &pages[idx],
+                            error: format!("{e:#}"),
+                        });
+                        continue;
+                    }
+                };
+                let opts_page = page_options(opts, std::mem::take(&mut prev_lines));
+                match self.queue.submit(img, opts_page, true) {
+                    Ok((_, rx)) => {
+                        cur = Some(Active {
+                            index: idx,
+                            rx,
+                            t0: Instant::now(),
+                        });
+                    }
+                    Err(b) => {
+                        failed += 1;
+                        emit(BatchEvent::Failed {
+                            index: idx,
+                            path: &pages[idx],
+                            error: format!("engine busy ({} queued)", b.queued),
+                        });
+                        continue;
+                    }
+                }
+            }
+            let active = cur.take().expect("current job");
+            let idx = active.index;
+            let t0 = active.t0;
+            let mut outcome: Option<Result<PageResult, String>> = None;
+            for ev in active.rx {
+                match ev {
+                    Event::Stage(s) => emit(BatchEvent::Stage {
+                        index: idx,
+                        stage: s.as_str(),
+                    }),
+                    Event::Blocks(ref bs) => {
+                        // after OCR every block has a source string: submit the next page now
+                        if upcoming.is_none()
+                            && next < pages.len()
+                            && !cancel.load(Ordering::Relaxed)
+                            && bs.iter().any(|b| b.source.is_some())
+                        {
+                            let lines = source_lines(bs, &opts.lang);
+                            let nidx = next;
+                            let img = match image::open(&pages[nidx])
+                                .with_context(|| format!("open {}", pages[nidx].display()))
+                            {
+                                Ok(i) => i.to_rgb8(),
+                                Err(_) => continue, // retried (and reported) as the current page
+                            };
+                            let page_opts = page_options(opts, lines.clone());
+                            if let Ok((_, rx)) = self.queue.submit(img, page_opts, true) {
+                                next += 1;
+                                prev_lines = lines;
+                                upcoming = Some(Active {
+                                    index: nidx,
+                                    rx,
+                                    t0: Instant::now(),
+                                });
+                            }
+                        }
+                    }
+                    Event::Patch(_) => {}
+                    Event::Done(r) => {
+                        outcome = Some(Ok(*r));
+                        break;
+                    }
+                    Event::Failed { stage, message } => {
+                        outcome = Some(Err(format!(
+                            "{}: {message}",
+                            stage.map_or("engine", |s| s.as_str())
+                        )));
+                        break;
+                    }
+                }
+            }
+            let secs = t0.elapsed().as_secs_f64();
+            match outcome {
+                Some(Ok(res)) => {
+                    prev_lines = res.source_lines.clone();
+                    match save_page(&res, &pages[idx], out_dir, opts, &self.devices) {
+                        Ok(info) => {
+                            ok += 1;
+                            emit(BatchEvent::Done {
+                                index: idx,
+                                path: &pages[idx],
+                                info: &info,
+                                secs,
+                            });
+                        }
+                        Err(e) => {
+                            failed += 1;
+                            emit(BatchEvent::Failed {
+                                index: idx,
+                                path: &pages[idx],
+                                error: format!("{e:#}"),
+                            });
+                        }
+                    }
+                }
+                Some(Err(error)) => {
+                    failed += 1;
+                    emit(BatchEvent::Failed {
+                        index: idx,
+                        path: &pages[idx],
+                        error,
+                    });
+                }
+                None => {
+                    failed += 1;
+                    emit(BatchEvent::Failed {
+                        index: idx,
+                        path: &pages[idx],
+                        error: "engine stopped without a result".into(),
+                    });
+                }
+            }
+            cur = upcoming.take();
+            if let Some(a) = &cur {
+                emit(BatchEvent::Start {
+                    index: a.index,
+                    path: &pages[a.index],
+                });
+            }
+        }
+        (ok, failed)
+    }
+}
+
+/// Write the engine result (`<stem>-translated.png`, optional clean plate and `<stem>.json`)
+/// and build its [`PageInfo`].
+pub fn save_page(
+    res: &PageResult,
+    img_path: &Path,
+    out_dir: &Path,
+    opts: &PipelineOptions,
+    devices: &Devices,
+) -> Result<PageInfo> {
+    std::fs::create_dir_all(out_dir)
+        .with_context(|| format!("creating output dir {}", out_dir.display()))?;
+    let stem = img_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .context("input path has no file stem")?;
+    let final_path = out_dir.join(format!("{stem}-translated.png"));
+    res.image
+        .save(&final_path)
+        .with_context(|| format!("saving {}", final_path.display()))?;
+    if opts.debug {
+        let clean = out_dir.join(format!("{stem}-03-clean.png"));
+        res.plate
+            .save(&clean)
+            .with_context(|| format!("saving {}", clean.display()))?;
+    }
+    let info = page_info(
+        res,
+        img_path.display().to_string(),
+        final_path.display().to_string(),
+        devices,
+    );
+    if opts.meta {
+        let p = out_dir.join(format!("{stem}.json"));
+        std::fs::write(&p, serde_json::to_string_pretty(&info)?)
+            .with_context(|| format!("writing {}", p.display()))?;
+    }
+    Ok(info)
+}
+
+/// Build the serialisable metadata of one engine result.
+pub fn page_info(res: &PageResult, input: String, output: String, devices: &Devices) -> PageInfo {
+    let secs = |k: &str| res.timings_ms.get(k).map(|ms| ms.round() / 1000.0);
+    let timings = Timings {
+        detect: secs("detect"),
+        ocr: secs("ocr"),
+        translate: secs("translate"),
+        inpaint: secs("inpaint"),
+        letter: secs("letter"),
+        sfx: secs("sfx"),
+        post: secs("post"),
+        total: secs("total"),
+    };
+    PageInfo {
+        input,
+        output,
+        size: [res.image.width(), res.image.height()],
+        devices: devices.clone(),
+        timings_s: timings,
+        blocks: res
+            .blocks
+            .iter()
+            .map(|b| BlockInfo {
+                kind: match b.kind {
+                    BlockKind::Dialogue => "dialogue",
+                    BlockKind::Caption => "caption",
+                    BlockKind::Sfx => "sfx",
+                },
+                rect: b.rect,
+                text: b.source.clone().unwrap_or_default(),
+                translation: b.translation.clone().unwrap_or_default(),
+                sfx_fallback: b.sfx_fallback,
+            })
+            .collect(),
+        inpaint_model: res.inpaint_model.to_string(),
+        patches: res.patches,
+    }
+}

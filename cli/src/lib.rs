@@ -7,6 +7,7 @@ pub mod blocks;
 pub mod config;
 pub mod detect;
 pub mod detect_moji;
+pub mod engine;
 pub mod fume;
 pub mod hardware;
 pub mod http;

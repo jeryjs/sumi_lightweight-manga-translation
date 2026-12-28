@@ -39,6 +39,9 @@ impl Ocr for Charspot {
     fn read(&mut self, crop: &RgbImage) -> Result<String> {
         Charspot::read(self, crop)
     }
+    fn device(&self) -> &'static str {
+        self.device.as_str()
+    }
 }
 
 impl Inpaint for Inpainter {
@@ -252,6 +255,19 @@ pub fn pick_inpaint(free: Option<u64>, has_fallback: bool) -> (InpaintKind, Inpa
 impl Engine {
     /// Load every stage. Call on the thread that will own the engine (the GPU queue worker).
     pub fn load(cfg: &EngineConfig) -> Result<Self> {
+        Self::load_with_ocr(cfg, |rt, cfg| {
+            let ocr =
+                Charspot::load(rt, &cfg.ocr_dir, cfg.gpu, cfg.mem.ocr).context("loading OCR")?;
+            Ok(Box::new(ocr))
+        })
+    }
+
+    /// Like [`Engine::load`], but `make_ocr` builds the OCR stage after the runtime is
+    /// initialised, so a host can route OCR by language (D24: charspot for ja, Paddle for zh).
+    pub fn load_with_ocr(
+        cfg: &EngineConfig,
+        make_ocr: impl FnOnce(&Runtime, &EngineConfig) -> Result<Box<dyn Ocr>>,
+    ) -> Result<Self> {
         let (mut inp_path, mut inp_kind, mut inp_mode) =
             (cfg.inpaint.clone(), cfg.inpaint_kind, cfg.inpaint_mode);
         if inp_mode == InpaintMode::Auto {
@@ -274,7 +290,7 @@ impl Engine {
             cfg.mem.layout,
         )
         .context("loading layout")?;
-        let ocr = Charspot::load(&rt, &cfg.ocr_dir, cfg.gpu, cfg.mem.ocr).context("loading OCR")?;
+        let ocr = make_ocr(&rt, cfg)?;
         let mut inp = Inpainter::load(
             &rt,
             &inp_path,
@@ -287,7 +303,7 @@ impl Engine {
         inp.set_mode(inp_mode);
         let mut devices = vec![
             ("detect", layout.device.as_str().to_string()),
-            ("ocr", ocr.device.as_str().to_string()),
+            ("ocr", ocr.device().to_string()),
             ("inpaint", inp.device().as_str().to_string()),
         ];
         let translate: Option<Box<dyn Translate + Send>> = match &cfg.translate {
@@ -306,7 +322,7 @@ impl Engine {
         };
         let mut engine = Engine {
             detect: Box::new(layout),
-            ocr: Box::new(ocr),
+            ocr,
             inpaint: Box::new(inp),
             translate,
             finish: Some(Finisher::new(

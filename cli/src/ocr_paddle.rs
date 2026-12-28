@@ -115,6 +115,39 @@ impl PaddleOcr {
     }
 }
 
+/// Adapter from [`PaddleOcr`] to the engine's OCR stage (D24: zh dialogue OCR). The engine
+/// supplies a 4 px margin around each block (see `Ocr::margin`), as the zh check required.
+pub struct EnginePaddle(pub PaddleOcr);
+
+impl EnginePaddle {
+    pub fn new(pref: DevicePref) -> Result<Self> {
+        Ok(Self(PaddleOcr::new(pref)?))
+    }
+}
+
+impl sumi_engine::pipeline::Ocr for EnginePaddle {
+    fn read(&mut self, crop: &image::RgbImage) -> Result<String> {
+        if crop.width() == 0 || crop.height() == 0 {
+            return Ok(String::new());
+        }
+        let img = RgbImage::new(
+            crop.width() as usize,
+            crop.height() as usize,
+            crop.as_raw().clone(),
+        );
+        let mut out = self.0.recognize_batch(&[img])?;
+        Ok(out.pop().map(|o| o.text).unwrap_or_default())
+    }
+
+    fn device(&self) -> &'static str {
+        self.0.device.as_str()
+    }
+
+    fn margin(&self) -> i32 {
+        4
+    }
+}
+
 /// Dialogue OCR for the configured source language.
 pub enum DialogueOcr {
     Manga(MangaOcr),
