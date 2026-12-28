@@ -7,7 +7,7 @@
   },
   "value": {
     "protocol": 1,
-    "server": "sumi-mock 0.1.0",
+    "server": "sumi-mock 0.2.0",
     "device": "mock",
     "languages": {
       "source": [
@@ -39,6 +39,7 @@
       "sfx"
     ],
     "defaults": {
+      "source_lang": "auto",
       "target_lang": "en",
       "format": "webp",
       "quality": 95
@@ -46,7 +47,13 @@
     "server_fetch": true,
     "context": {
       "default_depth": 1,
-      "max_depth": 8
+      "max_depth": 8,
+      "kinds": [
+        "source"
+      ],
+      "lookahead": 0,
+      "batch": 1,
+      "wait_ms": 0
     },
     "models": {
       "ocr": [
@@ -58,6 +65,8 @@
         "lama-liiesl-int8"
       ]
     },
-    "max_upload_bytes": 52428800
+    "max_upload_bytes": 52428800,
+    "max_wait_s": 60,
+    "max_inline_bytes": 262144
   }
 }

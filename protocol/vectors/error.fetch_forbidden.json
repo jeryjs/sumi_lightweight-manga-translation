@@ -1,7 +1,7 @@
 {
   "def": "error",
   "http": {
-    "status": 502
+    "via": "job_state.error"
   },
   "value": {
     "code": "fetch_forbidden",

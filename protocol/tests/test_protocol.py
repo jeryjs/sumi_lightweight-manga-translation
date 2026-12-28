@@ -2,10 +2,14 @@
 """Protocol kit tests (stdlib only; jsonschema used as a second opinion if installed).
 
     python protocol/tests/test_protocol.py -v
+
+Values are checked with the STRICT validator (every object closed) so typos fail here,
+while the shipped schema stays open for forward compatibility (test_forward_compat).
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import sys
 import threading
@@ -15,9 +19,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from protolib import ROOT, MockProc, Validator, mock_server, sha, test_png, wait_until  # noqa: E402
+from protolib import ROOT, MockProc, Validator, mock_server, sha, test_png  # noqa: E402
 
-VAL = Validator.load()
+VAL = Validator.load(strict=True)
+LENIENT = Validator.load()
 SCHEMA = json.loads((ROOT / "schema" / "v1.json").read_text(encoding="utf-8"))
 try:
     import jsonschema  # type: ignore
@@ -45,6 +50,7 @@ class Vectors(unittest.TestCase):
     def test_every_error_code_has_vector(self):
         names = {f.stem.split(".", 1)[1] for f in (ROOT / "vectors").glob("error.*.json")}
         self.assertEqual(names, set(mock_server.RETRYABLE))
+        self.assertEqual(set(mock_server.RETRYABLE), set(SCHEMA["$defs"]["error_code"]["enum"]))
 
     def test_full_page_transcript_shape(self):
         ev = json.loads((ROOT / "vectors" / "sse.full_page.json").read_text(encoding="utf-8"))["value"]
@@ -55,19 +61,50 @@ class Vectors(unittest.TestCase):
         seqs = [e["data"]["seq"] for e in ev if e["event"] == "patch"]
         self.assertEqual(seqs, list(range(len(seqs))))
         self.assertEqual({e["data"]["layer"] for e in ev if e["event"] == "patch"}, {"plate", "text", "sfx"})
+        # detection boxes go out before OCR starts (early 'blocks')
+        self.assertLess(kinds.index("blocks"), [i for i, e in enumerate(ev)
+                                                if e["event"] == "stage" and e["data"]["stage"] == "ocr"][0])
 
     def test_schema_rejects_bad_values(self):
         bad = [
             ({"code": "busy", "message": "x", "stage": None, "retryable": False, "request_id": "r"}, "error"),
             ({"code": "nope", "message": "x", "stage": None, "retryable": True, "request_id": "r"}, "error"),
+            ({"code": "not_found", "message": "x", "stage": None, "retryable": True, "request_id": "r"}, "error"),
             ({"image": {"sha256": "ABC"}}, "job_create_request"),
             ({"image": {"sha256": "0" * 64, "url": "https://x"}}, "job_create_request"),
+            ({"image": {"sha256": "0" * 64}, "options": {"stages": []}}, "job_create_request"),
             ({"event": "patch", "data": {"seq": 0, "rect": [0, 0, 1], "layer": "plate", "blob": "0" * 64}}, "sse_event"),
             ({"series": "s", "chapter": 1, "chapter_key": "k"}, "position"),
         ]
         for value, d in bad:
             with self.subTest(d=d, value=value):
-                self.assertNotEqual(VAL.errors(value, d), [])
+                self.assertNotEqual(LENIENT.errors(value, d), [])
+
+    def test_cancelled_state_requires_cancelled_code(self):
+        err = {"code": "internal", "message": "x", "stage": None, "retryable": True, "request_id": "r"}
+        st = {"id": "0" * 64, "state": "cancelled", "stage": None, "queue_position": None, "size": None,
+              "result": None, "error": err}
+        self.assertNotEqual(LENIENT.errors(st, "job_state"), [])
+        st["error"] = {**err, "code": "cancelled"}
+        self.assertEqual(LENIENT.errors(st, "job_state"), [])
+
+    def test_forward_compat(self):
+        # unknown fields: accepted by the shipped schema, rejected by strict; 'error' stays closed
+        req = {"image": {"sha256": "0" * 64, "future": 1}, "options": {"new_opt": True}, "x": 1}
+        self.assertEqual(LENIENT.errors(req, "job_create_request"), [])
+        self.assertNotEqual(VAL.errors(req, "job_create_request"), [])
+        err = {"code": "busy", "message": "x", "stage": None, "retryable": True, "request_id": "r", "extra": 1}
+        self.assertNotEqual(LENIENT.errors(err, "error"), [])
+
+
+class Canonical(unittest.TestCase):
+    def test_stage_closure(self):
+        c = mock_server.stage_closure
+        self.assertEqual(c(["letter"]), ["detect", "ocr", "translate", "inpaint", "letter"])
+        self.assertEqual(c(["inpaint"]), ["detect", "inpaint"])
+        self.assertEqual(c(["sfx", "detect"]), ["detect", "ocr", "translate", "inpaint", "sfx"])
+        self.assertEqual(c(["ocr"]), ["detect", "ocr"])
+        self.assertEqual(c(mock_server.STAGES[::-1]), mock_server.STAGES)
 
 
 class Endpoints(unittest.TestCase):
@@ -86,6 +123,10 @@ class Endpoints(unittest.TestCase):
         self.assertEqual(s, 200)
         assert_valid(self, info, "info")
         self.assertEqual(info["protocol"], 1)
+        self.assertEqual(info["stages"], mock_server.STAGES)
+        # P1g defaults
+        self.assertEqual({k: info["context"][k] for k in ("default_depth", "kinds", "lookahead", "batch", "wait_ms")},
+                         {"default_depth": 1, "kinds": ["source"], "lookahead": 0, "batch": 1, "wait_ms": 0})
 
     def test_auth(self):
         for tok in (None, "wrong"):
@@ -112,6 +153,12 @@ class Endpoints(unittest.TestCase):
         s, body, _ = self.m.json("PUT", "/blobs/not-a-sha", raw=b"x")
         self.assertEqual(body["code"], "bad_request")
 
+    def test_put_then_post_without_head(self):
+        # confident client: skip HEAD, PUT (idempotent) then POST
+        data = test_png(70, 70, (4, 4, 4))
+        self.assertEqual(self.m.req("PUT", f"/blobs/{sha(data)}", raw=data)[0], 201)
+        self.assertEqual(self.m.json("POST", "/jobs", {"image": {"sha256": sha(data)}})[0], 201)
+
     def test_job_lifecycle_idempotent_and_sse(self):
         d = self.m.upload(self.page)
         body = {"image": {"sha256": d}, "options": {"format": "png"}}
@@ -120,10 +167,13 @@ class Endpoints(unittest.TestCase):
         self.assertEqual((s1, s2), (201, 200))
         self.assertEqual(c1["id"], c2["id"])
         assert_valid(self, c1, "job_create_response")
-        # option order / defaults don't change the id
-        s3, c3, _ = self.m.json("POST", "/jobs", {"image": {"sha256": d},
-                                                 "options": {"format": "png", "target_lang": "en", "quality": 95}})
-        self.assertEqual(c3["id"], c1["id"])
+        # canonical options: explicit defaults, stage order and implied dependencies don't change the id
+        same = [{"format": "png", "target_lang": "en", "quality": 95, "source_lang": "auto"},
+                {"format": "png", "stages": list(reversed(mock_server.STAGES))},
+                {"format": "png", "stages": ["letter", "sfx"]}]
+        for o in same:
+            with self.subTest(o=o):
+                self.assertEqual(self.m.json("POST", "/jobs", {"image": {"sha256": d}, "options": o})[1]["id"], c1["id"])
         events, ctype, cache = self.m.sse(c1["id"])
         self.assertTrue(ctype.startswith("text/event-stream"))
         self.assertIn("no-cache", cache)
@@ -136,13 +186,34 @@ class Endpoints(unittest.TestCase):
         self.assertEqual(st["state"], "done")
         s, img, _ = self.m.req("GET", f"/blobs/{st['result']}")
         self.assertEqual((s, mock_server.image_size(img)), (200, (400, 600)))
-        # reconnect after done: snapshot then done, patches carried in snapshot
         again, _, _ = self.m.sse(c1["id"])
         self.assertEqual([e["event"] for e in again], ["snapshot", "done"])
         self.assertEqual(len(again[0]["data"]["patches"]), sum(e["event"] == "patch" for e in events))
-        # cached POST returns result immediately
         s, c4, _ = self.m.json("POST", "/jobs", body)
         self.assertEqual((s, c4["state"], c4["result"]), (200, "done", st["result"]))
+
+    def test_stage_subset_runs_only_needed_stages(self):
+        d = self.m.upload(test_png(120, 120, (8, 8, 8)))
+        _, c, _ = self.m.json("POST", "/jobs", {"image": {"sha256": d}, "options": {"stages": ["inpaint"]}})
+        events, _, _ = self.m.sse(c["id"])
+        # the stream may attach mid-detect: the snapshot then carries the stage already started
+        first = events[0]["data"]["stage"]
+        started = ([first] if first else []) + [e["data"]["stage"] for e in events
+                                               if e["event"] == "stage" and e["data"]["queue_position"] == 0]
+        self.assertEqual([s for i, s in enumerate(started) if i == 0 or started[i - 1] != s], ["detect", "inpaint"])
+        self.assertEqual({e["data"]["layer"] for e in events if e["event"] == "patch"}, {"plate"})
+
+    def test_inline_patches(self):
+        d = self.m.upload(test_png(200, 200, (3, 3, 3)))
+        _, c, _ = self.m.json("POST", "/jobs", {"image": {"sha256": d}, "options": {"format": "png"}})
+        events, _, _ = self.m.sse(c["id"], query="?inline=262144")
+        patches = [e["data"] for e in events if e["event"] == "patch"]
+        self.assertTrue(patches)
+        for p in patches:
+            s, blob, _ = self.m.req("GET", f"/blobs/{p['blob']}")
+            self.assertEqual(base64.b64decode(p["data"]), blob)
+        tiny, _, _ = self.m.sse(c["id"], query="?inline=1")  # over the limit: no data, fetch by hash
+        self.assertTrue(all("data" not in p for p in tiny[0]["data"]["patches"]))
 
     def test_force_reruns(self):
         d = self.m.upload(test_png(300, 300, (9, 9, 9)))
@@ -155,14 +226,15 @@ class Endpoints(unittest.TestCase):
         _, st, _ = self.m.json("GET", f"/jobs/{c['id']}?wait=10")
         self.assertEqual(st["state"], "done")
 
-    def test_wait_long_poll_returns_early_and_caps(self):
+    def test_wait_long_poll_returns_early_and_clamps(self):
         d = self.m.upload(test_png(200, 200, (5, 6, 7)))
         _, c, _ = self.m.json("POST", "/jobs", {"image": {"sha256": d}})
         t = time.monotonic()
-        _, st, _ = self.m.json("GET", f"/jobs/{c['id']}?wait=30")
+        _, st, _ = self.m.json("GET", f"/jobs/{c['id']}?wait=3600")  # > max_wait_s: clamped, not rejected
         self.assertEqual(st["state"], "done")
         self.assertLess(time.monotonic() - t, 10)
-        self.assertEqual(self.m.json("GET", f"/jobs/{c['id']}?wait=abc")[1]["code"], "bad_request")
+        for bad in ("abc", "-1", "nan"):
+            self.assertEqual(self.m.json("GET", f"/jobs/{c['id']}?wait={bad}")[1]["code"], "bad_request")
 
     def test_sse_ping(self):
         slow = MockProc("--delay", "1.0", "--ping", "0.2")
@@ -184,27 +256,57 @@ class Endpoints(unittest.TestCase):
             slow.json("POST", "/jobs", body)  # second interested client
             s, st, _ = slow.json("DELETE", f"/jobs/{c['id']}")
             self.assertEqual(s, 200)
-            self.assertNotIn(st["state"], ("failed", "done"))
+            self.assertIn(st["state"], ("queued", "running"))
             s, st, _ = slow.json("DELETE", f"/jobs/{c['id']}")
             assert_valid(self, st, "job_state")
-            self.assertEqual((st["state"], st["error"]["code"]), ("failed", "cancelled"))
-            # cancelled is retryable: POST again re-queues
-            s, again, _ = slow.json("POST", "/jobs", body)
+            self.assertEqual((st["state"], st["error"]["code"]), ("cancelled", "cancelled"))
+            s, again, _ = slow.json("POST", "/jobs", body)  # cancelled: POST re-runs it
+            self.assertEqual(s, 200)
             self.assertIn(again["state"], ("queued", "running"))
         finally:
             slow.stop()
 
+    def test_force_restarts_running_job_and_stream_resnapshots(self):
+        slow = MockProc("--delay", "0.3", "--patch-delay", "0.05")
+        try:
+            d = slow.upload(self.page)
+            body = {"image": {"sha256": d}}
+            _, c, _ = slow.json("POST", "/jobs", body)
+            out = {}
+            t = threading.Thread(target=lambda: out.setdefault("ev", slow.sse(c["id"])[0]))
+            t.start()
+            time.sleep(0.8)  # mid-pipeline
+            s, f, _ = slow.json("POST", "/jobs", {**body, "force": True})
+            self.assertEqual((s, f["id"]), (200, c["id"]))
+            t.join(30)
+            names = [e["event"] for e in out["ev"]]
+            self.assertEqual(names.count("snapshot"), 2, names)
+            second = out["ev"][names.index("snapshot", 1)]["data"]
+            self.assertEqual((second["blocks"], second["patches"]), ([], []))
+            self.assertEqual(names[-1], "done")
+            self.assertEqual(sum(1 for e in out["ev"] if e["event"] == "blocks"), 3 + names[:names.index("snapshot", 1)].count("blocks"))
+        finally:
+            slow.stop()
+
     def test_not_found_and_bad_request(self):
-        self.assertEqual(self.m.json("GET", f"/jobs/{'4' * 64}")[1]["code"], "not_found")
-        self.assertEqual(self.m.json("GET", f"/jobs/{'4' * 64}/events")[1]["code"], "not_found")
-        self.assertEqual(self.m.json("GET", "/v2/info")[1]["code"], "not_found")
+        for path in (f"/jobs/{'4' * 64}", f"/jobs/{'4' * 64}/events", "/v2/info"):
+            s, b, _ = self.m.json("GET", path)
+            self.assertEqual((s, b["code"], b["retryable"]), (404, "not_found", False))
         s, b, _ = self.m.req("POST", "/jobs", raw=b"{not json", headers={"Content-Type": "application/json"})
         self.assertEqual((s, json.loads(b)["code"]), (400, "bad_request"))
         s, b, _ = self.m.json("POST", "/jobs", {"image": {"sha256": "5" * 64}, "context": {"depth": 99}})
         self.assertEqual(b["code"], "bad_request")
-        self.assertEqual(self.m.json("POST", "/jobs", {"image": {"sha256": "6" * 64}})[1]["code"], "blob_missing")
+        s, b, _ = self.m.json("POST", "/jobs", {"image": {"sha256": "6" * 64}})
+        self.assertEqual((s, b["code"]), (409, "blob_missing"))
+
+    def test_unknown_request_fields_accepted(self):
+        d = self.m.upload(test_png(90, 90, (6, 6, 6)))
+        s, c, _ = self.m.json("POST", "/jobs", {"image": {"sha256": d}, "future_field": 1,
+                                                "options": {"future_opt": "x"}})
+        self.assertEqual(s, 201, c)
 
     def test_context_used(self):
+        # P1g default kinds = source only: neighbours are reported as 'source' even when translated
         series, key = sha(b"s"), sha(b"k")
         last = None
         for p in range(3):
@@ -212,25 +314,37 @@ class Endpoints(unittest.TestCase):
             _, c, _ = self.m.json("POST", "/jobs", {"image": {"sha256": d}, "context": {
                 "position": {"series": series, "chapter": 2.0, "chapter_key": key, "page": p}, "depth": 2}})
             _, last, _ = self.m.json("GET", f"/jobs/{c['id']}?wait=10")
-        self.assertEqual([(c["page"], c["kind"]) for c in last["context_used"]], [(1, "translation"), (0, "translation")])
-        # chapter boundary: page 0 of chapter 3 sees the last page of chapter 2
+        self.assertEqual([(c["page"], c["kind"]) for c in last["context_used"]], [(1, "source"), (0, "source")])
         d = self.m.upload(test_png(100, 150, (9, 1, 1)))
         _, c, _ = self.m.json("POST", "/jobs", {"image": {"sha256": d}, "context": {
             "position": {"series": series, "chapter": 3.0, "chapter_key": sha(b"k3"), "page": 0}}})
         _, st, _ = self.m.json("GET", f"/jobs/{c['id']}?wait=10")
-        self.assertEqual(st["context_used"], [{"chapter": 2.0, "page": 2, "kind": "translation"}])
+        self.assertEqual(st["context_used"], [{"chapter": 2.0, "page": 2, "kind": "source"}])
+
+    def test_context_kinds_translation(self):
+        with MockProc("--delay", "0.02", "--context-kinds", "source,translation") as m:
+            series, key = sha(b"s2"), sha(b"k2")
+            for p in range(2):
+                d = m.upload(test_png(100, 150, (p, 2, 2)))
+                _, c, _ = m.json("POST", "/jobs", {"image": {"sha256": d}, "context": {
+                    "position": {"series": series, "chapter": 1.0, "chapter_key": key, "page": p}}})
+                _, st, _ = m.json("GET", f"/jobs/{c['id']}?wait=10")
+            self.assertEqual(st["context_used"], [{"chapter": 1.0, "page": 0, "kind": "translation"}])
 
 
 class _Src(BaseHTTPRequestHandler):
     png = test_png(120, 80)
     seen: list = []
+    delay = 0.0
 
     def log_message(self, *a):
         pass
 
     def do_GET(self):
         _Src.seen.append(self.headers.get("Cookie"))
-        if self.path == "/ok.png":
+        if self.path.startswith("/slow"):
+            time.sleep(_Src.delay)
+        if self.path.endswith(".png"):
             body, s = self.png, 200
         elif self.path == "/text":
             body, s = b"hello", 200
@@ -243,6 +357,17 @@ class _Src(BaseHTTPRequestHandler):
 
 
 class InjectionAndFetch(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.src = ThreadingHTTPServer(("127.0.0.1", 0), _Src)
+        threading.Thread(target=cls.src.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.src.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.src.shutdown()
+        cls.src.server_close()
+
     def test_busy(self):
         with MockProc("--busy") as m:
             d = m.upload(test_png())
@@ -251,11 +376,15 @@ class InjectionAndFetch(unittest.TestCase):
             self.assertTrue(h.get("Retry-After"))
 
     def test_fail_fetch_flags(self):
-        for mode, status in (("forbidden", 502), ("bad_image", 502), ("timeout", 504)):
+        # fetch runs as the job's first stage: POST succeeds, the error arrives in job state / SSE
+        for mode in ("forbidden", "bad_image", "timeout"):
             with self.subTest(mode), MockProc("--fail-fetch", mode) as m:
-                s, body, _ = m.json("POST", "/jobs", {"image": {"url": "https://example.org/x.png"}})
-                assert_valid(self, body, "error")
-                self.assertEqual((s, body["code"], body["stage"]), (status, f"fetch_{mode}", "fetch"))
+                s, c, _ = m.json("POST", "/jobs", {"image": {"url": "https://example.org/x.png"}})
+                self.assertEqual(s, 201)
+                _, st, _ = m.json("GET", f"/jobs/{c['id']}?wait=10")
+                assert_valid(self, st, "job_state")
+                self.assertEqual((st["state"], st["error"]["code"], st["error"]["stage"]),
+                                 ("failed", f"fetch_{mode}", "fetch"))
 
     def test_fail_stage(self):
         with MockProc("--delay", "0.02", "--fail-stage", "ocr") as m:
@@ -264,30 +393,60 @@ class InjectionAndFetch(unittest.TestCase):
             _, st, _ = m.json("GET", f"/jobs/{c['id']}?wait=10")
             self.assertEqual((st["state"], st["error"]["code"], st["error"]["stage"]), ("failed", "internal", "ocr"))
 
-    def test_real_server_fetch(self):
-        src = ThreadingHTTPServer(("127.0.0.1", 0), _Src)
-        threading.Thread(target=src.serve_forever, daemon=True).start()
-        base = f"http://127.0.0.1:{src.server_address[1]}"
+    def test_server_fetch_returns_before_fetch(self):
+        _Src.delay = 0.6
         try:
             with MockProc("--delay", "0.02") as m:
-                s, c, _ = m.json("POST", "/jobs", {"image": {"url": base + "/ok.png", "headers": {"Cookie": "a=b"}}})
-                self.assertEqual(s, 201)
+                t = time.monotonic()
+                s, c, _ = m.json("POST", "/jobs", {"image": {"url": self.base + "/slow/a.png", "headers": {"Cookie": "a=b"}}})
+                post_s = time.monotonic() - t
+                self.assertEqual((s, c["state"]), (201, "running"))
+                self.assertLess(post_s, 0.4, f"POST took {post_s:.3f}s; fetch takes 0.6s")
+                events, _, _ = m.sse(c["id"])  # the stream follows the job through the fetch
+                self.assertEqual(events[0]["data"]["stage"], "fetch")
+                self.assertEqual(events[-1]["event"], "done")
+                for e in events:
+                    assert_valid(self, e, "sse_event")
                 self.assertIn("a=b", _Src.seen)
-                _, st, _ = m.json("GET", f"/jobs/{c['id']}?wait=10")
+                _, st, _ = m.json("GET", f"/jobs/{c['id']}?wait=10")  # URL id still resolves
                 self.assertEqual((st["state"], st["size"]), ("done", [120, 80]))
-                self.assertEqual(m.json("POST", "/jobs", {"image": {"url": base + "/text"}})[1]["code"], "fetch_bad_image")
-                self.assertEqual(m.json("POST", "/jobs", {"image": {"url": base + "/deny"}})[1]["code"], "fetch_forbidden")
-            with MockProc("--no-server-fetch") as m:
-                self.assertEqual(m.json("POST", "/jobs", {"image": {"url": base + "/ok.png"}})[1]["code"], "bad_request")
+                # an upload of the same bytes is the same job, now cached
+                s, up, _ = m.json("POST", "/jobs", {"image": {"sha256": sha(_Src.png)}})
+                self.assertEqual((s, up["id"], up["state"]), (200, st["id"], "done"))
+                # same URL again: no second download, answered from the cache
+                n = len(_Src.seen)
+                s, again, _ = m.json("POST", "/jobs", {"image": {"url": self.base + "/slow/a.png"}})
+                self.assertEqual((s, again["state"], again["id"]), (200, "done", st["id"]))
+                self.assertEqual(len(_Src.seen), n)
         finally:
-            src.shutdown()
-            src.server_close()
+            _Src.delay = 0.0
+
+    def test_server_fetch_errors_and_disabled(self):
+        with MockProc("--delay", "0.02") as m:
+            for path, code in (("/text", "fetch_bad_image"), ("/deny", "fetch_forbidden")):
+                s, c, _ = m.json("POST", "/jobs", {"image": {"url": self.base + path}})
+                self.assertEqual(s, 201)
+                _, st, _ = m.json("GET", f"/jobs/{c['id']}?wait=10")
+                self.assertEqual((st["state"], st["error"]["code"]), ("failed", code))
+        with MockProc("--no-server-fetch") as m:
+            self.assertEqual(m.json("POST", "/jobs", {"image": {"url": self.base + "/ok.png"}})[1]["code"], "bad_request")
 
     def test_too_large(self):
         with MockProc("--max-upload", "100") as m:
             data = test_png()
             s, body, _ = m.json("PUT", f"/blobs/{sha(data)}", raw=data)
             self.assertEqual((s, body["code"]), (413, "too_large"))
+
+    def test_priority_stream_jumps_queue(self):
+        with MockProc("--delay", "0.2") as m:
+            ids = []
+            for i in range(3):
+                d = m.upload(test_png(80, 80, (i, 9, 9)))
+                ids.append(m.json("POST", "/jobs", {"image": {"sha256": d}})[1]["id"])
+            d = m.upload(test_png(80, 80, (7, 7, 7)))
+            _, c, _ = m.json("POST", "/jobs", {"image": {"sha256": d}, "priority": "stream"})
+            _, st, _ = m.json("GET", f"/jobs/{c['id']}")
+            self.assertIn(st["queue_position"], (0, 1), st)  # ahead of the two waiting background jobs
 
 
 if __name__ == "__main__":

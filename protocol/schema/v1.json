@@ -2,73 +2,45 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://sumi.local/protocol/v1.json",
   "title": "Sumi protocol v1",
-  "description": "Every request, response, SSE event and error of docs/PROTOCOL.md. One file, one definition per message under $defs. Schemas are strict (additionalProperties: false) so vectors and the mock catch typos; see protocol/README.md for the forward-compat caveat.",
+  "description": "Every request, response, SSE event and error of docs/PROTOCOL.md, one $defs entry per message. Objects are OPEN (unknown properties allowed, forward-compatible) except 'error', which is closed; required fields stay required. minischema.Validator(strict=True) closes every object for tests, the mock self-check and vector generation.",
   "$defs": {
-    "sha256": {
-      "type": "string",
-      "pattern": "^[0-9a-f]{64}$"
-    },
-    "bcp47": {
-      "type": "string",
-      "pattern": "^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$"
-    },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "bcp47": { "type": "string", "pattern": "^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$" },
+    "base64": { "type": "string", "pattern": "^[A-Za-z0-9+/]*={0,2}$" },
     "stage": {
-      "description": "Toggleable pipeline stage (options.stages, info.stages).",
-      "enum": ["detect", "ocr", "inpaint", "translate", "letter", "sfx"]
+      "description": "Pipeline stage, in run order (PROTOCOL.md 'Stages').",
+      "enum": ["detect", "ocr", "translate", "inpaint", "letter", "sfx"]
     },
     "progress_stage": {
-      "description": "Stage a job is in or failed at. Adds 'fetch' (server-fetch download), which appears in the PROTOCOL.md error example but is not a toggleable stage. null = not started (queued).",
-      "anyOf": [
-        { "$ref": "#/$defs/stage" },
-        { "const": "fetch" },
-        { "type": "null" }
-      ]
+      "description": "Most recent stage started: a pipeline stage, 'fetch' (server-fetch download), or null (nothing started yet / request-level error).",
+      "anyOf": [{ "$ref": "#/$defs/stage" }, { "const": "fetch" }, { "type": "null" }]
     },
-    "job_state_name": {
-      "enum": ["queued", "running", "done", "failed"]
-    },
-    "format": {
-      "enum": ["webp", "jpeg", "png"]
-    },
-    "quality": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 100
-    },
+    "job_state_name": { "enum": ["queued", "running", "done", "failed", "cancelled"] },
+    "format": { "enum": ["webp", "jpeg", "png"] },
+    "quality": { "type": "integer", "minimum": 1, "maximum": 100 },
     "rect": {
       "description": "[x, y, w, h], integer pixels in source-image space.",
-      "type": "array",
-      "items": { "type": "integer", "minimum": 0 },
-      "minItems": 4,
-      "maxItems": 4
+      "type": "array", "items": { "type": "integer", "minimum": 0 }, "minItems": 4, "maxItems": 4
     },
     "size": {
-      "description": "[width, height] of the source image (order assumed, see README ambiguities).",
-      "type": "array",
-      "items": { "type": "integer", "minimum": 1 },
-      "minItems": 2,
-      "maxItems": 2
+      "description": "[width, height] of the source image.",
+      "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 2, "maxItems": 2
     },
     "polygon": {
       "type": "array",
-      "items": {
-        "type": "array",
-        "items": { "type": "integer", "minimum": 0 },
-        "minItems": 2,
-        "maxItems": 2
-      },
+      "items": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "minItems": 2, "maxItems": 2 },
       "minItems": 3
     },
 
     "error_code": {
       "enum": [
-        "unauthorized", "bad_request", "blob_missing", "hash_mismatch", "too_large",
+        "unauthorized", "bad_request", "not_found", "blob_missing", "hash_mismatch", "too_large",
         "unsupported_image", "fetch_forbidden", "fetch_bad_image", "fetch_timeout",
-        "busy", "cancelled", "internal", "not_found"
-      ],
-      "$comment": "not_found is NOT in PROTOCOL.md; needed for unknown job/blob/path 404s (README ambiguity A3)."
+        "busy", "cancelled", "internal"
+      ]
     },
     "error": {
+      "description": "Closed on purpose: clients branch on these fields only.",
       "type": "object",
       "additionalProperties": false,
       "required": ["code", "message", "stage", "retryable", "request_id"],
@@ -81,7 +53,7 @@
       },
       "allOf": [
         {
-          "if": { "properties": { "code": { "enum": ["unauthorized", "bad_request", "too_large", "unsupported_image", "fetch_forbidden", "fetch_bad_image", "not_found"] } } },
+          "if": { "properties": { "code": { "enum": ["unauthorized", "bad_request", "not_found", "too_large", "unsupported_image", "fetch_forbidden", "fetch_bad_image"] } } },
           "then": { "properties": { "retryable": { "const": false } } }
         },
         {
@@ -97,15 +69,13 @@
 
     "info": {
       "type": "object",
-      "additionalProperties": false,
-      "required": ["protocol", "server", "device", "languages", "formats", "stages", "defaults", "server_fetch", "context", "models", "max_upload_bytes"],
+      "required": ["protocol", "server", "device", "languages", "formats", "stages", "defaults", "server_fetch", "context", "models", "max_upload_bytes", "max_wait_s", "max_inline_bytes"],
       "properties": {
         "protocol": { "const": 1 },
         "server": { "type": "string", "minLength": 1 },
         "device": { "type": "string", "minLength": 1 },
         "languages": {
           "type": "object",
-          "additionalProperties": false,
           "required": ["source", "target"],
           "properties": {
             "source": { "type": "array", "items": { "anyOf": [{ "$ref": "#/$defs/bcp47" }, { "const": "auto" }] }, "minItems": 1, "uniqueItems": true },
@@ -113,12 +83,13 @@
           }
         },
         "formats": { "type": "array", "items": { "$ref": "#/$defs/format" }, "minItems": 1, "uniqueItems": true },
-        "stages": { "type": "array", "items": { "$ref": "#/$defs/stage" }, "minItems": 1, "uniqueItems": true },
+        "stages": { "description": "Run order; the order is meaningful.", "type": "array", "items": { "$ref": "#/$defs/stage" }, "minItems": 1, "uniqueItems": true },
         "defaults": {
+          "description": "Values filled into omitted options (canonical options).",
           "type": "object",
-          "additionalProperties": false,
-          "required": ["target_lang", "format", "quality"],
+          "required": ["source_lang", "target_lang", "format", "quality"],
           "properties": {
+            "source_lang": { "anyOf": [{ "$ref": "#/$defs/bcp47" }, { "const": "auto" }] },
             "target_lang": { "$ref": "#/$defs/bcp47" },
             "format": { "$ref": "#/$defs/format" },
             "quality": { "$ref": "#/$defs/quality" }
@@ -126,24 +97,26 @@
         },
         "server_fetch": { "type": "boolean" },
         "context": {
+          "description": "Cross-page context config (server config; defaults from P1g, may be revised by P1g2).",
           "type": "object",
-          "additionalProperties": false,
-          "required": ["default_depth", "max_depth"],
+          "required": ["default_depth", "max_depth", "kinds", "lookahead", "batch", "wait_ms"],
           "properties": {
             "default_depth": { "type": "integer", "minimum": 0 },
-            "max_depth": { "type": "integer", "minimum": 0 }
+            "max_depth": { "type": "integer", "minimum": 0 },
+            "kinds": { "type": "array", "items": { "enum": ["source", "translation"] }, "minItems": 1, "uniqueItems": true },
+            "lookahead": { "type": "integer", "minimum": 0 },
+            "batch": { "type": "integer", "minimum": 1 },
+            "wait_ms": { "type": "integer", "minimum": 0 }
           }
         },
         "models": {
-          "description": "Installed models per stage; a trailing '*' marks the active one (convention read off the PROTOCOL.md example).",
+          "description": "Installed models per stage; a trailing '*' marks the active one.",
           "type": "object",
-          "additionalProperties": {
-            "type": "array",
-            "items": { "type": "string", "pattern": "^[^*]+\\*?$" },
-            "uniqueItems": true
-          }
+          "additionalProperties": { "type": "array", "items": { "type": "string", "pattern": "^[^*]+\\*?$" }, "uniqueItems": true }
         },
-        "max_upload_bytes": { "type": "integer", "minimum": 1 }
+        "max_upload_bytes": { "type": "integer", "minimum": 1 },
+        "max_wait_s": { "type": "number", "minimum": 0 },
+        "max_inline_bytes": { "type": "integer", "minimum": 0 }
       }
     },
 
@@ -151,16 +124,12 @@
       "oneOf": [
         {
           "title": "uploaded blob (D8 default)",
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["sha256"],
+          "type": "object", "required": ["sha256"],
           "properties": { "sha256": { "$ref": "#/$defs/sha256" } }
         },
         {
           "title": "server-fetch (D8 opt-in)",
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["url"],
+          "type": "object", "required": ["url"],
           "properties": {
             "url": { "type": "string", "pattern": "^https?://" },
             "headers": { "type": "object", "additionalProperties": { "type": "string" } }
@@ -170,11 +139,10 @@
     },
     "job_options": {
       "type": "object",
-      "additionalProperties": false,
       "properties": {
         "source_lang": { "anyOf": [{ "$ref": "#/$defs/bcp47" }, { "const": "auto" }] },
         "target_lang": { "$ref": "#/$defs/bcp47" },
-        "stages": { "type": "array", "items": { "$ref": "#/$defs/stage" }, "uniqueItems": true },
+        "stages": { "description": "Any order; dependencies are added (PROTOCOL.md 'Stages').", "type": "array", "items": { "$ref": "#/$defs/stage" }, "minItems": 1, "uniqueItems": true },
         "format": { "$ref": "#/$defs/format" },
         "quality": { "$ref": "#/$defs/quality" },
         "debug_boxes": { "type": "boolean" }
@@ -182,7 +150,6 @@
     },
     "position": {
       "type": "object",
-      "additionalProperties": false,
       "required": ["series", "chapter", "chapter_key", "page"],
       "properties": {
         "series": { "$ref": "#/$defs/sha256" },
@@ -193,7 +160,6 @@
     },
     "job_context": {
       "type": "object",
-      "additionalProperties": false,
       "properties": {
         "position": { "$ref": "#/$defs/position" },
         "depth": { "type": "integer", "minimum": 0 },
@@ -204,18 +170,17 @@
     },
     "job_create_request": {
       "type": "object",
-      "additionalProperties": false,
       "required": ["image"],
       "properties": {
         "image": { "$ref": "#/$defs/image_ref" },
         "options": { "$ref": "#/$defs/job_options" },
         "context": { "$ref": "#/$defs/job_context" },
+        "priority": { "description": "'stream' = a viewer is about to attach; prioritise from now. Not part of the job id.", "enum": ["stream", "background"] },
         "force": { "type": "boolean" }
       }
     },
     "job_create_response": {
       "type": "object",
-      "additionalProperties": false,
       "required": ["id", "state", "result"],
       "properties": {
         "id": { "$ref": "#/$defs/sha256" },
@@ -225,7 +190,6 @@
     },
     "context_used_item": {
       "type": "object",
-      "additionalProperties": false,
       "required": ["chapter", "page", "kind"],
       "properties": {
         "chapter": { "type": "number" },
@@ -235,13 +199,12 @@
     },
     "job_state": {
       "type": "object",
-      "additionalProperties": false,
       "required": ["id", "state", "stage", "queue_position", "size", "result", "error"],
       "properties": {
         "id": { "$ref": "#/$defs/sha256" },
         "state": { "$ref": "#/$defs/job_state_name" },
         "stage": { "$ref": "#/$defs/progress_stage" },
-        "queue_position": { "anyOf": [{ "type": "integer", "minimum": 0 }, { "type": "null" }] },
+        "queue_position": { "description": "n >= 1 waiting in the GPU queue (1 = next), 0 running, null otherwise.", "anyOf": [{ "type": "integer", "minimum": 0 }, { "type": "null" }] },
         "size": { "anyOf": [{ "$ref": "#/$defs/size" }, { "type": "null" }] },
         "result": { "anyOf": [{ "$ref": "#/$defs/sha256" }, { "type": "null" }] },
         "error": { "anyOf": [{ "$ref": "#/$defs/error" }, { "type": "null" }] },
@@ -250,6 +213,7 @@
       "allOf": [
         { "if": { "properties": { "state": { "const": "done" } } }, "then": { "properties": { "result": { "$ref": "#/$defs/sha256" }, "error": { "type": "null" } } } },
         { "if": { "properties": { "state": { "const": "failed" } } }, "then": { "properties": { "result": { "type": "null" }, "error": { "$ref": "#/$defs/error" } } } },
+        { "if": { "properties": { "state": { "const": "cancelled" } } }, "then": { "properties": { "result": { "type": "null" }, "error": { "allOf": [{ "$ref": "#/$defs/error" }, { "properties": { "code": { "const": "cancelled" } } }] } } } },
         { "if": { "properties": { "state": { "enum": ["queued", "running"] } } }, "then": { "properties": { "result": { "type": "null" }, "error": { "type": "null" } } } }
       ]
     },
@@ -257,10 +221,9 @@
     "block_kind": { "enum": ["dialogue", "caption", "sfx"] },
     "block": {
       "type": "object",
-      "additionalProperties": false,
       "required": ["id", "kind", "rect"],
       "properties": {
-        "id": { "type": "integer", "minimum": 0, "$comment": "Integer as sumi-engine serialises it; PROTOCOL.md leaves the type open (README A5)." },
+        "id": { "type": "integer", "minimum": 0, "description": "Unique within a job run; stable across that run's blocks events." },
         "kind": { "$ref": "#/$defs/block_kind" },
         "rect": { "$ref": "#/$defs/rect" },
         "polygon": { "$ref": "#/$defs/polygon" },
@@ -271,23 +234,23 @@
     "layer": { "enum": ["plate", "text", "sfx"] },
     "patch": {
       "type": "object",
-      "additionalProperties": false,
       "required": ["seq", "rect", "layer", "blob"],
       "properties": {
         "seq": { "type": "integer", "minimum": 0 },
         "rect": { "$ref": "#/$defs/rect" },
         "layer": { "$ref": "#/$defs/layer" },
-        "blob": { "$ref": "#/$defs/sha256" }
+        "blob": { "$ref": "#/$defs/sha256" },
+        "data": { "description": "Blob bytes (base64), only when the stream was opened with ?inline=N and the blob is <= N bytes.", "$ref": "#/$defs/base64" }
       }
     },
 
     "sse_snapshot": {
       "type": "object",
-      "additionalProperties": false,
-      "required": ["state", "stage", "size", "blocks", "patches"],
+      "required": ["state", "stage", "queue_position", "size", "blocks", "patches"],
       "properties": {
         "state": { "$ref": "#/$defs/job_state_name" },
         "stage": { "$ref": "#/$defs/progress_stage" },
+        "queue_position": { "anyOf": [{ "type": "integer", "minimum": 0 }, { "type": "null" }] },
         "size": { "anyOf": [{ "$ref": "#/$defs/size" }, { "type": "null" }] },
         "blocks": { "type": "array", "items": { "$ref": "#/$defs/block" } },
         "patches": { "type": "array", "items": { "$ref": "#/$defs/patch" } }
@@ -295,7 +258,6 @@
     },
     "sse_stage": {
       "type": "object",
-      "additionalProperties": false,
       "required": ["stage", "queue_position"],
       "properties": {
         "stage": { "$ref": "#/$defs/progress_stage" },
@@ -303,40 +265,33 @@
       }
     },
     "sse_blocks": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["blocks"],
+      "type": "object", "required": ["blocks"],
       "properties": { "blocks": { "type": "array", "items": { "$ref": "#/$defs/block" } } }
     },
     "sse_patch": { "$ref": "#/$defs/patch" },
     "sse_done": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["result"],
+      "type": "object", "required": ["result"],
       "properties": { "result": { "$ref": "#/$defs/sha256" } }
     },
     "sse_failed": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["error"],
+      "description": "Terminal for state failed AND cancelled (error.code tells which).",
+      "type": "object", "required": ["error"],
       "properties": { "error": { "$ref": "#/$defs/error" } }
     },
     "sse_event": {
-      "description": "One parsed SSE event: the 'event:' name and the JSON of its 'data:' lines.",
+      "description": "One parsed SSE event (known names only; clients ignore unknown event names).",
       "oneOf": [
-        { "type": "object", "additionalProperties": false, "required": ["event", "data"], "properties": { "event": { "const": "snapshot" }, "data": { "$ref": "#/$defs/sse_snapshot" } } },
-        { "type": "object", "additionalProperties": false, "required": ["event", "data"], "properties": { "event": { "const": "stage" }, "data": { "$ref": "#/$defs/sse_stage" } } },
-        { "type": "object", "additionalProperties": false, "required": ["event", "data"], "properties": { "event": { "const": "blocks" }, "data": { "$ref": "#/$defs/sse_blocks" } } },
-        { "type": "object", "additionalProperties": false, "required": ["event", "data"], "properties": { "event": { "const": "patch" }, "data": { "$ref": "#/$defs/sse_patch" } } },
-        { "type": "object", "additionalProperties": false, "required": ["event", "data"], "properties": { "event": { "const": "done" }, "data": { "$ref": "#/$defs/sse_done" } } },
-        { "type": "object", "additionalProperties": false, "required": ["event", "data"], "properties": { "event": { "const": "failed" }, "data": { "$ref": "#/$defs/sse_failed" } } }
+        { "type": "object", "required": ["event", "data"], "properties": { "event": { "const": "snapshot" }, "data": { "$ref": "#/$defs/sse_snapshot" } } },
+        { "type": "object", "required": ["event", "data"], "properties": { "event": { "const": "stage" }, "data": { "$ref": "#/$defs/sse_stage" } } },
+        { "type": "object", "required": ["event", "data"], "properties": { "event": { "const": "blocks" }, "data": { "$ref": "#/$defs/sse_blocks" } } },
+        { "type": "object", "required": ["event", "data"], "properties": { "event": { "const": "patch" }, "data": { "$ref": "#/$defs/sse_patch" } } },
+        { "type": "object", "required": ["event", "data"], "properties": { "event": { "const": "done" }, "data": { "$ref": "#/$defs/sse_done" } } },
+        { "type": "object", "required": ["event", "data"], "properties": { "event": { "const": "failed" }, "data": { "$ref": "#/$defs/sse_failed" } } }
       ]
     },
     "sse_transcript": {
-      "description": "A whole stream: snapshot first, terminal done/failed last (ordering checked by tests, not expressible here).",
-      "type": "array",
-      "items": { "$ref": "#/$defs/sse_event" },
-      "minItems": 2
+      "description": "A whole stream: snapshot first, terminal done/failed last (ordering checked by tests).",
+      "type": "array", "items": { "$ref": "#/$defs/sse_event" }, "minItems": 2
     }
   }
 }

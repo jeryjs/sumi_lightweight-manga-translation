@@ -4,6 +4,10 @@ Supports exactly the keywords the schema uses: $ref (local '#/...'), type, enum,
 pattern, minLength, minimum, maximum, minItems, maxItems, items, uniqueItems, required,
 properties, additionalProperties, anyOf, oneOf, allOf, if/then. Anything else raises,
 so a schema edit that needs a new keyword fails loudly instead of being ignored.
+
+The schema is lenient (unknown properties allowed, forward-compatible; only 'error' is
+closed). strict=True closes every object that has 'type: object' + 'properties' and no
+'additionalProperties' -- the opt-in used by tests, the mock self-check and gen_vectors.
 """
 
 from __future__ import annotations
@@ -39,14 +43,34 @@ def _eq(a, b) -> bool:
     return a == b
 
 
+def close_objects(node):
+    """Copy of a schema with every open 'type: object' + 'properties' node closed (strict mode)."""
+    if isinstance(node, dict):
+        out = {}
+        for k, v in node.items():
+            if k in ("const", "enum"):
+                out[k] = v
+            elif k in ("properties", "$defs"):
+                out[k] = {name: close_objects(sub) for name, sub in v.items()}
+            else:
+                out[k] = close_objects(v)
+        if out.get("type") == "object" and "properties" in out and "additionalProperties" not in out:
+            out["additionalProperties"] = False
+        return out
+    if isinstance(node, list):
+        return [close_objects(x) for x in node]
+    return node
+
+
 class Validator:
-    def __init__(self, root: dict):
-        self.root = root
-        self._check_keywords(root)
+    def __init__(self, root: dict, strict: bool = False):
+        self.strict = strict
+        self.root = close_objects(root) if strict else root
+        self._check_keywords(self.root)
 
     @classmethod
-    def load(cls, path: Path = SCHEMA_PATH) -> "Validator":
-        return cls(json.loads(path.read_text(encoding="utf-8")))
+    def load(cls, path: Path = SCHEMA_PATH, strict: bool = False) -> "Validator":
+        return cls(json.loads(path.read_text(encoding="utf-8")), strict=strict)
 
     def _check_keywords(self, node):
         if isinstance(node, dict):

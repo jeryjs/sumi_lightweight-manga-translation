@@ -7,8 +7,8 @@
   },
   "value": {
     "id": "8943e048d79b4d2651c97d25749cca148db207241e2b606df07474b769a02624",
-    "state": "failed",
-    "stage": "detect",
+    "state": "cancelled",
+    "stage": "translate",
     "queue_position": null,
     "size": [
       400,
@@ -18,7 +18,7 @@
     "error": {
       "code": "cancelled",
       "message": "cancelled by client",
-      "stage": "detect",
+      "stage": "translate",
       "retryable": true,
       "request_id": "req-0001"
     }

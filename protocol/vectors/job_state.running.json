@@ -8,7 +8,7 @@
   "value": {
     "id": "8943e048d79b4d2651c97d25749cca148db207241e2b606df07474b769a02624",
     "state": "running",
-    "stage": "detect",
+    "stage": "translate",
     "queue_position": 0,
     "size": [
       400,

@@ -35,7 +35,7 @@ def main():
     OUT.mkdir(exist_ok=True)
     for old in OUT.glob("*.json"):
         old.unlink()
-    val = Validator.load()
+    val = Validator.load(strict=True)
     written = []
 
     def put(name, definition, value, http=None, synthetic=False):
@@ -61,7 +61,7 @@ def main():
         req = {
             "image": {"sha256": d},
             "options": {"source_lang": "ja", "target_lang": "en",
-                        "stages": ["detect", "ocr", "inpaint", "translate", "letter", "sfx"],
+                        "stages": ["detect", "ocr", "translate", "inpaint", "letter", "sfx"],
                         "format": "png", "quality": 95, "debug_boxes": False},
             "context": {"position": {"series": SERIES, "chapter": 101.0, "chapter_key": CH_KEY, "page": 3},
                         "depth": 1, "client": "tachiyomisy/1.13", "source_id": "1234567890", "manga": "Example"},
@@ -117,9 +117,15 @@ def main():
         s, body, _ = m.json("PUT", f"/blobs/{sha(page)}", raw=page)
         put("error.too_large", "error", body, {"status": s})
     for mode in ("forbidden", "bad_image", "timeout"):
+        # fetch is the job's first stage: POST answers 201 at once, the error arrives in job state / SSE
         with MockProc("--fail-fetch", mode) as m:
-            s, body, _ = m.json("POST", "/jobs", {"image": {"url": "https://example.org/p.webp"}})
-            put(f"error.fetch_{mode}", "error", body, {"status": s})
+            s, c, _ = m.json("POST", "/jobs", {"image": {"url": "https://example.org/p.webp"}})
+            assert s == 201, (s, c)
+            if mode == "forbidden":
+                put("job_create_response.server_fetch", "job_create_response", c,
+                    {"method": "POST", "path": "/v1/jobs", "status": s})
+            _, st, _ = m.json("GET", f"/jobs/{c['id']}?wait=10")
+            put(f"error.fetch_{mode}", "error", st["error"], {"via": "job_state.error"})
     with MockProc("--delay", "0.05", "--fail-stage", "inpaint", "--fail-code", "internal") as m:
         d = m.upload(page)
         s, c, _ = m.json("POST", "/jobs", {"image": {"sha256": d}})

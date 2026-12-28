@@ -1,0 +1,13 @@
+{
+  "def": "job_create_response",
+  "http": {
+    "method": "POST",
+    "path": "/v1/jobs",
+    "status": 201
+  },
+  "value": {
+    "id": "b257dca314e6cbbcebcd70e31f1fa1026e48bdf8f434ea81594cafdf8e910ad1",
+    "state": "running",
+    "result": null
+  }
+}

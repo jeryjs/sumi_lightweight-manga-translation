@@ -10,20 +10,14 @@
       "event": "snapshot",
       "data": {
         "state": "running",
-        "stage": null,
+        "stage": "detect",
+        "queue_position": 0,
         "size": [
           400,
           600
         ],
         "blocks": [],
         "patches": []
-      }
-    },
-    {
-      "event": "stage",
-      "data": {
-        "stage": "detect",
-        "queue_position": 0
       }
     },
     {

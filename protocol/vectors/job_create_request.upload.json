@@ -14,8 +14,8 @@
       "stages": [
         "detect",
         "ocr",
-        "inpaint",
         "translate",
+        "inpaint",
         "letter",
         "sfx"
       ],

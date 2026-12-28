@@ -1,7 +1,7 @@
 {
   "def": "error",
   "http": {
-    "status": 504
+    "via": "job_state.error"
   },
   "value": {
     "code": "fetch_timeout",

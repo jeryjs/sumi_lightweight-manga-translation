@@ -83,9 +83,10 @@ class MockProc:
             assert s in (200, 201), s
         return d
 
-    def sse(self, job_id: str, *, stop_after=None, timeout=30, keep_comments=False):
+    def sse(self, job_id: str, *, query="", stop_after=None, timeout=30, keep_comments=False):
         """Read a job's SSE stream; returns list of {'event','data'} (and ':comment' strings if asked)."""
-        r = urllib.request.Request(f"{self.base}/jobs/{job_id}/events", headers={"Authorization": f"Bearer {self.token}"})
+        r = urllib.request.Request(f"{self.base}/jobs/{job_id}/events{query}",
+                                   headers={"Authorization": f"Bearer {self.token}"})
         out, name, data = [], None, []
         with urllib.request.urlopen(r, timeout=timeout) as resp:
             ctype = resp.headers.get("Content-Type", "")

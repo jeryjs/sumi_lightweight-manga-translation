@@ -6,12 +6,13 @@ Implements every endpoint of docs/PROTOCOL.md with a fake, timed pipeline:
     python protocol/mock/mock_server.py --port 8765 --token dev --delay 0.25
 
 Prints `LISTENING http://HOST:PORT` once bound (port 0 = ephemeral).
-Choices the spec leaves open are listed in protocol/README.md ("Mock choices").
+Mock-only behaviour (fake content, flags, error injection) is listed in protocol/README.md.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import hmac
 import io
@@ -39,22 +40,28 @@ except ImportError:  # pragma: no cover - exercised with --no-pil
     HAVE_PIL = False
 
 PROTOCOL = 1
-SERVER = "sumi-mock 0.1.0"
+SERVER = "sumi-mock 0.2.0"
 ENGINE_VERSION = "mock-1"
-# Run order (sumi-engine: translate before inpaint, so only translated blocks are erased).
+# Run order (PROTOCOL.md "Stages"): translate before inpaint, so only translated blocks are erased.
 STAGES = ["detect", "ocr", "translate", "inpaint", "letter", "sfx"]
-TERMINAL = ("done", "failed")
+# Requesting a stage adds its dependencies (PROTOCOL.md "Stages").
+DEPS = {
+    "detect": [], "ocr": ["detect"], "translate": ["ocr"], "inpaint": ["detect"],
+    "letter": ["translate", "inpaint"], "sfx": ["translate", "inpaint"],
+}
+TERMINAL = ("done", "failed", "cancelled")
 RETRYABLE = {
-    "unauthorized": False, "bad_request": False, "blob_missing": True, "hash_mismatch": True,
-    "too_large": False, "unsupported_image": False, "fetch_forbidden": False,
-    "fetch_bad_image": False, "fetch_timeout": True, "busy": True, "cancelled": True,
-    "internal": True, "not_found": False,
+    "unauthorized": False, "bad_request": False, "not_found": False, "blob_missing": True,
+    "hash_mismatch": True, "too_large": False, "unsupported_image": False, "fetch_forbidden": False,
+    "fetch_bad_image": False, "fetch_timeout": True, "busy": True, "cancelled": True, "internal": True,
 }
+# PROTOCOL.md "Errors". cancelled and fetch_* only reach clients inside job state / SSE 'failed'.
 HTTP_STATUS = {
-    "unauthorized": 401, "bad_request": 400, "blob_missing": 409, "hash_mismatch": 400,
+    "unauthorized": 401, "bad_request": 400, "not_found": 404, "blob_missing": 409, "hash_mismatch": 400,
     "too_large": 413, "unsupported_image": 415, "fetch_forbidden": 502, "fetch_bad_image": 502,
-    "fetch_timeout": 504, "busy": 503, "cancelled": 409, "internal": 500, "not_found": 404,
+    "fetch_timeout": 504, "busy": 503, "cancelled": 409, "internal": 500,
 }
+INLINE_MAX = 256 * 1024
 SHA_RE_LEN = 64
 HEX = set("0123456789abcdef")
 
@@ -65,6 +72,17 @@ def is_sha(s: str) -> bool:
 
 def sha256(b: bytes) -> str:
     return hashlib.sha256(b).hexdigest()
+
+
+def stage_closure(given) -> list:
+    """Requested stages plus their dependencies, in run order."""
+    need, todo = set(), list(given)
+    while todo:
+        s = todo.pop()
+        if s not in need:
+            need.add(s)
+            todo += DEPS[s]
+    return [s for s in STAGES if s in need]
 
 
 # ---------------------------------------------------------------- images (stdlib)
@@ -233,10 +251,15 @@ class Abort(Exception):
 
 
 class Job:
-    def __init__(self, job_id: str, image_sha: str, size, opts: dict):
-        self.id, self.image_sha, self.size, self.opts = job_id, image_sha, list(size), opts
+    def __init__(self, job_id: str, image_sha, size, opts: dict):
+        self.id, self.image_sha, self.opts = job_id, image_sha, opts
+        self.size = list(size) if size else None
         self.position = None
         self.depth = None
+        self.url = None          # server fetch: source URL (request headers are never stored)
+        self.forward = None      # server fetch resolved to an already known image job
+        self.force = False       # server fetch: force the image job once fetched
+        self.watch_until = 0.0   # priority "stream" hint
         self.gen = 0
         self.seq_enqueued = 0
         self.refs = 0
@@ -266,7 +289,7 @@ class Job:
 
     def snapshot(self) -> dict:
         return {
-            "state": self.state, "stage": self.stage, "size": self.size,
+            "state": self.state, "stage": self.stage, "queue_position": self.queue_position, "size": self.size,
             "blocks": json.loads(json.dumps(self.blocks)), "patches": list(self.patches),
         }
 
@@ -276,13 +299,15 @@ class Mock:
         self.args = args
         self.cond = threading.Condition()
         self.blobs: dict[str, bytes] = {}
-        self.jobs: dict[str, Job] = {}
+        self.jobs: dict[str, Job] = {}      # image job id -> job
+        self.aliases: dict[str, Job] = {}   # server-fetch (URL) job id -> fetch job
         self.pending: list[Job] = []
         self.enqueue_counter = 0
         # cross-page index: (series, chapter_key, page) -> job id; (series, chapter_key) -> chapter
         self.page_index: dict[tuple, str] = {}
         self.chapters: dict[tuple, float] = {}
-        self.validator = Validator.load()
+        self.validator = Validator.load()            # incoming requests: lenient (forward-compatible)
+        self.strict = Validator.load(strict=True)    # --self-check of our own output: strict
         self.info = {
             "protocol": PROTOCOL,
             "server": SERVER,
@@ -290,11 +315,14 @@ class Mock:
             "languages": {"source": ["ja", "zh", "ko", "en"], "target": ["en", "es", "fr", "de", "pt-BR", "id"]},
             "formats": ["webp", "jpeg", "png"],
             "stages": list(STAGES),
-            "defaults": {"target_lang": "en", "format": "webp", "quality": 95},
+            "defaults": {"source_lang": "auto", "target_lang": "en", "format": "webp", "quality": 95},
             "server_fetch": not args.no_server_fetch,
-            "context": {"default_depth": 1, "max_depth": 8},
+            "context": {"default_depth": 1, "max_depth": 8, "kinds": list(args.context_kinds),
+                        "lookahead": 0, "batch": 1, "wait_ms": 0},
             "models": {"ocr": ["charspot-v2-base*", "hayai-v2.7"], "inpaint": ["lama-ogkalu*", "lama-liiesl-int8"]},
             "max_upload_bytes": args.max_upload,
+            "max_wait_s": args.wait_max,
+            "max_inline_bytes": INLINE_MAX,
         }
         for _ in range(args.workers):
             threading.Thread(target=self.worker, daemon=True).start()
@@ -302,9 +330,20 @@ class Mock:
     # ---- self-check of outgoing payloads
     def check(self, value, definition: str):
         if self.args.self_check:
-            errs = self.validator.errors(value, definition)
+            errs = self.strict.errors(value, definition)
             if errs:
                 print(f"SELF-CHECK {definition}: {errs[:3]}", file=sys.stderr, flush=True)
+
+    # ---- lookup (call with self.cond held)
+    @staticmethod
+    def resolve(job: Job) -> Job:
+        while job.forward is not None:
+            job = job.forward
+        return job
+
+    def lookup(self, job_id: str):
+        job = self.jobs.get(job_id) or self.aliases.get(job_id)
+        return self.resolve(job) if job else None
 
     # ---- events (call with self.cond held)
     def emit(self, job: Job, name: str, data: dict):
@@ -312,21 +351,40 @@ class Mock:
         job.events.append((name, data))
         self.cond.notify_all()
 
+    @staticmethod
+    def terminal_event(job: Job):
+        if job.state == "done":
+            return ("done", {"result": job.result})
+        if job.state in ("failed", "cancelled"):
+            return ("failed", {"error": job.error})
+        return None
+
+    def order_key(self, j: Job):
+        watched = j.subscribers > 0 or j.watch_until > time.monotonic()
+        return (0 if watched else 1, j.seq_enqueued)
+
     def requeue_positions(self):
-        self.pending.sort(key=lambda j: (0 if j.subscribers > 0 else 1, j.seq_enqueued))
+        self.pending.sort(key=self.order_key)
         for i, j in enumerate(self.pending):
             if j.queue_position != i + 1:
                 j.queue_position = i + 1
-                self.emit(j, "stage", {"stage": None, "queue_position": i + 1})
+                self.emit(j, "stage", {"stage": j.stage, "queue_position": i + 1})
 
-    def enqueue(self, job: Job, request_id: str):
+    def admit(self):
         if self.args.busy or len(self.pending) >= self.args.queue_max:
             raise ApiError("busy", "queue full", headers={"Retry-After": str(self.args.retry_after)})
-        job.reset(request_id)
-        self.enqueue_counter += 1
-        job.seq_enqueued = self.enqueue_counter
-        self.pending.append(job)
+
+    def enqueue(self, job: Job, request_id: str, reset: bool = True):
+        """(Re)start a run. A job that is already waiting keeps its place in the queue."""
+        if reset:
+            job.reset(request_id)  # new gen: a running worker aborts, open streams re-snapshot
+        if job not in self.pending:
+            self.enqueue_counter += 1
+            job.seq_enqueued = self.enqueue_counter
+            self.pending.append(job)
+        job.queue_position = None
         self.requeue_positions()
+        self.cond.notify_all()
 
     # ---- worker
     def worker(self):
@@ -334,7 +392,7 @@ class Mock:
             with self.cond:
                 while not self.pending:
                     self.cond.wait()
-                self.pending.sort(key=lambda j: (0 if j.subscribers > 0 else 1, j.seq_enqueued))
+                self.pending.sort(key=self.order_key)
                 job = self.pending.pop(0)
                 job.state, job.queue_position = "running", 0
                 gen = job.gen
@@ -353,8 +411,8 @@ class Mock:
                     if job.gen == gen and job.state not in TERMINAL:
                         self.fail(job, "internal", f"{type(e).__name__}: {e}", job.stage)
 
-    def fail(self, job: Job, code: str, message: str, stage):
-        job.state, job.queue_position = "failed", None
+    def fail(self, job: Job, code: str, message: str, stage, state: str = "failed"):
+        job.state, job.queue_position = state, None
         job.error = error_obj(code, message, stage, job.request_id or uuid.uuid4().hex)
         if job in self.pending:
             self.pending.remove(job)
@@ -376,44 +434,53 @@ class Mock:
         stages = job.opts["stages"]
         w, h = job.size
 
+        def live():
+            if job.gen != gen or job.state in TERMINAL:
+                raise Abort()
+
         def stage(name: str):
-            self.pause(job, gen, a.delay)
+            # 'stage' is sent when the stage STARTS; the pause is its work
             with self.cond:
-                if job.gen != gen or job.state in TERMINAL:
-                    raise Abort()
+                live()
                 if a.fail_stage == name:
                     raise ApiError(a.fail_code, f"injected failure at {name}", stage=name)
                 job.stage = name
                 self.emit(job, "stage", {"stage": name, "queue_position": 0})
+            self.pause(job, gen, a.delay)
 
-        def publish_blocks():
+        def finish(mutate):
+            # blocks go out as soon as a stage's result exists, before the next stage starts
             with self.cond:
-                if job.gen != gen:
-                    raise Abort()
+                live()
+                mutate()
                 self.emit(job, "blocks", {"blocks": json.loads(json.dumps(job.blocks))})
 
-        if "detect" in stages:
-            stage("detect")
+        def detected():
             job.blocks = fake_blocks(w, h)
-            self.pause(job, gen, a.delay)
-            publish_blocks()
-        if "ocr" in stages and job.blocks:
-            stage("ocr")
+
+        def ocred():
             for b in job.blocks:
                 b["source"] = BLOCK_SPECS[b["id"]][5]
-            self.pause(job, gen, a.delay)
-            publish_blocks()
-        if "translate" in stages and job.blocks:
-            stage("translate")
-            with self.cond:
-                job.context_used = self.context_for(job)
+
+        def translated_():
+            job.context_used = self.context_for(job)
             for b in job.blocks:
                 if "source" in b:
                     b["translation"] = BLOCK_SPECS[b["id"]][6]
-            self.pause(job, gen, a.delay)
-            publish_blocks()
+
+        if "detect" in stages:
+            stage("detect")
+            finish(detected)
+        if "ocr" in stages:
+            stage("ocr")
+            finish(ocred)
+        if "translate" in stages:
+            stage("translate")
+            finish(translated_)
 
         translated = [b for b in job.blocks if "translation" in b]
+        # without translate, inpaint erases every detected block (text-removal mode)
+        erase = translated if "translate" in stages else list(job.blocks)
 
         def patch(block: dict, layer: str):
             self.pause(job, gen, a.patch_delay)
@@ -421,36 +488,33 @@ class Mock:
             data = encode(c, job.opts["format"], job.opts["quality"])
             blob = sha256(data)
             with self.cond:
-                if job.gen != gen or job.state in TERMINAL:
-                    raise Abort()
+                live()
                 self.blobs[blob] = data
                 p = {"seq": len(job.patches), "rect": list(block["rect"]), "layer": layer, "blob": blob}
                 job.patches.append(p)
                 job.canvases.append((block["rect"], c))
                 self.emit(job, "patch", p)
 
-        if "inpaint" in stages and translated:
+        if "inpaint" in stages:
             stage("inpaint")
-            for b in translated:
+            for b in erase:
                 if b["kind"] != "sfx" or "sfx" in stages:
                     patch(b, "plate")
-        if "letter" in stages and translated:
+        if "letter" in stages:
             stage("letter")
             for b in translated:
                 if b["kind"] != "sfx":
                     patch(b, "text")
-        if "sfx" in stages and translated:
+        if "sfx" in stages:
             stage("sfx")
             for b in translated:
                 if b["kind"] == "sfx":
                     patch(b, "sfx")
 
-        self.pause(job, gen, a.delay)
         data = self.render_result(job)
         blob = sha256(data)
         with self.cond:
-            if job.gen != gen or job.state in TERMINAL:
-                raise Abort()
+            live()
             self.blobs[blob] = data
             job.state, job.result, job.queue_position = "done", blob, None
             self.emit(job, "done", {"result": blob})
@@ -505,9 +569,10 @@ class Mock:
         pages = [p for (s, kk, p) in self.page_index if s == series and kk == key]
         return best, key, max(pages)
 
-    def context_for(self, job: Job) -> list[dict]:
+    def context_for(self, job: Job) -> list:
         pos = job.position
-        depth = job.depth if job.depth is not None else self.info["context"]["default_depth"]
+        cfg = self.info["context"]
+        depth = job.depth if job.depth is not None else cfg["default_depth"]
         if not pos or depth <= 0:
             return []
         out, cur = [], (pos["chapter"], pos["chapter_key"], pos["page"])
@@ -518,12 +583,12 @@ class Mock:
             other = self.jobs.get(self.page_index.get((pos["series"], cur[1], cur[2]), ""))
             if other is None or other is job:
                 continue
-            if any("translation" in b for b in other.blocks):
+            if "translation" in cfg["kinds"] and any("translation" in b for b in other.blocks):
                 kind = "translation"
             elif any("source" in b for b in other.blocks):
                 kind = "source"
             else:
-                continue  # never seen -> skipped
+                continue  # never seen / not OCR'd yet -> skipped (context_wait_ms = 0: no waiting)
             out.append({"chapter": cur[0], "page": cur[2], "kind": kind})
         return out
 
@@ -532,9 +597,9 @@ class Mock:
         d = self.info["defaults"]
         given = o.get("stages")
         opts = {
-            "source_lang": o.get("source_lang", "auto"),
+            "source_lang": o.get("source_lang", d["source_lang"]),
             "target_lang": o.get("target_lang", d["target_lang"]),
-            "stages": list(STAGES) if given is None else [s for s in STAGES if s in given],
+            "stages": list(STAGES) if given is None else stage_closure(given),
             "format": o.get("format", d["format"]),
             "quality": o.get("quality", d["quality"]),
             "debug_boxes": bool(o.get("debug_boxes", False)),
@@ -545,6 +610,16 @@ class Mock:
         if opts["target_lang"] not in langs["target"]:
             raise ApiError("bad_request", f"unsupported target_lang {opts['target_lang']}")
         return opts
+
+    @staticmethod
+    def canon(opts: dict) -> str:
+        return json.dumps(opts, sort_keys=True, separators=(",", ":"))
+
+    def job_id(self, image_sha: str, opts: dict) -> str:
+        return sha256(f"{image_sha}\n{self.canon(opts)}\n{ENGINE_VERSION}".encode())
+
+    def url_job_id(self, url: str, opts: dict) -> str:
+        return sha256(f"url\n{url}\n{self.canon(opts)}\n{ENGINE_VERSION}".encode())
 
     def fetch(self, url: str, headers: dict) -> bytes:
         a = self.args
@@ -566,6 +641,18 @@ class Mock:
             raise ApiError("fetch_bad_image", "fetched bytes are not a decodable image", stage="fetch")
         return data
 
+    @staticmethod
+    def apply_ctx(job: Job, ctx: dict):
+        if "position" in ctx:
+            job.position = ctx["position"]
+        if "depth" in ctx:
+            job.depth = ctx["depth"]
+
+    def hold_priority(self, job: Job, stream: bool):
+        if stream:
+            job.watch_until = time.monotonic() + self.args.priority_hold
+            self.requeue_positions()
+
     def create_job(self, body: dict, request_id: str):
         errs = self.validator.errors(body, "job_create_request")
         if errs:
@@ -577,14 +664,11 @@ class Mock:
         depth = ctx.get("depth")
         if depth is not None and depth > self.info["context"]["max_depth"]:
             raise ApiError("bad_request", f"context.depth {depth} > max_depth")
-
+        force = bool(body.get("force"))
+        stream = body.get("priority") == "stream"
         if "url" in body["image"]:
-            data = self.fetch(body["image"]["url"], body["image"].get("headers", {}))
-            image_sha = sha256(data)
-            with self.cond:
-                self.blobs.setdefault(image_sha, data)
-        else:
-            image_sha = body["image"]["sha256"]
+            return self.create_url_job(body["image"], opts, ctx, force, stream, request_id)
+        image_sha = body["image"]["sha256"]
         with self.cond:
             data = self.blobs.get(image_sha)
         if data is None:
@@ -592,39 +676,115 @@ class Mock:
         size = image_size(data)
         if size is None or size[0] < 1 or size[1] < 1:
             raise ApiError("unsupported_image", "not a PNG/JPEG/WebP/GIF image")
-
-        canon = json.dumps(opts, sort_keys=True, separators=(",", ":"))
-        job_id = sha256(f"{image_sha}\n{canon}\n{ENGINE_VERSION}".encode())
         with self.cond:
-            job = self.jobs.get(job_id)
-            created = job is None
-            if created:
-                job = Job(job_id, image_sha, size, opts)
-            if "position" in ctx:
-                job.position = ctx["position"]
-            if depth is not None:
-                job.depth = depth
-            if created:
-                self.enqueue(job, request_id)  # may raise busy -> job not registered
-                self.jobs[job_id] = job
-                job.refs = 1
-            elif job.state == "failed" or (job.state == "done" and body.get("force")):
+            return self.post_job(self.job_id(image_sha, opts), image_sha, size, opts, ctx, force, stream, request_id)
+
+    def post_job(self, job_id, image_sha, size, opts, ctx, force, stream, request_id):
+        """POST on an image job (cond held). refs = POSTs of the current run; SSE streams don't count."""
+        job = self.jobs.get(job_id)
+        created = job is None
+        if created:
+            self.admit()
+            job = Job(job_id, image_sha, size, opts)
+            self.jobs[job_id] = job
+            self.apply_ctx(job, ctx)
+            self.enqueue(job, request_id)
+            job.refs = 1
+        else:
+            self.apply_ctx(job, ctx)
+            if job.state in ("failed", "cancelled") or (force and job.state == "done"):
+                self.admit()
                 self.enqueue(job, request_id)
                 job.refs = 1
+            elif force:  # queued or running: restart now, other clients keep their refs
+                if job not in self.pending:
+                    self.admit()
+                self.enqueue(job, request_id)
+                job.refs += 1
             elif job.state != "done":
                 job.refs += 1
+        self.hold_priority(job, stream)
+        if job.position:
+            self.index_position(job, job.position)
+        return (201 if created else 200), {"id": job.id, "state": job.state, "result": job.result}
+
+    def create_url_job(self, image: dict, opts, ctx, force, stream, request_id):
+        """Server fetch: answer at once with the URL job id; the fetch runs as the job's first stage."""
+        url = image["url"]
+        url_id = self.url_job_id(url, opts)
+        with self.cond:
+            fj = self.aliases.get(url_id)
+            if fj is not None and (fj.image_sha is not None or fj.forward is not None):
+                t = self.resolve(fj)  # already fetched: same as a POST by hash, no second download
+                return self.post_job(t.id, t.image_sha, t.size, opts, ctx, force, stream, request_id)
+            if fj is not None and fj.state not in TERMINAL:  # fetch in progress: join it
+                fj.refs += 1
+                fj.force = fj.force or force
+                self.apply_ctx(fj, ctx)
+                self.hold_priority(fj, stream)
+                return 200, {"id": url_id, "state": fj.state, "result": None}
+            self.admit()
+            created = fj is None
+            fj = Job(url_id, None, None, opts)
+            fj.url, fj.force, fj.refs, fj.request_id = url, force, 1, request_id
+            fj.state, fj.stage = "running", "fetch"
+            self.apply_ctx(fj, ctx)
+            if stream:
+                fj.watch_until = time.monotonic() + self.args.priority_hold
+            self.aliases[url_id] = fj
+            self.emit(fj, "stage", {"stage": "fetch", "queue_position": None})
+        threading.Thread(target=self.fetch_run, args=(fj, image.get("headers", {})), daemon=True).start()
+        return (201 if created else 200), {"id": url_id, "state": "running", "result": None}
+
+    def fetch_run(self, fj: Job, headers: dict):
+        try:
+            data = self.fetch(fj.url, headers)
+        except ApiError as e:
+            with self.cond:
+                if fj.state not in TERMINAL:
+                    self.fail(fj, e.code, e.message, "fetch")
+            return
+        size = image_size(data)
+        image_sha = sha256(data)
+        with self.cond:
+            self.blobs.setdefault(image_sha, data)
+            if fj.state in TERMINAL:  # cancelled while fetching
+                return
+            real = self.job_id(image_sha, fj.opts)
+            target = self.jobs.get(real)
+            if target is None:  # first sight of this image: the fetch job becomes the image job
+                fj.id, fj.image_sha, fj.size, fj.state = real, image_sha, list(size), "queued"
+                self.jobs[real] = fj
+                self.enqueue(fj, fj.request_id, reset=False)  # keep events: open streams just continue
+            else:  # image already known (upload or another URL): follow it
+                fj.forward = target
+                if target.state in ("failed", "cancelled") or (fj.force and target.state == "done"):
+                    self.enqueue(target, fj.request_id)
+                    target.refs = fj.refs
+                elif fj.force:
+                    self.enqueue(target, fj.request_id)
+                    target.refs += fj.refs
+                elif target.state != "done":
+                    target.refs += fj.refs
+                if fj.position is not None:
+                    target.position = fj.position
+                if fj.depth is not None:
+                    target.depth = fj.depth
+                target.watch_until = max(target.watch_until, fj.watch_until)
+                self.requeue_positions()
+                self.cond.notify_all()
+            job = self.resolve(fj)
             if job.position:
                 self.index_position(job, job.position)
-            resp = {"id": job.id, "state": job.state, "result": job.result}
-        return (201 if created else 200), resp
 
     def cancel(self, job: Job, request_id: str) -> dict:
         with self.cond:
+            job = self.resolve(job)
             if job.state not in TERMINAL:
                 job.refs = max(0, job.refs - 1)
                 if job.refs == 0:
                     job.request_id = request_id
-                    self.fail(job, "cancelled", "cancelled by client", job.stage)
+                    self.fail(job, "cancelled", "cancelled by client", job.stage, state="cancelled")
                     self.requeue_positions()
             return job.view()
 
@@ -632,8 +792,8 @@ class Mock:
 # ---------------------------------------------------------------- HTTP
 
 class Handler(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
-    server_version = "sumi-mock/0.1"
+    protocol_version = "HTTP/1.1"  # keep-alive by default
+    server_version = "sumi-mock/0.2"
     mock: Mock
 
     def log_message(self, fmt, *args):
@@ -722,7 +882,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(200, self.mock.cancel(job, self.request_id), "job_state")
                 return self.job_state(job, query)
             if len(route) == 3 and route[0] == "jobs" and route[2] == "events" and self.command == "GET":
-                return self.events(self.job(route[1]))
+                return self.events(self.job(route[1]), query)
             raise ApiError("not_found", f"no route {self.command} {url.path}")
         except ApiError as e:
             if self.command == "HEAD":
@@ -737,7 +897,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def job(self, job_id: str) -> Job:
         with self.mock.cond:
-            job = self.mock.jobs.get(job_id)
+            job = self.mock.lookup(job_id)
         if job is None:
             raise ApiError("not_found", f"unknown job {job_id}")
         return job
@@ -782,28 +942,38 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---- job state + long-poll
     def job_state(self, job: Job, query: dict):
+        m = self.mock
         wait = 0.0
         if "wait" in query:
             try:
                 wait = float(query["wait"][0])
             except ValueError:
                 raise ApiError("bad_request", "wait must be a number of seconds")
-            if wait < 0:
+            if not wait >= 0:  # negative or NaN
                 raise ApiError("bad_request", "wait must be >= 0")
-            wait = min(wait, self.mock.args.wait_max)
+            wait = min(wait, m.args.wait_max)  # clamped, not rejected
         deadline = time.monotonic() + wait
-        with self.mock.cond:
-            while job.state not in TERMINAL:
+        with m.cond:
+            while m.resolve(job).state not in TERMINAL:
                 left = deadline - time.monotonic()
                 if left <= 0:
                     break
-                self.mock.cond.wait(left)
-            view = job.view()
+                m.cond.wait(left)
+            view = m.resolve(job).view()
         return self.send_json(200, view, "job_state")
 
     # ---- SSE
-    def events(self, job: Job):
+    def events(self, job: Job, query: dict):
         m = self.mock
+        inline = 0
+        if "inline" in query:
+            try:
+                inline = int(query["inline"][0])
+            except ValueError:
+                raise ApiError("bad_request", "inline must be a byte count")
+            if inline < 0:
+                raise ApiError("bad_request", "inline must be >= 0")
+            inline = min(inline, INLINE_MAX)
         self.close_connection = True
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -820,19 +990,29 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
             last_write[0] = time.monotonic()
 
+        def with_data(p: dict) -> dict:
+            if inline:
+                with m.cond:
+                    b = m.blobs.get(p["blob"])
+                if b is not None and len(b) <= inline:
+                    return {**p, "data": base64.b64encode(b).decode("ascii")}
+            return p
+
         def event(name: str, data: dict):
+            if name == "patch":
+                data = with_data(data)
+            elif name == "snapshot":
+                data = {**data, "patches": [with_data(p) for p in data["patches"]]}
             m.check({"event": name, "data": data}, "sse_event")
             write(f"event: {name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n")
 
-        with m.cond:
-            job.subscribers += 1
+        def attach(j: Job):  # cond held
+            j.subscribers += 1
             m.requeue_positions()
-            snap, idx, gen = job.snapshot(), len(job.events), job.gen
-            terminal = None
-            if job.state == "done":
-                terminal = ("done", {"result": job.result})
-            elif job.state == "failed":
-                terminal = ("failed", {"error": job.error})
+            return j, j.snapshot(), len(j.events), j.gen, m.terminal_event(j)
+
+        with m.cond:
+            cur, snap, idx, gen, terminal = attach(m.resolve(job))
         try:
             event("snapshot", snap)
             if terminal:
@@ -841,17 +1021,21 @@ class Handler(BaseHTTPRequestHandler):
             while True:
                 with m.cond:
                     left = m.args.ping - (time.monotonic() - last_write[0])
-                    if job.gen == gen and len(job.events) == idx and left > 0:
+                    if cur.forward is None and cur.gen == gen and len(cur.events) == idx and left > 0:
                         m.cond.wait(left)
-                    if job.gen != gen:  # forced re-run: start over like a reconnect
-                        snap, idx, gen = job.snapshot(), len(job.events), job.gen
+                    if cur.forward is not None:  # server fetch resolved to a known job: follow it
+                        cur.subscribers -= 1
+                        cur, snap, idx, gen, terminal = attach(m.resolve(cur))
+                        new = [("snapshot", snap)] + ([terminal] if terminal else [])
+                    elif cur.gen != gen:  # forced re-run: start over like a reconnect
+                        snap, idx, gen = cur.snapshot(), len(cur.events), cur.gen
                         new = [("snapshot", snap)]
                     else:
-                        new = job.events[idx:]
-                        idx = len(job.events)
+                        new = cur.events[idx:]
+                        idx = len(cur.events)
                 for name, data in new:
                     event(name, data)
-                    if name in TERMINAL:
+                    if name in ("done", "failed"):
                         return
                 if not new and time.monotonic() - last_write[0] >= m.args.ping:
                     write(": ping\n\n")
@@ -859,7 +1043,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         finally:
             with m.cond:
-                job.subscribers -= 1
+                cur.subscribers -= 1
                 m.requeue_positions()
 
 
@@ -869,25 +1053,30 @@ def parse_args(argv=None):
     p.add_argument("--port", type=int, default=8765, help="0 = pick a free port")
     p.add_argument("--token", default="sumi-dev-token")
     p.add_argument("--device", default="mock")
-    p.add_argument("--delay", type=float, default=0.25, help="seconds between pipeline events")
+    p.add_argument("--delay", type=float, default=0.25, help="seconds per pipeline stage")
     p.add_argument("--patch-delay", type=float, default=None, help="seconds between patches (default --delay)")
     p.add_argument("--ping", type=float, default=15.0, help="SSE keep-alive comment interval")
-    p.add_argument("--wait-max", type=float, default=60.0, help="cap for ?wait=")
+    p.add_argument("--wait-max", type=int, default=60, help="cap for ?wait= (larger values are clamped)")
     p.add_argument("--workers", type=int, default=1, help="parallel fake-GPU workers")
     p.add_argument("--queue-max", type=int, default=64, help="queued jobs before 'busy'")
     p.add_argument("--retry-after", type=int, default=2)
     p.add_argument("--max-upload", type=int, default=50 * 1024 * 1024)
     p.add_argument("--fetch-timeout", type=float, default=10.0)
     p.add_argument("--no-server-fetch", action="store_true")
+    p.add_argument("--context-kinds", default="source",
+                   help="comma list for info.context.kinds (P1g default: source)")
+    p.add_argument("--priority-hold", type=float, default=30.0,
+                   help="seconds a priority=stream POST keeps a job at the front without a subscriber")
     p.add_argument("--busy", action="store_true", help="inject: every new job -> 503 busy")
-    p.add_argument("--fail-fetch", choices=["forbidden", "bad_image", "timeout"], help="inject: server-fetch fails")
+    p.add_argument("--fail-fetch", choices=["forbidden", "bad_image", "timeout"], help="inject: server fetch fails")
     p.add_argument("--fail-stage", choices=STAGES, help="inject: jobs fail when reaching this stage")
     p.add_argument("--fail-code", default="internal", choices=sorted(RETRYABLE), help="code for --fail-stage")
-    p.add_argument("--self-check", action="store_true", help="validate outgoing JSON against the schema")
+    p.add_argument("--self-check", action="store_true", help="validate outgoing JSON against the strict schema")
     p.add_argument("--quiet", action="store_true")
     a = p.parse_args(argv)
     if a.patch_delay is None:
         a.patch_delay = a.delay
+    a.context_kinds = [k for k in a.context_kinds.split(",") if k]
     return a
 
 
