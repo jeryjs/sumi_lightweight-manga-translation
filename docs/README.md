@@ -23,7 +23,8 @@ these docs is fine; the owner cleans up at the end, once the integration works t
   pipeline" whose unique strength is painted-SFX. Root is a Cargo workspace; `target/` and `.cargo/`
   stay at the root. `cli/docs/` holds the CLI's own baseline/bench reports.
 - `crates/` – shared model-free crates used by the CLI and the engine: `sumi-letter` (bubble lettering),
-  `sumi-sfx` (painted-SFX lexicon + lettering), `sumi-text` (reading order, detection labels, prompts).
+  `sumi-sfx` (painted-SFX lexicon + lettering), `sumi-text` (reading order, detection labels, prompts),
+  `sumi-koharu` (vendored Koharu pure files, synced by `scripts/sync-koharu.py`, D21).
 - `docs/` – these specs.
 - Planned: `engine/` (engine crate), `server/` (sumi-server bin), `protocol/` (schema + test vectors).
   Names are provisional until P1.

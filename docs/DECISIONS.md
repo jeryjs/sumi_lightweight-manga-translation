@@ -173,6 +173,10 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
     if the patch no longer applies. Each bump = script + diff review + tests + 15-page benchmark, one commit.
   - Models come from Hugging Face as ONNX; nothing from koharu-runtime. Placement is not vendored (Sumi letterer, P1c).
 - Dropped: Koharu fork, runtime PR (R7), placement_compat.
+- **Done (I2, 56302a8 + 859097a):** `crates/sumi-koharu` = `upstream/` (17 pristine files) + `patches/koharu.patch` →
+  patched `src/`; KOHARU_COMMIT 3983cf81…; `scripts/sync-koharu.py [commit] [--check]` fails loudly if the patch breaks.
+  Our pure-Rust `processor.rs` replaces Koharu's torch pre/post (validated by P1d/P1f). imageproc is a git dep pinned to
+  Koharu's fork rev (image-rs/imageproc#824) – removal task: switch to crates.io once released.
 
 ## D15 No technical debt
 - Every shortcut gets a removal task in ROADMAP.md. Pin dependencies. Tests for protocol models, cache

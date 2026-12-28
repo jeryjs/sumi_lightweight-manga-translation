@@ -23,6 +23,8 @@
   untracked translation/ folder left in the Tachi repo – review or delete before resuming P3a.
 
 ## Running (2026-12-28, after owner restart)
+- Done: I2 sumi-koharu (43 tests, CLI byte-identical). Next: I3 engine crate (ORT sessions + GPU queue + stage graph).
+- Removal task: imageproc git dep → crates.io release containing image-rs/imageproc#824.
 - Done: P1g context (D19 defaults set). Follow-ups: Fume context input; per-series glossary; re-check LLM result with
   the production model; chapter-boundary test on pages with text.
 - Done: P3a Tachi skeleton on feat/sumi (:translation module, TranslationPreferences, SettingsTranslationScreen, Connections entry). Next P3b: /v1/info client, test connection, on-device check.
