@@ -220,6 +220,10 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
 - sumi-server: axum 0.8 on tokio/hyper; WebP via webp-turbo (pure Rust; libwebp-sys needed cl.exe). Real-server protocol
   tests via `--target`; owner: no accepted gaps – fixtures must use real pages.
 
+## D27 Job id identity (2026-12-28, I4b)
+- `engine_version` = sumi-server version + sha256 of a manifest (model file hashes, translate backend + model, source
+  digest of sumi-server and its path deps). Any change invalidates cached job ids automatically; no manual bumps.
+
 ## D15 No technical debt
 - Every shortcut gets a removal task in ROADMAP.md. Pin dependencies. Tests for protocol models, cache
   keys and blacklist logic come before UI.

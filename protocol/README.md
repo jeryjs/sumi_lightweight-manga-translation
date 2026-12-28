@@ -48,3 +48,13 @@ Error injection: `--busy`, `--fail-fetch forbidden|bad_image|timeout`, `--fail-s
 
 Latency additions (P1i): async server fetch, `priority: "stream"` on POST, early detect `blocks`, `?inline=` patches,
 optimistic POST / HEAD-less PUT, connection-reuse guidance. See PROTOCOL.md.
+
+## Running against the real server
+
+```
+cargo build --release --locked -p sumi-server
+python protocol/tests/test_protocol.py --target target/release/sumi-server.exe
+```
+
+`--target-args "..."` passes extra server flags. Fault-injection tests start the server with `--test-hooks` (test-only;
+any hook flag without it is refused). Run on an idle GPU.
