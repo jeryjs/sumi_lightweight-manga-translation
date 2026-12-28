@@ -33,11 +33,27 @@ def test_png(w=400, h=600, color=(240, 240, 240)) -> bytes:
     return mock_server.Canvas(w, h, color).png()
 
 
+SAMPLES = ROOT.parent / "cli" / "samples"
+PAGES = ("page01-sailormoon.jpg", "page02-toradora.jpg", "page03-kon4koma.jpg")
+
+
+def real_page(n: int = 0, tag: str = "") -> bytes:
+    """A real manga page (cli/samples), so a real engine finds blocks, OCR text and translations.
+    `tag` inserts a JPEG COM segment: identical pixels, new sha256 – a fresh job per test."""
+    data = (SAMPLES / PAGES[n % len(PAGES)]).read_bytes()
+    if tag:
+        payload = f"sumi-protocol-test {tag}".encode()
+        seg = b"\xff\xfe" + (len(payload) + 2).to_bytes(2, "big") + payload
+        data = data[:2] + seg + data[2:]
+    return data
+
+
 # Real-server mode (test_protocol.py --target EXE): flags with a real equivalent are passed through,
-# mock pacing flags are dropped, mock-only fault injection skips the test.
+# mock pacing flags are dropped, mock fault injection maps to the server's --test-hooks flags.
 _TARGET_VALUE_FLAGS = {"--ping", "--wait-max", "--queue-max", "--retry-after", "--max-upload",
                        "--fetch-timeout", "--context-kinds", "--priority-hold"}
 _MOCK_PACING_FLAGS = {"--delay", "--patch-delay"}
+_HOOK_VALUE_FLAGS = {"--fail-fetch", "--fail-stage", "--fail-code"}
 
 
 def target() -> str | None:
@@ -56,15 +72,26 @@ def target_flags(flags) -> list:
             i += 1
         elif f in _MOCK_PACING_FLAGS:
             i += 2
+        elif f == "--busy":
+            out.append(f)
+            i += 1
+        elif f in _HOOK_VALUE_FLAGS:
+            out += [f, flags[i + 1]]
+            i += 2
         else:
-            raise unittest.SkipTest(f"mock-only flag {f} (fault injection) has no real-server equivalent")
+            raise unittest.SkipTest(f"mock-only flag {f} has no real-server equivalent")
+    if any(f == "--busy" or f in _HOOK_VALUE_FLAGS for f in out):
+        out.insert(0, "--test-hooks")
     return out
 
 
 class MockProc:
     """Start mock_server.py (or the real server, see target()) on an ephemeral port; stop on exit."""
 
-    def __init__(self, *flags: str, token: str = "t"):
+    def __init__(self, *flags: str, token: str = "t", hold: str | None = None):
+        """`hold`: real server only – the first job reaching that stage holds the GPU until it is
+        restarted/cancelled (--test-hooks --hold-stage), so "still running" is a fact, not a race.
+        The mock paces with --delay instead."""
         self.token = token
         self.tmp = None
         self.errf = None
@@ -74,6 +101,10 @@ class MockProc:
             extra = os.environ.get("SUMI_PROTOCOL_TARGET_ARGS", "").split()
             args = [exe, *extra, "--port", "0", "--token", token, "--quiet", "--data-dir", self.tmp,
                     *target_flags(flags)]
+            if hold:
+                if "--test-hooks" not in args:
+                    args.append("--test-hooks")
+                args += ["--hold-stage", hold]
             self.errf = open(os.path.join(self.tmp, "stderr.log"), "w+", encoding="utf-8", errors="replace")
             stderr = self.errf
         else:
@@ -140,8 +171,9 @@ class MockProc:
             assert s in (200, 201), s
         return d
 
-    def sse(self, job_id: str, *, query="", stop_after=None, timeout=30, keep_comments=False):
-        """Read a job's SSE stream; returns list of {'event','data'} (and ':comment' strings if asked)."""
+    def sse(self, job_id: str, *, query="", stop_after=None, timeout=30, keep_comments=False, until=None):
+        """Read a job's SSE stream; returns list of {'event','data'} (and ':comment' strings if asked).
+        `until(out)` stops reading as soon as it returns true (checked after every item)."""
         r = urllib.request.Request(f"{self.base}/jobs/{job_id}/events{query}",
                                    headers={"Authorization": f"Bearer {self.token}"})
         out, name, data = [], None, []
@@ -153,6 +185,8 @@ class MockProc:
                 if line.startswith(":"):
                     if keep_comments:
                         out.append(line)
+                        if until is not None and until(out):
+                            break
                     continue
                 if line.startswith("event:"):
                     name = line[6:].strip()
@@ -161,6 +195,8 @@ class MockProc:
                 elif line == "" and name is not None:
                     out.append({"event": name, "data": json.loads("\n".join(data))})
                     name, data = None, []
+                    if until is not None and until(out):
+                        break
                     if stop_after is not None and sum(1 for e in out if isinstance(e, dict)) >= stop_after:
                         break
         return out, ctype, cache

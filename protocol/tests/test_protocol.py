@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from protolib import ROOT, MockProc, Validator, mock_server, sha, test_png  # noqa: E402
+from protolib import ROOT, MockProc, Validator, mock_server, real_page, sha, test_png, wait_until  # noqa: E402
 
 VAL = Validator.load(strict=True)
 LENIENT = Validator.load()
@@ -193,7 +193,7 @@ class Endpoints(unittest.TestCase):
         self.assertEqual((s, c4["state"], c4["result"]), (200, "done", st["result"]))
 
     def test_stage_subset_runs_only_needed_stages(self):
-        d = self.m.upload(test_png(120, 120, (8, 8, 8)))
+        d = self.m.upload(real_page(0, "subset"))
         _, c, _ = self.m.json("POST", "/jobs", {"image": {"sha256": d}, "options": {"stages": ["inpaint"]}})
         events, _, _ = self.m.sse(c["id"])
         # the stream may attach mid-detect: the snapshot then carries the stage already started
@@ -204,7 +204,7 @@ class Endpoints(unittest.TestCase):
         self.assertEqual({e["data"]["layer"] for e in events if e["event"] == "patch"}, {"plate"})
 
     def test_inline_patches(self):
-        d = self.m.upload(test_png(200, 200, (3, 3, 3)))
+        d = self.m.upload(real_page(1, "inline"))
         _, c, _ = self.m.json("POST", "/jobs", {"image": {"sha256": d}, "options": {"format": "png"}})
         events, _, _ = self.m.sse(c["id"], query="?inline=262144")
         patches = [e["data"] for e in events if e["event"] == "patch"]
@@ -237,18 +237,18 @@ class Endpoints(unittest.TestCase):
             self.assertEqual(self.m.json("GET", f"/jobs/{c['id']}?wait={bad}")[1]["code"], "bad_request")
 
     def test_sse_ping(self):
-        slow = MockProc("--delay", "1.0", "--ping", "0.2")
+        slow = MockProc("--delay", "1.0", "--ping", "0.2", hold="detect")
         try:
             d = slow.upload(self.page)
             _, c, _ = slow.json("POST", "/jobs", {"image": {"sha256": d}})
-            out, _, _ = slow.sse(c["id"], keep_comments=True, stop_after=3)
+            out, _, _ = slow.sse(c["id"], keep_comments=True, until=lambda o: ": ping" in o)
             self.assertIn(": ping", out)
             self.assertEqual(out[0]["event"], "snapshot")
         finally:
             slow.stop()
 
     def test_cancel_refcount(self):
-        slow = MockProc("--delay", "0.5")
+        slow = MockProc("--delay", "0.5", hold="detect")
         try:
             d = slow.upload(self.page)
             body = {"image": {"sha256": d}}
@@ -267,15 +267,18 @@ class Endpoints(unittest.TestCase):
             slow.stop()
 
     def test_force_restarts_running_job_and_stream_resnapshots(self):
-        slow = MockProc("--delay", "0.3", "--patch-delay", "0.05")
+        slow = MockProc("--delay", "0.3", "--patch-delay", "0.05", hold="ocr")
         try:
-            d = slow.upload(self.page)
+            d = slow.upload(real_page(2, "force"))
             body = {"image": {"sha256": d}}
             _, c, _ = slow.json("POST", "/jobs", body)
             out = {}
             t = threading.Thread(target=lambda: out.setdefault("ev", slow.sse(c["id"])[0]))
             t.start()
-            time.sleep(0.8)  # mid-pipeline
+            # synchronise on observed state: running, past detect (real server: held at ocr)
+            mid = lambda: slow.json("GET", f"/jobs/{c['id']}")[1]  # noqa: E731
+            self.assertTrue(wait_until(lambda: mid()["stage"] in ("ocr", "translate"), timeout=30), mid())
+            self.assertEqual(mid()["state"], "running")
             s, f, _ = slow.json("POST", "/jobs", {**body, "force": True})
             self.assertEqual((s, f["id"]), (200, c["id"]))
             t.join(30)
@@ -310,12 +313,12 @@ class Endpoints(unittest.TestCase):
         series, key = sha(b"s"), sha(b"k")
         last = None
         for p in range(3):
-            d = self.m.upload(test_png(100, 150, (p, 1, 1)))
+            d = self.m.upload(real_page(p, "ctx"))
             _, c, _ = self.m.json("POST", "/jobs", {"image": {"sha256": d}, "context": {
                 "position": {"series": series, "chapter": 2.0, "chapter_key": key, "page": p}, "depth": 2}})
             _, last, _ = self.m.json("GET", f"/jobs/{c['id']}?wait=10")
         self.assertEqual([(c["page"], c["kind"]) for c in last["context_used"]], [(1, "source"), (0, "source")])
-        d = self.m.upload(test_png(100, 150, (9, 1, 1)))
+        d = self.m.upload(real_page(0, "ctx-next-chapter"))
         _, c, _ = self.m.json("POST", "/jobs", {"image": {"sha256": d}, "context": {
             "position": {"series": series, "chapter": 3.0, "chapter_key": sha(b"k3"), "page": 0}}})
         _, st, _ = self.m.json("GET", f"/jobs/{c['id']}?wait=10")
@@ -325,7 +328,7 @@ class Endpoints(unittest.TestCase):
         with MockProc("--delay", "0.02", "--context-kinds", "source,translation") as m:
             series, key = sha(b"s2"), sha(b"k2")
             for p in range(2):
-                d = m.upload(test_png(100, 150, (p, 2, 2)))
+                d = m.upload(real_page(p, "ctx-kinds"))
                 _, c, _ = m.json("POST", "/jobs", {"image": {"sha256": d}, "context": {
                     "position": {"series": series, "chapter": 1.0, "chapter_key": key, "page": p}}})
                 _, st, _ = m.json("GET", f"/jobs/{c['id']}?wait=10")
@@ -388,7 +391,7 @@ class InjectionAndFetch(unittest.TestCase):
 
     def test_fail_stage(self):
         with MockProc("--delay", "0.02", "--fail-stage", "ocr") as m:
-            d = m.upload(test_png())
+            d = m.upload(real_page(0, "fail-stage"))
             _, c, _ = m.json("POST", "/jobs", {"image": {"sha256": d}})
             _, st, _ = m.json("GET", f"/jobs/{c['id']}?wait=10")
             self.assertEqual((st["state"], st["error"]["code"], st["error"]["stage"]), ("failed", "internal", "ocr"))
@@ -438,7 +441,7 @@ class InjectionAndFetch(unittest.TestCase):
             self.assertEqual((s, body["code"]), (413, "too_large"))
 
     def test_priority_stream_jumps_queue(self):
-        with MockProc("--delay", "0.2") as m:
+        with MockProc("--delay", "0.2", hold="detect") as m:
             ids = []
             for i in range(3):
                 d = m.upload(test_png(80, 80, (i, 9, 9)))
