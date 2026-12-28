@@ -17,7 +17,7 @@
 - Done: P0d prior-art + protocol research (see RESEARCH.md). Done: P0b compression (RESEARCH.md; D9 amendment pending owner). Done: P0c Tachi recon. Done: P0a Koharu-as-library – gate passed (RESEARCH.md; option A/B/C pending owner, ENGINE.md). Running: P0b2 full-res compression.
 
 ## Running
-- P1d ORT vs libtorch spike (decides runtime, D17). P1e model scout (hidden-gem models).
+- P1d ORT vs libtorch spike (decides runtime, D17). Done: P1e model scout (RESEARCH.md); next: A/B of its candidates (P1f).
 
 ## Open questions
 - ~~R1~~ resolved by P0a. New: R7 koharu-runtime package selection + store root (upstream PR?). ~~R8 fonts~~ owner: OK to use. Done: P1a, P1b (engine layout proposed in ENGINE.md). Next: P1c fair Koharu placement test via its translate stage. Running: P0b2; CLI↔engine map + Sumi-vs-Koharu quality baseline.

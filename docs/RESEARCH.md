@@ -107,5 +107,18 @@
   softer lettering edges, and with passthrough-if-larger only ~6% (device pages 2.8%) more upload savings than q95.
 - Full report: %TEMP%/sumi-research/p0b2/REPORT.md.
 
+## P1e model scout (2026-12-28; smoke tests CPU only, vs Koharu pseudo-GT, weak statistics)
+- Keep as baseline: koharu-layout-highres (ONNX port erdeneetemp, 175 MB), Hayai v2.7 (ONNX export: int8 268 MB),
+  lama-manga, Fume (448 MB int8; 51.99 chrF++ beats 2B GGUF manga fine-tunes at ~45–47).
+- Candidates to A/B on the 15-page corpus:
+  - OCR muscgab/manga-ocr-charspot-v2-small: apache-2.0, 42 MB, 11.8 ms/crop CPU, CER 2.3% vs Hayai.
+  - Inpaint JustANormalTinkerer/hayai-inpaint-nano: apache-2.0, 9.2 MB, ~130 ms/ROI CPU; needs real glyph masks.
+  - LaMa ONNX quant Liiesl/lama-manga-onnx-quant: int8 60 MB / fp16 109 MB.
+  - Font ogkalu/yuzumarker-font-detection-onnx: int8 36 MB.
+- Watch: hayai-ocr-v2.8 (bad-rc), koharu-layout-3-rc (DINOv3 licence, text+SFX only).
+- Avoid (licence): Sugoi, NLLB-distilled, Sakura/GalTransl, PLaMo (conditions), AGPL YOLO layout models.
+- Licence metadata missing (bases MIT/Apache): Fume, Hayai ONNX export.
+- Report: %TEMP%/sumi-research/p1e-model-scout/REPORT.md.
+
 ## Scratch clones
 `%TEMP%/sumi-research/`: `koharu`, `Yakuyomi` (with `mihon` remote), `yakuyomi-engine`.
