@@ -58,7 +58,7 @@ cargo build --release
   the compare links at the bottom. Unreleased work goes under `## [Unreleased]`.
 
 ## Commits
-- One short, casual line with a prefix (`feat:`, `fix:`, `perf:`, `ci:`, `docs:`, `chore:`), no body,
+- One short, casual line with a prefix (`feat:`, `fix:`, `perf:`, `refactor:`, `ci:`, `docs:`, `chore:`), no body,
   no bullet lists, no version numbers. Example: `perf: load models in parallel, startup 4.2s -> 1.8s`.
 - Only claim checks in a commit that actually ran on the committed code.
 
