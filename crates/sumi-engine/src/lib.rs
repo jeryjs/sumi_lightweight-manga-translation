@@ -12,7 +12,8 @@ pub mod runtime;
 pub mod stages;
 
 pub use pipeline::{
-    Block, BlockKind, Engine, Event, Finisher, Layer, Mid, PageOptions, PageResult, Patch, Stage,
+    Block, BlockKind, Cancel, Cancelled, Engine, Event, Finisher, Layer, Mid, PageOptions,
+    PageResult, Patch, Stage,
 };
-pub use queue::{Busy, Finish, GpuQueue};
+pub use queue::{Busy, CancelOutcome, Finish, GpuQueue};
 pub use stages::{EngineConfig, MemCaps, TranslateConfig};

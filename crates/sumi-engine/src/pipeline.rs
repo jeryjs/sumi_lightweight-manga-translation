@@ -5,6 +5,9 @@
 //! The engine renders everything (D5); patches carry pixels, the server encodes them.
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use anyhow::Result;
@@ -119,6 +122,51 @@ pub enum Event {
         stage: Option<Stage>,
         message: String,
     },
+}
+
+/// Cooperative cancellation of one page job (E1). Delivery ([`Cancel::send`]) and
+/// [`Cancel::cancel`] share a lock, so once `cancel` returns no further event of the job is
+/// delivered. Stages call [`Cancel::check`] at boundaries to stop early and free the GPU.
+#[derive(Debug, Clone, Default)]
+pub struct Cancel(Arc<(AtomicBool, Mutex<()>)>);
+
+/// Error returned by [`Cancel::check`] once cancelled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cancelled;
+
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("cancelled")
+    }
+}
+
+impl std::error::Error for Cancelled {}
+
+impl Cancel {
+    pub fn cancel(&self) {
+        let _g = self.0.1.lock().unwrap_or_else(|e| e.into_inner());
+        self.0.0.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.0.load(Ordering::SeqCst)
+    }
+
+    /// `Err(Cancelled)` once cancelled; call at stage boundaries.
+    pub fn check(&self) -> Result<()> {
+        if self.is_cancelled() {
+            return Err(Cancelled.into());
+        }
+        Ok(())
+    }
+
+    /// Deliver `e` unless cancelled (atomic with respect to [`Cancel::cancel`]).
+    pub fn send(&self, tx: &Sender<Event>, e: Event) {
+        let _g = self.0.1.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.0.0.load(Ordering::SeqCst) {
+            let _ = tx.send(e);
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -402,12 +450,13 @@ impl Engine {
         opts: &PageOptions,
         emit: &mut dyn FnMut(Event),
     ) -> Result<()> {
-        let mid = self.gpu(page, Self::prepare(page), opts, emit)?;
+        let cancel = Cancel::default();
+        let mid = self.gpu(page, Self::prepare(page), opts, &cancel, emit)?;
         let f = self
             .finish
             .as_mut()
             .ok_or_else(|| anyhow::anyhow!("finisher moved to the queue"))?;
-        f.finish(page, opts, mid, emit)
+        f.finish(page, opts, mid, &cancel, emit)
     }
 
     /// CPU layout preprocess; the queue runs it on its prep thread while the GPU is busy.
@@ -422,8 +471,10 @@ impl Engine {
         page: &RgbImage,
         pre: Vec<f32>,
         opts: &PageOptions,
+        cancel: &Cancel,
         emit: &mut dyn FnMut(Event),
     ) -> Result<Mid> {
+        cancel.check()?;
         let mut timings = BTreeMap::new();
         let t_all = Instant::now();
 
@@ -437,12 +488,14 @@ impl Engine {
         let mut blocks = blocks_from(&layout);
         emit(Event::Blocks(blocks.clone()));
 
+        cancel.check()?;
         if opts.has(Stage::Ocr) {
             self.enter(Stage::Ocr, emit);
             let t = Instant::now();
             let margin = self.ocr.margin();
             let (pw, ph) = (page.width() as usize, page.height() as usize);
             for b in &mut blocks {
+                cancel.check()?;
                 let c = crop(page, grow(b.bbox, margin, pw, ph));
                 b.source = Some(self.ocr.read(&c)?.trim().to_string());
             }
@@ -475,6 +528,7 @@ impl Engine {
             .collect();
         let do_inp = do_tr && opts.has(Stage::Inpaint) && !cand.is_empty();
         let mut inpainted = None;
+        cancel.check()?;
         if do_tr {
             self.enter(Stage::Translate, emit);
             if do_inp {
@@ -564,8 +618,10 @@ impl Finisher {
         page: &RgbImage,
         opts: &PageOptions,
         mid: Mid,
+        cancel: &Cancel,
         emit: &mut dyn FnMut(Event),
     ) -> Result<()> {
+        cancel.check()?;
         let Mid {
             blocks,
             mut timings,
@@ -649,6 +705,7 @@ impl Finisher {
                     .iter()
                     .filter(|b| b.kind != BlockKind::Sfx && b.translation.is_some())
                 {
+                    cancel.check()?;
                     let [x1, y1, x2, y2] = b.bbox;
                     let mut max = (((x2 - x1).min(y2 - y1) as f64) * 1.1).round().max(6.0);
                     if let Some(c) = cap {
@@ -692,6 +749,7 @@ impl Finisher {
                 .iter()
                 .filter(|b| b.kind == BlockKind::Sfx && b.translation.is_some())
             {
+                cancel.check()?;
                 let [x1, y1, x2, y2] = b.bbox;
                 let win = grow(b.bbox, (x2 - x1).max(y2 - y1), pw, ph);
                 let before = fin.crop(win[0], win[1], win[2], win[3]);

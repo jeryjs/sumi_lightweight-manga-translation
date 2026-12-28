@@ -1,7 +1,15 @@
 //! Single-owner GPU queue (P0b/P1b saw OOM under parallel load): one worker thread owns
 //! every model session and runs GPU phases strictly one page at a time. Admission control: at
 //! most `capacity` jobs wait; more are refused with [`Busy`] (protocol `busy` + Retry-After).
-//! Stream jobs (someone is watching) run before background jobs, FIFO within each.
+//! Stream jobs (someone is watching) run before background jobs; within each class jobs run in
+//! `order` (submit order, or the caller's key via [`GpuQueue::submit_ordered`]).
+//!
+//! E1: priority is not fixed at submit. [`GpuQueue::promote`] / [`GpuQueue::set_stream`] move a
+//! waiting job between the classes (e.g. an SSE subscriber attached to a background job).
+//! [`GpuQueue::cancel`] removes a waiting job (its event channel closes without any event) or
+//! signals a running one through its [`Cancel`]: delivery and cancellation share one lock, so no
+//! event (patch, result, failure) of the job arrives after `cancel` returns, and the runner stops
+//! at its next [`Cancel::check`] (stage boundaries, per OCR / lettered block), freeing the GPU.
 //!
 //! I3c cross-page pipelining, three threads:
 //! - `sumi-prep`: CPU preprocess of the next [`AHEAD`] jobs in pick order while the GPU is busy;
@@ -11,7 +19,7 @@
 //!   the GPU runs page N+1. A 1-slot hand-off bounds the GPU to one page ahead of post.
 
 use std::any::Any;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
@@ -21,7 +29,7 @@ use std::thread::JoinHandle;
 use anyhow::Result;
 use image::RgbImage;
 
-use crate::pipeline::{Engine, Event, Finisher, Mid, PageOptions, Stage};
+use crate::pipeline::{Cancel, Engine, Event, Finisher, Mid, PageOptions, Stage};
 
 /// Jobs prepared ahead of the GPU (each layout tensor is ~44 MB).
 pub const AHEAD: usize = 2;
@@ -30,7 +38,8 @@ pub struct JobInput {
     pub id: u64,
     pub image: RgbImage,
     pub options: PageOptions,
-    pub stream: bool,
+    /// Set by [`GpuQueue::cancel`]; runners call [`Cancel::check`] at stage boundaries.
+    pub cancel: Cancel,
 }
 
 /// What the workers run; [`Engine`] in production, a fake in tests.
@@ -40,6 +49,8 @@ pub trait Runner {
     type Fin: Finish<Self::Mid> + Send + 'static;
     /// CPU-only preparation; runs on the prep thread (or inline).
     fn prepare(input: &JobInput) -> Self::Pre;
+    /// GPU phase. Should return early once `input.cancel` is set (check at stage boundaries);
+    /// events emitted after cancellation are dropped by the queue either way.
     fn gpu(
         &mut self,
         input: &JobInput,
@@ -64,7 +75,7 @@ impl Runner for Engine {
         Engine::prepare(&input.image)
     }
     fn gpu(&mut self, input: &JobInput, pre: Vec<f32>, emit: &mut dyn FnMut(Event)) -> Result<Mid> {
-        Engine::gpu(self, &input.image, pre, &input.options, emit)
+        Engine::gpu(self, &input.image, pre, &input.options, &input.cancel, emit)
     }
     fn stage(&self) -> Option<Stage> {
         self.stage
@@ -76,7 +87,7 @@ impl Runner for Engine {
 
 impl Finish<Mid> for Finisher {
     fn finish(&mut self, input: &JobInput, mid: Mid, emit: &mut dyn FnMut(Event)) -> Result<()> {
-        Finisher::finish(self, &input.image, &input.options, mid, emit)
+        Finisher::finish(self, &input.image, &input.options, mid, &input.cancel, emit)
     }
     fn stage(&self) -> Option<Stage> {
         Finisher::stage(self)
@@ -86,6 +97,18 @@ impl Finish<Mid> for Finisher {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Busy {
     pub queued: usize,
+}
+
+/// What [`GpuQueue::cancel`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelOutcome {
+    /// It was waiting: removed; its event channel closed without any event.
+    Removed,
+    /// It was running (GPU phase, hand-off or post): no further events; it stops at its next
+    /// check and its channel closes.
+    Signalled,
+    /// Unknown id, or already finished.
+    NotFound,
 }
 
 type AnyPre = Box<dyn Any + Send>;
@@ -98,6 +121,8 @@ enum Prep {
 
 struct Job {
     input: Arc<JobInput>,
+    /// pick order within its class (lower first)
+    order: u64,
     pre: Prep,
     events: Sender<Event>,
 }
@@ -106,7 +131,34 @@ struct Job {
 struct State {
     stream: VecDeque<Job>,
     background: VecDeque<Job>,
+    /// cancel handles of jobs past the queue (GPU phase, hand-off, post)
+    active: HashMap<u64, Cancel>,
     closed: bool,
+}
+
+impl State {
+    fn waiting(&self) -> usize {
+        self.stream.len() + self.background.len()
+    }
+
+    fn insert(&mut self, job: Job, stream: bool) {
+        let q = if stream {
+            &mut self.stream
+        } else {
+            &mut self.background
+        };
+        let at = q.partition_point(|j| j.order <= job.order);
+        q.insert(at, job);
+    }
+
+    /// Remove a waiting job; returns it and whether it was a stream job.
+    fn take(&mut self, id: u64) -> Option<(Job, bool)> {
+        if let Some(i) = self.stream.iter().position(|j| j.input.id == id) {
+            return self.stream.remove(i).map(|j| (j, true));
+        }
+        let i = self.background.iter().position(|j| j.input.id == id)?;
+        self.background.remove(i).map(|j| (j, false))
+    }
 }
 
 type Shared = Arc<(Mutex<State>, Condvar)>;
@@ -151,9 +203,10 @@ impl GpuQueue {
                 };
                 let fin = runner.finisher();
                 let (post_tx, post_rx) = sync_channel::<PostItem<R::Mid>>(1);
+                let ps = s.clone();
                 let post = match std::thread::Builder::new()
                     .name("sumi-post".into())
-                    .spawn(move || post_loop(fin, post_rx))
+                    .spawn(move || post_loop(fin, post_rx, &ps))
                 {
                     Ok(h) => h,
                     Err(e) => {
@@ -184,20 +237,43 @@ impl GpuQueue {
 
     /// Jobs waiting (not counting the running one).
     pub fn queued(&self) -> usize {
-        let st = self.shared.0.lock().expect("queue lock");
-        st.stream.len() + st.background.len()
+        self.shared.0.lock().expect("queue lock").waiting()
     }
 
-    /// Queue a page; events arrive on the returned receiver, ending with `Done` or `Failed`.
+    /// Queue a page; events arrive on the returned receiver, ending with `Done` or `Failed`
+    /// (or the channel closes without a terminal event after [`GpuQueue::cancel`]).
     pub fn submit(
         &self,
         image: RgbImage,
         options: PageOptions,
         stream: bool,
     ) -> Result<(u64, Receiver<Event>), Busy> {
+        self.push(image, options, stream, None)
+    }
+
+    /// Like [`GpuQueue::submit`], but picked by `order` within its class instead of submit
+    /// order, so a caller with its own queue (the server) keeps both orders identical and a
+    /// restarted job keeps its place. Use one key sequence per queue.
+    pub fn submit_ordered(
+        &self,
+        image: RgbImage,
+        options: PageOptions,
+        stream: bool,
+        order: u64,
+    ) -> Result<(u64, Receiver<Event>), Busy> {
+        self.push(image, options, stream, Some(order))
+    }
+
+    fn push(
+        &self,
+        image: RgbImage,
+        options: PageOptions,
+        stream: bool,
+        order: Option<u64>,
+    ) -> Result<(u64, Receiver<Event>), Busy> {
         let (lock, cv) = &*self.shared;
         let mut st = lock.lock().expect("queue lock");
-        let queued = st.stream.len() + st.background.len();
+        let queued = st.waiting();
         if queued >= self.capacity || st.closed {
             return Err(Busy { queued });
         }
@@ -208,18 +284,66 @@ impl GpuQueue {
                 id,
                 image,
                 options,
-                stream,
+                cancel: Cancel::default(),
             }),
+            order: order.unwrap_or(id),
             pre: Prep::Todo,
             events: tx,
         };
-        if stream {
-            st.stream.push_back(job)
-        } else {
-            st.background.push_back(job)
-        }
+        st.insert(job, stream);
         cv.notify_all();
         Ok((id, rx))
+    }
+
+    /// Cancel a job: a waiting one is removed, a running one stops at its next check and frees
+    /// the GPU. Either way no event of it is delivered after this returns.
+    pub fn cancel(&self, id: u64) -> CancelOutcome {
+        let (lock, cv) = &*self.shared;
+        let mut st = lock.lock().expect("queue lock");
+        if let Some((job, _)) = st.take(id) {
+            job.input.cancel.cancel();
+            drop(st);
+            cv.notify_all();
+            return CancelOutcome::Removed;
+        }
+        match st.active.get(&id) {
+            Some(c) => {
+                c.cancel();
+                CancelOutcome::Signalled
+            }
+            None => CancelOutcome::NotFound,
+        }
+    }
+
+    /// Move a waiting job to the stream (`true`) or background class, keeping its `order`.
+    /// Returns false if it is not waiting (running, finished or unknown).
+    pub fn set_stream(&self, id: u64, stream: bool) -> bool {
+        let (lock, cv) = &*self.shared;
+        let mut st = lock.lock().expect("queue lock");
+        match st.take(id) {
+            Some((job, was)) => {
+                st.insert(job, stream);
+                if was != stream {
+                    cv.notify_all();
+                }
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Raise a waiting job to stream priority (an SSE subscriber attached).
+    pub fn promote(&self, id: u64) -> bool {
+        self.set_stream(id, true)
+    }
+
+    /// 0-based place of a waiting job in pick order (0 = next); `None` if not waiting.
+    pub fn position(&self, id: u64) -> Option<usize> {
+        let st = self.shared.0.lock().expect("queue lock");
+        st.stream
+            .iter()
+            .chain(st.background.iter())
+            .position(|j| j.input.id == id)
     }
 }
 
@@ -250,6 +374,7 @@ fn prep_loop(shared: &Shared, prepare: impl Fn(&JobInput) -> AnyPre) {
         let p = catch_unwind(AssertUnwindSafe(|| prepare(&input)));
         let mut st = lock.lock().expect("queue lock");
         let s = &mut *st;
+        // a job cancelled meanwhile is gone: its preparation is dropped
         if let Some(j) = s
             .stream
             .iter_mut()
@@ -260,6 +385,13 @@ fn prep_loop(shared: &Shared, prepare: impl Fn(&JobInput) -> AnyPre) {
             j.pre = p.map_or(Prep::Todo, Prep::Ready);
         }
         cv.notify_all();
+    }
+}
+
+/// A job left the queue for good (finished, failed or cancelled).
+fn finished(shared: &Shared, id: u64) {
+    if let Ok(mut st) = shared.0.lock() {
+        st.active.remove(&id);
     }
 }
 
@@ -274,8 +406,13 @@ fn work<R: Runner>(shared: &Shared, runner: &mut R, post: &SyncSender<PostItem<R
                     // being prepared: wait (re-picks if a stream job arrives meanwhile)
                     Some(true) => {}
                     Some(false) => {
-                        let j = st.stream.pop_front().or_else(|| st.background.pop_front());
-                        break j.expect("front exists");
+                        let j = st
+                            .stream
+                            .pop_front()
+                            .or_else(|| st.background.pop_front())
+                            .expect("front exists");
+                        st.active.insert(j.input.id, j.input.cancel.clone());
+                        break j;
                     }
                     None if st.closed => return,
                     None => {}
@@ -284,55 +421,77 @@ fn work<R: Runner>(shared: &Shared, runner: &mut R, post: &SyncSender<PostItem<R
             }
         };
         cv.notify_all();
-        let Job { input, pre, events } = job;
-        let tx = events.clone();
-        let mut emit = |e: Event| {
-            let _ = tx.send(e);
-        };
-        let res = catch_unwind(AssertUnwindSafe(|| {
-            let pre = match pre {
-                Prep::Ready(b) => *b
-                    .downcast::<R::Pre>()
-                    .map_err(|_| anyhow::anyhow!("prepared input has the wrong type"))?,
-                _ => R::prepare(&input),
+        let Job {
+            input, pre, events, ..
+        } = job;
+        let cancel = input.cancel.clone();
+        let res = {
+            let mut emit = |e: Event| {
+                cancel.send(&events, e);
             };
-            runner.gpu(&input, pre, &mut emit)
-        }));
+            catch_unwind(AssertUnwindSafe(|| {
+                let pre = match pre {
+                    Prep::Ready(b) => *b
+                        .downcast::<R::Pre>()
+                        .map_err(|_| anyhow::anyhow!("prepared input has the wrong type"))?,
+                    _ => R::prepare(&input),
+                };
+                runner.gpu(&input, pre, &mut emit)
+            }))
+        };
+        if cancel.is_cancelled() {
+            // the GPU is free now; nothing more is reported and the channel closes
+            finished(shared, input.id);
+            continue;
+        }
         let failed = match res {
             Ok(Ok(mid)) => post
-                .send((input, mid, events.clone()))
+                .send((input.clone(), mid, events.clone()))
                 .err()
                 .map(|_| "post thread stopped".to_string()),
             Ok(Err(e)) => Some(format!("{e:#}")),
             Err(p) => Some(format!("engine panicked: {}", panic_text(p))),
         };
         if let Some(message) = failed {
-            let _ = events.send(Event::Failed {
-                stage: runner.stage(),
-                message,
-            });
+            cancel.send(
+                &events,
+                Event::Failed {
+                    stage: runner.stage(),
+                    message,
+                },
+            );
+            finished(shared, input.id);
         }
     }
 }
 
-fn post_loop<M, F: Finish<M>>(mut fin: F, rx: Receiver<PostItem<M>>) {
+fn post_loop<M, F: Finish<M>>(mut fin: F, rx: Receiver<PostItem<M>>, shared: &Shared) {
     for (input, mid, events) in rx {
-        let tx = events.clone();
-        let mut emit = |e: Event| {
-            let _ = tx.send(e);
-        };
-        let res = catch_unwind(AssertUnwindSafe(|| fin.finish(&input, mid, &mut emit)));
-        let failed = match res {
-            Ok(Ok(())) => None,
-            Ok(Err(e)) => Some(format!("{e:#}")),
-            Err(p) => Some(format!("engine panicked: {}", panic_text(p))),
-        };
-        if let Some(message) = failed {
-            let _ = events.send(Event::Failed {
-                stage: fin.stage(),
-                message,
-            });
+        let cancel = input.cancel.clone();
+        // cancelled while waiting for post: skip the work entirely
+        if !cancel.is_cancelled() {
+            let res = {
+                let mut emit = |e: Event| {
+                    cancel.send(&events, e);
+                };
+                catch_unwind(AssertUnwindSafe(|| fin.finish(&input, mid, &mut emit)))
+            };
+            let failed = match res {
+                Ok(Ok(())) => None,
+                Ok(Err(e)) => Some(format!("{e:#}")),
+                Err(p) => Some(format!("engine panicked: {}", panic_text(p))),
+            };
+            if let Some(message) = failed {
+                cancel.send(
+                    &events,
+                    Event::Failed {
+                        stage: fin.stage(),
+                        message,
+                    },
+                );
+            }
         }
+        finished(shared, input.id);
     }
 }
 
@@ -357,6 +516,7 @@ impl Drop for GpuQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
 
     /// Blocks on its first job until `gate` is released; records run order.
     struct Fake {
@@ -465,5 +625,242 @@ mod tests {
             }
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    // ------------------------------------------------------------ E1: cancel / promote
+
+    type Gate = Arc<(Mutex<bool>, Condvar)>;
+
+    fn wait_gate(g: &Gate) {
+        let (l, c) = &**g;
+        let mut open = l.lock().unwrap();
+        while !*open {
+            open = c.wait(open).unwrap();
+        }
+    }
+
+    fn open_gate(g: &Gate) {
+        let (l, c) = &**g;
+        *l.lock().unwrap() = true;
+        c.notify_all();
+    }
+
+    /// GPU phase: reports `('g', id)`, emits detect, blocks on the gate if `id == gpu_hold`,
+    /// emits ocr, then checks for cancellation like a stage boundary. Post: reports `('p', id)`,
+    /// blocks if `id == post_hold`, emits letter.
+    struct Gated {
+        seen: Sender<(char, u64)>,
+        gpu_hold: u64,
+        gate: Gate,
+        fin: Option<GatedFin>,
+    }
+
+    struct GatedFin {
+        seen: Sender<(char, u64)>,
+        post_hold: u64,
+        gate: Gate,
+    }
+
+    impl Finish<u64> for GatedFin {
+        fn finish(&mut self, input: &JobInput, id: u64, emit: &mut dyn FnMut(Event)) -> Result<()> {
+            let _ = self.seen.send(('p', id));
+            if id == self.post_hold {
+                wait_gate(&self.gate);
+            }
+            input.cancel.check()?;
+            emit(Event::Stage(Stage::Letter));
+            Ok(())
+        }
+        fn stage(&self) -> Option<Stage> {
+            Some(Stage::Letter)
+        }
+    }
+
+    impl Runner for Gated {
+        type Pre = ();
+        type Mid = u64;
+        type Fin = GatedFin;
+        fn prepare(_: &JobInput) {}
+        fn gpu(&mut self, input: &JobInput, _: (), emit: &mut dyn FnMut(Event)) -> Result<u64> {
+            let _ = self.seen.send(('g', input.id));
+            emit(Event::Stage(Stage::Detect));
+            if input.id == self.gpu_hold {
+                wait_gate(&self.gate);
+            }
+            emit(Event::Stage(Stage::Ocr)); // dropped by the queue once cancelled
+            input.cancel.check()?;
+            Ok(input.id)
+        }
+        fn stage(&self) -> Option<Stage> {
+            Some(Stage::Ocr)
+        }
+        fn finisher(&mut self) -> GatedFin {
+            self.fin.take().expect("once")
+        }
+    }
+
+    fn gated(gpu_hold: u64, post_hold: u64) -> (GpuQueue, Receiver<(char, u64)>, Gate) {
+        let gate: Gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let (tx, rx) = channel();
+        let g = gate.clone();
+        let q = GpuQueue::start(8, move || {
+            Ok(Gated {
+                seen: tx.clone(),
+                gpu_hold,
+                gate: g.clone(),
+                fin: Some(GatedFin {
+                    seen: tx,
+                    post_hold,
+                    gate: g,
+                }),
+            })
+        })
+        .unwrap();
+        (q, rx, gate)
+    }
+
+    /// Every event until the channel closes (fails the test after 10 s).
+    fn drain(r: &Receiver<Event>) -> Vec<String> {
+        let mut out = Vec::new();
+        loop {
+            match r.recv_timeout(Duration::from_secs(10)) {
+                Ok(Event::Stage(s)) => out.push(s.as_str().to_string()),
+                Ok(Event::Failed { message, .. }) => out.push(format!("failed: {message}")),
+                Ok(other) => out.push(format!("{other:?}")),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return out,
+                Err(e) => panic!("channel neither closed nor finished: {e:?} after {out:?}"),
+            }
+        }
+    }
+
+    fn opts() -> PageOptions {
+        PageOptions::default()
+    }
+
+    fn img() -> RgbImage {
+        RgbImage::new(1, 1)
+    }
+
+    #[test]
+    fn cancel_queued_removes_it_without_events() {
+        let (q, seen, gate) = gated(1, 0);
+        let (_, r1) = q.submit(img(), opts(), false).unwrap();
+        assert_eq!(seen.recv().unwrap(), ('g', 1));
+        let (id2, r2) = q.submit(img(), opts(), false).unwrap();
+        let (_, r3) = q.submit(img(), opts(), false).unwrap();
+        assert_eq!(q.cancel(id2), CancelOutcome::Removed);
+        assert_eq!(q.queued(), 1);
+        assert!(
+            r2.recv().is_err(),
+            "a removed job's channel closes with no event"
+        );
+        open_gate(&gate);
+        assert_eq!(drain(&r1), ["detect", "ocr", "letter"]);
+        assert_eq!(drain(&r3), ["detect", "ocr", "letter"]);
+        let ran: Vec<u64> = seen
+            .try_iter()
+            .filter(|s| s.0 == 'g')
+            .map(|s| s.1)
+            .collect();
+        assert_eq!(ran, [3], "job 2 never reached the GPU");
+        assert_eq!(q.cancel(id2), CancelOutcome::NotFound);
+    }
+
+    #[test]
+    fn cancel_running_stops_at_next_check_and_frees_the_gpu() {
+        let (q, seen, gate) = gated(1, 0);
+        let (id1, r1) = q.submit(img(), opts(), false).unwrap();
+        let (_, r2) = q.submit(img(), opts(), false).unwrap();
+        assert_eq!(seen.recv().unwrap(), ('g', 1));
+        assert!(matches!(r1.recv().unwrap(), Event::Stage(Stage::Detect)));
+        assert_eq!(q.cancel(id1), CancelOutcome::Signalled);
+        let t = Instant::now();
+        open_gate(&gate);
+        // ocr (emitted after cancel), post and any failure are all suppressed
+        assert_eq!(drain(&r1), Vec::<String>::new());
+        assert_eq!(seen.recv().unwrap(), ('g', 2), "job 1 never reached post");
+        let free = t.elapsed();
+        assert_eq!(drain(&r2), ["detect", "ocr", "letter"]);
+        assert!(
+            free < Duration::from_secs(1),
+            "cancel -> next job took {free:?}"
+        );
+        assert_eq!(q.cancel(id1), CancelOutcome::NotFound);
+    }
+
+    #[test]
+    fn cancel_in_post_emits_nothing_more() {
+        let (q, seen, gate) = gated(0, 1);
+        let (id1, r1) = q.submit(img(), opts(), false).unwrap();
+        assert_eq!(seen.recv().unwrap(), ('g', 1));
+        assert_eq!(seen.recv().unwrap(), ('p', 1));
+        assert_eq!(q.cancel(id1), CancelOutcome::Signalled);
+        open_gate(&gate);
+        assert_eq!(
+            drain(&r1),
+            ["detect", "ocr"],
+            "no letter/done/failed after cancel"
+        );
+        let (_, r2) = q.submit(img(), opts(), false).unwrap();
+        assert_eq!(drain(&r2), ["detect", "ocr", "letter"]);
+    }
+
+    #[test]
+    fn promote_and_demote_reorder_waiting_jobs() {
+        let (q, seen, gate) = gated(1, 0);
+        let (_, r1) = q.submit(img(), opts(), false).unwrap();
+        assert_eq!(seen.recv().unwrap(), ('g', 1));
+        let (i2, r2) = q.submit(img(), opts(), false).unwrap();
+        let (i3, r3) = q.submit(img(), opts(), false).unwrap();
+        let (i4, r4) = q.submit(img(), opts(), false).unwrap();
+        assert_eq!(q.position(i4), Some(2));
+        assert!(q.promote(i4));
+        assert_eq!(
+            [i4, i2, i3].map(|i| q.position(i)),
+            [Some(0), Some(1), Some(2)]
+        );
+        assert!(q.set_stream(i4, false)); // demoted: back to its submit-order place
+        assert_eq!(
+            [i2, i3, i4].map(|i| q.position(i)),
+            [Some(0), Some(1), Some(2)]
+        );
+        assert!(q.promote(i3));
+        assert!(q.promote(i3)); // idempotent
+        assert_eq!(q.position(i3), Some(0));
+        open_gate(&gate);
+        for r in [&r1, &r2, &r3, &r4] {
+            assert_eq!(drain(r), ["detect", "ocr", "letter"]);
+        }
+        let ran: Vec<u64> = seen
+            .try_iter()
+            .filter(|s| s.0 == 'g')
+            .map(|s| s.1)
+            .collect();
+        assert_eq!(ran, [i3, i2, i4]);
+        assert!(!q.promote(i2), "finished jobs are not waiting");
+    }
+
+    #[test]
+    fn submit_ordered_keeps_the_callers_order() {
+        let (q, seen, gate) = gated(1, 0);
+        let (_, r1) = q.submit_ordered(img(), opts(), false, 1).unwrap();
+        assert_eq!(seen.recv().unwrap(), ('g', 1));
+        let (a, ra) = q.submit_ordered(img(), opts(), false, 20).unwrap();
+        let (b, rb) = q.submit_ordered(img(), opts(), false, 10).unwrap(); // a restart keeps its place
+        let (c, rc) = q.submit_ordered(img(), opts(), true, 30).unwrap();
+        assert_eq!(
+            [c, b, a].map(|i| q.position(i)),
+            [Some(0), Some(1), Some(2)]
+        );
+        open_gate(&gate);
+        for r in [&r1, &ra, &rb, &rc] {
+            assert_eq!(drain(r), ["detect", "ocr", "letter"]);
+        }
+        let ran: Vec<u64> = seen
+            .try_iter()
+            .filter(|s| s.0 == 'g')
+            .map(|s| s.1)
+            .collect();
+        assert_eq!(ran, [c, b, a]);
     }
 }
