@@ -39,6 +39,8 @@ pub struct Hole {
     pub mask: GrayImage,
     pub rect: Rect,
     pub panel: Option<Rect>,
+    /// index into layout.lettering
+    pub lettering: usize,
 }
 
 fn to_rect(b: [f32; 4], w: u32, h: u32) -> Rect {
@@ -93,6 +95,7 @@ pub fn holes(layout: &Layout, keep: &[usize]) -> Vec<Hole> {
                     height: y1 - y0,
                 },
                 panel,
+                lettering: i,
             })
         })
         .collect()
@@ -144,6 +147,20 @@ fn crop_box(iw: u32, ih: u32, [l, t, r, b]: [u32; 4], margin: u32) -> [u32; 4] {
     ]
 }
 
+/// How the page is split for the model (I3b latency A/B).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InpaintMode {
+    /// Koharu windows, each run at its own (dynamic) shape.
+    Windows,
+    /// Koharu windows, each padded to the smallest static square bucket, so ORT
+    /// reuses a handful of plans instead of re-planning per window shape.
+    Buckets,
+    /// One run over the whole page (dynamic shape per page size).
+    Whole,
+}
+
+const BUCKETS: [usize; 3] = [512, 768, 1024];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InpaintKind {
     /// ogkalu/lama-manga-onnx-dynamic (image + mask, any size).
@@ -156,13 +173,20 @@ struct Model {
     session: Session,
     kind: InpaintKind,
     device: Device,
+    /// pad ogkalu inputs to a static bucket shape
+    buckets: bool,
 }
 
 impl Model {
     /// Koharu `Lama::pad_forward` for ogkalu.
     fn ogkalu(&mut self, img: &RgbImage, mask: &GrayImage) -> Result<RgbImage> {
         let (w, h) = (img.width() as usize, img.height() as usize);
-        let (hp, wp) = (ceil8(h as u32) as usize, ceil8(w as u32) as usize);
+        let (mut hp, mut wp) = (ceil8(h as u32) as usize, ceil8(w as u32) as usize);
+        if self.buckets
+            && let Some(&b) = BUCKETS.iter().find(|&&b| b >= hp.max(wp))
+        {
+            (hp, wp) = (b, b);
+        }
         let plane = hp * wp;
         let (raw, mr) = (img.as_raw(), mask.as_raw());
         let mut x = vec![0f32; 3 * plane];
@@ -310,14 +334,33 @@ impl Model {
 }
 
 /// Windowed run over `holes` with one model.
-fn run_windows(model: &mut Model, img: &RgbImage, holes: &[Hole]) -> Result<RgbImage> {
-    let (w, h) = img.dimensions();
+fn union_of(w: u32, h: u32, holes: &[Hole]) -> GrayImage {
     let mut union = GrayImage::new(w, h);
     for hole in holes {
         for (d, s) in union.iter_mut().zip(hole.mask.iter()) {
             *d |= *s;
         }
     }
+    union
+}
+
+/// One model run: whole page (ogkalu only) or windowed.
+fn run_model(
+    model: &mut Model,
+    mode: InpaintMode,
+    img: &RgbImage,
+    holes: &[Hole],
+) -> Result<RgbImage> {
+    if mode == InpaintMode::Whole && model.kind == InpaintKind::Ogkalu {
+        let union = union_of(img.width(), img.height(), holes);
+        return model.ogkalu(img, &union);
+    }
+    run_windows(model, img, holes)
+}
+
+fn run_windows(model: &mut Model, img: &RgbImage, holes: &[Hole]) -> Result<RgbImage> {
+    let (w, h) = img.dimensions();
+    let union = union_of(w, h, holes);
     let regions: Vec<Region> = holes
         .iter()
         .map(|h| Region {
@@ -361,6 +404,7 @@ pub struct Inpainter {
     fallback: Option<Model>,
     gpu: bool,
     mem_mb: usize,
+    mode: InpaintMode,
     /// set once the fallback model took over
     pub fell_back: bool,
 }
@@ -381,11 +425,13 @@ impl Inpainter {
                 session,
                 kind,
                 device,
+                buckets: false,
             },
             fallback_path: fallback,
             fallback: None,
             gpu,
             mem_mb,
+            mode: InpaintMode::Windows,
             fell_back: false,
         })
     }
@@ -394,11 +440,50 @@ impl Inpainter {
         self.primary.device
     }
 
+    pub fn set_mode(&mut self, mode: InpaintMode) {
+        self.mode = mode;
+        self.primary.buckets = mode == InpaintMode::Buckets;
+    }
+
     pub fn model_name(&self) -> &'static str {
         match (self.fell_back, self.primary.kind) {
-            (true, _) | (false, InpaintKind::Liiesl) => "lama-liiesl-int8",
+            (true, _) => "lama-liiesl-int8",
+            (false, InpaintKind::Liiesl) => "lama-liiesl",
             (false, InpaintKind::Ogkalu) => "lama-ogkalu",
         }
+    }
+
+    /// Pre-warm at the shapes real pages use: each bucket (Buckets) or one page-sized run.
+    pub fn warm(&mut self, page: &RgbImage) -> Result<()> {
+        let (w, h) = page.dimensions();
+        let mut mask = GrayImage::new(w, h);
+        let (mx, my) = (w / 2, h / 4);
+        for y in my..(my + 64).min(h) {
+            for x in mx..(mx + 32).min(w) {
+                mask.put_pixel(x, y, Luma([255]));
+            }
+        }
+        if self.mode == InpaintMode::Buckets && self.primary.kind == InpaintKind::Ogkalu {
+            for b in BUCKETS {
+                let (bw, bh) = ((b as u32).min(w), (b as u32).min(h));
+                let img = imageops::crop_imm(page, 0, 0, bw, bh).to_image();
+                let m = imageops::crop_imm(&mask, 0, 0, bw, bh).to_image();
+                self.primary.ogkalu(&img, &m)?;
+            }
+            return Ok(());
+        }
+        let hole = Hole {
+            mask,
+            rect: Rect {
+                x: mx as i32,
+                y: my as i32,
+                width: 32,
+                height: 64,
+            },
+            panel: None,
+            lettering: 0,
+        };
+        self.inpaint(page, std::slice::from_ref(&hole)).map(|_| ())
     }
 
     /// Clean plate for `holes`. On a primary failure, loads the Liiesl fallback and retries.
@@ -407,7 +492,7 @@ impl Inpainter {
             return Ok(img.clone());
         }
         if !self.fell_back {
-            match run_windows(&mut self.primary, img, holes) {
+            match run_model(&mut self.primary, self.mode, img, holes) {
                 Ok(out) => return Ok(out),
                 Err(e) => {
                     let Some(p) = self.fallback_path.clone() else {
@@ -425,6 +510,7 @@ impl Inpainter {
                         session,
                         kind: InpaintKind::Liiesl,
                         device,
+                        buckets: false,
                     });
                     self.fell_back = true;
                 }

@@ -14,7 +14,7 @@ use sumi_letter::shape::{Shape, typeset_shape};
 use sumi_letter::typeset::{BlockStyle, Font, typeset_block};
 use sumi_runtime::runtime::DevicePref;
 
-use crate::inpaint::{Hole, InpaintKind, Inpainter};
+use crate::inpaint::{Hole, InpaintKind, InpaintMode, Inpainter};
 use crate::layout::LayoutModel;
 use crate::ocr::Charspot;
 use crate::pipeline::{Block, Detect, Engine, Inpaint, Letter, Ocr, Sfx, Translate};
@@ -38,6 +38,9 @@ impl Inpaint for Inpainter {
     }
     fn model(&self) -> &'static str {
         self.model_name()
+    }
+    fn warm(&mut self, page: &RgbImage) -> Result<()> {
+        Inpainter::warm(self, page)
     }
 }
 
@@ -168,7 +171,8 @@ impl Default for MemCaps {
         Self {
             layout: 2048,
             ocr: 1024,
-            inpaint: 2560,
+            // whole-page ogkalu needs ~3.9 GB on full-res pages (P1f; 2560 OOMs, I3b)
+            inpaint: 4096,
         }
     }
 }
@@ -194,6 +198,9 @@ pub struct EngineConfig {
     pub ocr_dir: PathBuf,
     pub inpaint: PathBuf,
     pub inpaint_kind: InpaintKind,
+    pub inpaint_mode: InpaintMode,
+    /// run every session once at load (first page then skips CUDA init)
+    pub warm_up: bool,
     pub inpaint_fallback: Option<PathBuf>,
     pub dialogue_font: PathBuf,
     pub sfx_font: PathBuf,
@@ -213,7 +220,7 @@ impl Engine {
         )
         .context("loading layout")?;
         let ocr = Charspot::load(&rt, &cfg.ocr_dir, cfg.gpu, cfg.mem.ocr).context("loading OCR")?;
-        let inp = Inpainter::load(
+        let mut inp = Inpainter::load(
             &rt,
             &cfg.inpaint,
             cfg.inpaint_kind,
@@ -222,12 +229,13 @@ impl Engine {
             cfg.mem.inpaint,
         )
         .context("loading inpainter")?;
+        inp.set_mode(cfg.inpaint_mode);
         let mut devices = vec![
             ("detect", layout.device.as_str().to_string()),
             ("ocr", ocr.device.as_str().to_string()),
             ("inpaint", inp.device().as_str().to_string()),
         ];
-        let translate: Option<Box<dyn Translate>> = match &cfg.translate {
+        let translate: Option<Box<dyn Translate + Send>> = match &cfg.translate {
             Some(t) => {
                 let pref = if cfg.gpu {
                     DevicePref::Auto
@@ -241,7 +249,7 @@ impl Engine {
             }
             None => None,
         };
-        Ok(Engine {
+        let mut engine = Engine {
             detect: Box::new(layout),
             ocr: Box::new(ocr),
             inpaint: Box::new(inp),
@@ -254,6 +262,28 @@ impl Engine {
             }),
             stage: None,
             devices,
-        })
+        };
+        if cfg.warm_up {
+            engine.warm_up().context("warm-up")?;
+        }
+        Ok(engine)
+    }
+
+    /// Dummy page through detect, OCR, inpaint and translate.
+    pub fn warm_up(&mut self) -> Result<()> {
+        let mut page = RgbImage::from_pixel(1200, 1700, image::Rgb([255, 255, 255]));
+        for y in 400..520 {
+            for x in 500..560 {
+                page.put_pixel(x, y, image::Rgb([0, 0, 0]));
+            }
+        }
+        self.detect.detect(&page)?;
+        self.ocr
+            .read(&image::imageops::crop_imm(&page, 480, 380, 100, 160).to_image())?;
+        self.inpaint.warm(&page)?;
+        if let Some(t) = self.translate.as_mut() {
+            t.page(&["テスト".to_string()], &[])?;
+        }
+        Ok(())
     }
 }

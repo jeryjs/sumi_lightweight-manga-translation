@@ -47,6 +47,8 @@ pub struct RuntimeConfig {
     pub cuda: bool,
     /// CPU intra-op threads per session.
     pub threads: usize,
+    /// CUDA arena cap (MiB, 0 = none) for sessions sumi-runtime builds: the translators (Fume).
+    pub translate_mem_mb: usize,
 }
 
 impl RuntimeConfig {
@@ -72,6 +74,7 @@ impl RuntimeConfig {
             cuda_bin: None,
             cuda: true,
             threads: 8,
+            translate_mem_mb: 1024,
         }
     }
 }
@@ -144,6 +147,7 @@ impl Runtime {
         let shared = sumi_runtime::runtime::RuntimeSettings {
             ort_dylib: Some(cfg.ort_dylib.clone()),
             cudnn_bin: cfg.cudnn_bin.clone(),
+            gpu_mem_mb: cfg.translate_mem_mb as f64,
             ..Default::default()
         };
         sumi_runtime::runtime::set_settings_source(move || shared.clone());

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use sumi_engine::inpaint::InpaintKind;
+use sumi_engine::inpaint::{InpaintKind, InpaintMode};
 use sumi_engine::runtime::RuntimeConfig;
 use sumi_engine::{Engine, EngineConfig, Event, GpuQueue, MemCaps, PageOptions, TranslateConfig};
 
@@ -46,6 +46,12 @@ fn main() -> Result<()> {
     let (mut out, mut backend, mut layout, mut ocr, mut inpaint, mut fallback, mut root) =
         (None, "local".to_string(), None, None, None, None, None);
     let mut context = false;
+    let (mut mode, mut kind, mut inpaint_mem) = (
+        InpaintMode::Whole,
+        InpaintKind::Ogkalu,
+        MemCaps::default().inpaint,
+    );
+    let (mut warm, mut translate_mem) = (true, None);
     let mut pages: Vec<PathBuf> = Vec::new();
     while let Some(a) = args.next() {
         let mut val = || args.next().context("missing value");
@@ -58,6 +64,24 @@ fn main() -> Result<()> {
             "--inpaint-fallback" => fallback = Some(PathBuf::from(val()?)),
             "--root" => root = Some(PathBuf::from(val()?)),
             "--context" => context = true,
+            "--inpaint-mode" => {
+                mode = match val()?.as_str() {
+                    "windows" => InpaintMode::Windows,
+                    "buckets" => InpaintMode::Buckets,
+                    "whole" => InpaintMode::Whole,
+                    m => bail!("unknown --inpaint-mode {m}"),
+                }
+            }
+            "--inpaint-kind" => {
+                kind = match val()?.as_str() {
+                    "ogkalu" => InpaintKind::Ogkalu,
+                    "liiesl" => InpaintKind::Liiesl,
+                    k => bail!("unknown --inpaint-kind {k}"),
+                }
+            }
+            "--inpaint-mem" => inpaint_mem = val()?.parse()?,
+            "--no-warm" => warm = false,
+            "--translate-mem" => translate_mem = Some(val()?.parse()?),
             _ => pages.push(PathBuf::from(a)),
         }
     }
@@ -69,14 +93,23 @@ fn main() -> Result<()> {
     }
     std::fs::create_dir_all(&out)?;
     let cfg = EngineConfig {
-        runtime: RuntimeConfig::from_root(&root),
+        runtime: RuntimeConfig {
+            translate_mem_mb: translate_mem
+                .unwrap_or(RuntimeConfig::from_root(&root).translate_mem_mb),
+            ..RuntimeConfig::from_root(&root)
+        },
         gpu: true,
-        mem: MemCaps::default(),
+        mem: MemCaps {
+            inpaint: inpaint_mem,
+            ..MemCaps::default()
+        },
         layout_main: layout.join("koharu-layout-highres.onnx"),
         layout_head: layout.join("koharu-layout-highres-mask-head-fp16.onnx"),
         ocr_dir: ocr.context("--ocr-dir required")?,
         inpaint: inpaint.context("--inpaint required")?,
-        inpaint_kind: InpaintKind::Ogkalu,
+        inpaint_kind: kind,
+        inpaint_mode: mode,
+        warm_up: warm,
         inpaint_fallback: fallback,
         dialogue_font: root.join("assets/fonts/anime_ace.ttf"),
         sfx_font: root.join("assets/fonts/Bangers-Regular.ttf"),

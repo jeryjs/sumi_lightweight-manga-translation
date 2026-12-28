@@ -4,7 +4,7 @@
 //! (`plate` erases, `text`/`sfx` letters; compose in `seq` order), then `done`.
 //! The engine renders everything (D5); patches carry pixels, the server encodes them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::time::Instant;
 
 use anyhow::Result;
@@ -156,6 +156,10 @@ pub trait Ocr {
 pub trait Inpaint {
     fn inpaint(&mut self, page: &RgbImage, holes: &[Hole]) -> Result<RgbImage>;
     fn model(&self) -> &'static str;
+    /// Run once at load so the first real page skips CUDA/cuDNN init and plan building.
+    fn warm(&mut self, _page: &RgbImage) -> Result<()> {
+        Ok(())
+    }
 }
 
 pub trait Translate {
@@ -193,7 +197,7 @@ pub struct Engine {
     pub detect: Box<dyn Detect>,
     pub ocr: Box<dyn Ocr>,
     pub inpaint: Box<dyn Inpaint>,
-    pub translate: Option<Box<dyn Translate>>,
+    pub translate: Option<Box<dyn Translate + Send>>,
     pub letter: Box<dyn Letter>,
     pub sfx: Box<dyn Sfx>,
     /// stage currently running (for `failed` events)
@@ -306,6 +310,52 @@ pub fn blocks_from(layout: &Layout) -> Vec<Block> {
         .collect()
 }
 
+/// Dialogue + SFX translations as (block index, text); runs on the translate thread.
+fn translate_blocks(
+    tr: &mut (dyn Translate + Send),
+    lines: &[String],
+    dialogue: &[usize],
+    previous: &[String],
+    sfx: &[usize],
+    sfx_lines: &[String],
+) -> Result<Vec<(usize, String)>> {
+    let mut out = Vec::new();
+    if !dialogue.is_empty() {
+        let r = tr.page(lines, previous)?;
+        out.extend(
+            dialogue
+                .iter()
+                .zip(r)
+                .map(|(&i, e)| (i, e.trim().to_string())),
+        );
+    }
+    if !sfx.is_empty() {
+        let llm = match tr.sfx(sfx_lines) {
+            Some(Ok(v)) => Some(v),
+            Some(Err(e)) => {
+                eprintln!("warning: SFX translation failed: {e:#}");
+                None
+            }
+            None => None,
+        };
+        for (k, &i) in sfx.iter().enumerate() {
+            let mut t = llm
+                .as_ref()
+                .and_then(|v| v.get(k))
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            if t.is_empty() {
+                // lexicon first, then romaji (local backends have no SFX LLM)
+                t = sumi_sfx::lookup_sfx(&sfx_lines[k])
+                    .or_else(|| crate::romaji::sfx_romaji(&sfx_lines[k]))
+                    .unwrap_or_default();
+            }
+            out.push((i, t));
+        }
+    }
+    Ok(out)
+}
+
 impl Engine {
     fn enter(&mut self, s: Stage, emit: &mut dyn FnMut(Event)) {
         self.stage = Some(s);
@@ -346,79 +396,103 @@ impl Engine {
             .collect();
         let source_lines: Vec<String> = dialogue.iter().map(|&i| src(&blocks[i])).collect();
 
-        if opts.has(Stage::Translate) && opts.has(Stage::Ocr) && self.translate.is_some() {
+        let do_tr = opts.has(Stage::Translate) && opts.has(Stage::Ocr) && self.translate.is_some();
+        let sfx_idx: Vec<usize> = if do_tr && opts.has(Stage::Sfx) {
+            (0..blocks.len())
+                .filter(|&i| blocks[i].kind == BlockKind::Sfx && has_japanese(&src(&blocks[i])))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let sfx_lines: Vec<String> = sfx_idx.iter().map(|&i| src(&blocks[i])).collect();
+        // I3b: inpaint (GPU) runs while translate (network/CPU or a small GPU model) runs.
+        // Holes are speculative: every block that may get a translation. A block whose
+        // translation comes back empty keeps its original pixels in the plate.
+        let cand: Vec<usize> = dialogue
+            .iter()
+            .chain(&sfx_idx)
+            .map(|&i| blocks[i].lettering)
+            .collect();
+        let do_inp = do_tr && opts.has(Stage::Inpaint) && !cand.is_empty();
+        let mut plate = page.clone();
+        if do_tr {
             self.enter(Stage::Translate, emit);
-            let t = Instant::now();
-            let tr = self.translate.as_mut().expect("checked");
-            if !dialogue.is_empty() {
-                let out = tr.page(&source_lines, &opts.previous_source)?;
-                for (&i, e) in dialogue.iter().zip(out) {
-                    let e = e.trim().to_string();
-                    blocks[i].translation = (!e.is_empty()).then_some(e);
-                }
+            if do_inp {
+                self.enter(Stage::Inpaint, emit);
             }
-            if opts.has(Stage::Sfx) {
-                let sfx: Vec<usize> = (0..blocks.len())
-                    .filter(|&i| blocks[i].kind == BlockKind::Sfx && has_japanese(&src(&blocks[i])))
+            let tr = self.translate.as_deref_mut().expect("checked");
+            let inp = &mut self.inpaint;
+            let (lines, previous, dl, sl, si) = (
+                &source_lines,
+                &opts.previous_source,
+                &dialogue,
+                &sfx_lines,
+                &sfx_idx,
+            );
+            let (tres, ires) = std::thread::scope(|s| {
+                let h = s.spawn(move || {
+                    let t = Instant::now();
+                    let r = translate_blocks(tr, lines, dl, previous, si, sl);
+                    (r, ms(t))
+                });
+                let ires = do_inp.then(|| {
+                    let t = Instant::now();
+                    let hs = holes(&layout, &cand);
+                    let r = inp.inpaint(page, &hs).map(|c| (c, hs));
+                    (r, ms(t))
+                });
+                (h.join(), ires)
+            });
+            let (tr_res, tr_ms) = tres.map_err(|_| anyhow::anyhow!("translate thread panicked"))?;
+            timings.insert("translate", tr_ms);
+            let translated = match tr_res {
+                Ok(v) => v,
+                Err(e) => {
+                    self.stage = Some(Stage::Translate);
+                    return Err(e);
+                }
+            };
+            for (i, t) in translated {
+                blocks[i].translation = (!t.is_empty()).then_some(t);
+            }
+            emit(Event::Blocks(blocks.clone()));
+            if let Some((ir, inp_ms)) = ires {
+                self.stage = Some(Stage::Inpaint);
+                let (clean, hs) = ir?;
+                timings.insert("inpaint", inp_ms);
+                let keep: HashSet<usize> = blocks
+                    .iter()
+                    .filter(|b| {
+                        b.translation.is_some()
+                            && (b.kind != BlockKind::Sfx || opts.has(Stage::Sfx))
+                    })
+                    .map(|b| b.lettering)
                     .collect();
-                if !sfx.is_empty() {
-                    let lines: Vec<String> = sfx.iter().map(|&i| src(&blocks[i])).collect();
-                    let llm = match tr.sfx(&lines) {
-                        Some(Ok(v)) => Some(v),
-                        Some(Err(e)) => {
-                            eprintln!("warning: SFX translation failed: {e:#}");
-                            None
+                let kept: Vec<&Hole> = hs.iter().filter(|h| keep.contains(&h.lettering)).collect();
+                for hole in &kept {
+                    let r = hole.rect;
+                    let (x0, y0) = (r.x as u32, r.y as u32);
+                    for y in y0..y0 + r.height {
+                        for x in x0..x0 + r.width {
+                            if hole.mask.get_pixel(x, y).0[0] != 0 {
+                                plate.put_pixel(x, y, *clean.get_pixel(x, y));
+                            }
                         }
-                        None => None,
-                    };
-                    for (k, &i) in sfx.iter().enumerate() {
-                        let mut t = llm
-                            .as_ref()
-                            .and_then(|v| v.get(k))
-                            .map(|s| s.trim().to_string())
-                            .unwrap_or_default();
-                        if t.is_empty() {
-                            // lexicon first, then romaji (local backends have no SFX LLM)
-                            t = sumi_sfx::lookup_sfx(&lines[k])
-                                .or_else(|| crate::romaji::sfx_romaji(&lines[k]))
-                                .unwrap_or_default();
-                        }
-                        blocks[i].translation = (!t.is_empty()).then_some(t);
                     }
                 }
+                for hole in kept {
+                    let r = hole.rect;
+                    let b = [r.x, r.y, r.x + r.width as i32, r.y + r.height as i32];
+                    emit(Event::Patch(Patch {
+                        seq,
+                        rect: [r.x as u32, r.y as u32, r.width, r.height],
+                        layer: Layer::Plate,
+                        image: crop(&plate, b),
+                    }));
+                    seq += 1;
+                }
             }
-            timings.insert("translate", ms(t));
-            emit(Event::Blocks(blocks.clone()));
         }
-
-        let keep: Vec<usize> = blocks
-            .iter()
-            .filter(|b| {
-                b.translation.is_some() && (b.kind != BlockKind::Sfx || opts.has(Stage::Sfx))
-            })
-            .map(|b| b.lettering)
-            .collect();
-        let plate = if opts.has(Stage::Inpaint) && !keep.is_empty() {
-            self.enter(Stage::Inpaint, emit);
-            let t = Instant::now();
-            let hs = holes(&layout, &keep);
-            let clean = self.inpaint.inpaint(page, &hs)?;
-            timings.insert("inpaint", ms(t));
-            for hole in &hs {
-                let r = hole.rect;
-                let b = [r.x, r.y, r.x + r.width as i32, r.y + r.height as i32];
-                emit(Event::Patch(Patch {
-                    seq,
-                    rect: [r.x as u32, r.y as u32, r.width, r.height],
-                    layer: Layer::Plate,
-                    image: crop(&clean, b),
-                }));
-                seq += 1;
-            }
-            clean
-        } else {
-            page.clone()
-        };
 
         let orig_l = to_l(page);
         let clean_l = to_l(&plate);
