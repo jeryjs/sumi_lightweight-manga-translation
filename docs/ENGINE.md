@@ -23,6 +23,8 @@ A profile picks implementations; client flags enable stages and debug overlays.
 - Output encoding to requested format/quality (D9).
 - Bearer-token auth; configurable bind address.
 
+> Koharu reuse mechanism: see DECISIONS D21 (vendored pure files + sync script; no fork, no runtime dependency).
+
 ## Proposed engine layout after P1a/P1b (owner sign-off pending)
 - **One runtime: ONNX Runtime (D18).** Koharu models as ONNX + Koharu's pure post-processing; no libtorch.
 - Vision = Koharu: layout-highres (onomatopoeia on, tuned threshold), Hayai OCR, Koharu masks/cleanup, LaMa, renderer +

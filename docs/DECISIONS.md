@@ -159,6 +159,17 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
 - Drop-in models are user-selectable in the sumi models dialog, with a hint per choice (size, speed, what improves).
   `/v1/info` lists installed models; the connector shows them, the server owns the choice.
 
+## D21 No forks, no upstream PRs (owner, 2026-12-28) – amends D16
+- The owner will not open PRs to Koharu (or others) and keeps no forks on his account.
+- With ORT (D18) Sumi links no Koharu crate. Reuse = **verbatim vendoring** (D16 option 4, now the chosen mechanism):
+  - `crates/sumi-koharu/src/upstream/`: the pure files only (koharu-ml layout types + koharu-leptonica, inpaint
+    flat/telea/tone/align/windows + helpers). Unmodified except a small, checked-in mechanical patch file
+    (visibility, crate paths). `KOHARU_COMMIT` pins the source; NOTICE keeps Koharu's MIT/Apache notices.
+  - A sync script fetches a chosen Koharu commit into scratch, copies the listed files, applies the patch, and fails
+    if the patch no longer applies. Each bump = script + diff review + tests + 15-page benchmark, one commit.
+  - Models come from Hugging Face as ONNX; nothing from koharu-runtime. Placement is not vendored (Sumi letterer, P1c).
+- Dropped: Koharu fork, runtime PR (R7), placement_compat.
+
 ## D15 No technical debt
 - Every shortcut gets a removal task in ROADMAP.md. Pin dependencies. Tests for protocol models, cache
   keys and blacklist logic come before UI.

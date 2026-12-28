@@ -27,7 +27,7 @@
 - Done: P3a Tachi skeleton on feat/sumi (:translation module, TranslationPreferences, SettingsTranslationScreen, Connections entry). Next P3b: /v1/info client, test connection, on-device check.
 - Done: I1 shared crates (23132c7, 23aed79, 7de4ba3) – CLI output byte-identical, clippy --all-targets + tests green.
 - Removal task: sumi-letter test loads its font from ../../cli/assets (fine in-workspace; fix if the crate is ever published).
-- Waiting on owner: OK to fork koharu-rs/koharu → jeryjs/koharu for the patch series (D16)? Blocks the engine crate.
+- Owner: no forks / no PRs → D21 vendoring + sync script. Engine crate unblocked.
 
 ## Running (old)
 - Done: P1d → D18 ORT. Next: P1f A/B of P1e candidates on ORT; P1c fair placement test; then protocol spec. Done: P1e model scout (RESEARCH.md); next: A/B of its candidates (P1f).
