@@ -32,6 +32,9 @@
 - Done: R1 (engine no longer depends on cli; CLI byte-identical; corpus 0 failures at I3 timings).
 - Owner priority (2026-12-28): reduce latency at every opportunity.
 - Was running: R1 extract sumi-runtime / sumi-translate / sumi-image; engine stops depending on cli (D23).
+- Done: I3c (cac3252): 3-thread queue (+11% throughput, single page unchanged); Fume cap verified (needs ~1066 MiB, default 0);
+  inpaint auto by free VRAM (>=9830 whole, >=8400 buckets, else Liiesl int8; only 'whole' exercised); SFX noise fallbacks skipped.
+  Open: detect CPU post (89 ms) off GPU thread; runtime warning on silent CUDA->CPU fallback; KOTAEE SFX grey ink.
 - Done: P1i protocol (c124cd7, 7536326): 13 findings resolved, 30 tests; adds async server-fetch, priority:stream, early blocks, ?inline small patches.
 - Done: I3b (8f1404a, 2ae0170): median 1773 → 866 ms/page, first page 3.7 → 1.2 s, 0.65 → 1.14 pages/s; VRAM 7.2 → 9.7 GB.
   Open: cross-page CPU/GPU pipelining; verify Fume VRAM cap; VRAM-aware inpaint auto-select; SFX romaji fallback quality.
