@@ -28,6 +28,7 @@
   Lesson: never run :app:spotlessApply (reformats ~35 unrelated upstream files); run spotlessApply on :translation only.
 - Done: P3c auto-translate filters (D22). P6 downloader hook must call `MangaLanguageHint.await(manga)` +
   `AutoTranslateFilter.shouldAutoTranslate(...)`.
+- Running in parallel with R1: P1h protocol kit (schema, vectors, mock server), R3-pre zh OCR check, P1g2 context re-check.
 - Running: R1 extract sumi-runtime / sumi-translate / sumi-image; engine stops depending on cli (D23).
 - Next: R2 CLI runs on sumi-engine (gate: 15-page benchmark ≥ old CLI); R3 delete old pipeline + old models (check zh/Paddle
   replacement first); then I3b (fixed-size windowed inpaint, Fume VRAM cap, SFX path), then I4 sumi serve.
