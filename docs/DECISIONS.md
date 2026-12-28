@@ -93,7 +93,14 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
 - Setting "After translating: **Keep original** (default) / Delete original". Delete saves space but
   disables "show original" and re-translation needs a re-download (say so in the summary).
 
-## D11 Chapter button mode
+## D11 Chapter button (REVISED by owner 2026-12-28 – swipe mode dropped as bloat)
+- No swipe, no global Download/Translate mode, no button-mode preference. Auto-translate-after-download covers the need.
+- The existing download button shows state: any download state without a translation → the normal download icon;
+  translated (downloaded or not) → a translated variant of the icon; translating → progress on the same button.
+- Manual actions live in the button's existing menu: "Translate", "Delete translation" (plus a11y custom actions).
+- Hidden entirely when the Translation master switch is off.
+
+## D11-old Chapter button mode (superseded)
 - Swiping the chapter **download** button switches a **persistent global mode** to Translate; every
   chapter list then renders the translate button, surviving restarts. Swiping the translate button
   switches back. It is app state, not a per-icon toggle.

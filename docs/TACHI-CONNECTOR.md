@@ -56,7 +56,7 @@ Repo `Y:/AndroidStudioProjects/TachiyomiSY`, branch `feat/sumi`. Facts verified 
 - Phone sends resolved imageUrl + headers map. Risks to test: igneous IP-binding, per-IP/account 509 quota from the server IP.
 - Precedent in SY: `exh/util/DataSaver.kt` already hands image URLs to external servers (wsrv.nl, Bandwidth Hero) with per-source exclusion – same shape as server-fetch.
 - EH pacing: `HttpPageLoader` uses 2 parallel loads, 10 pages ahead for EH – the translator must respect it.
-### Chapter button (D11)
+### Chapter button (D11 – revised: no swipe; state-driven icon + menu actions, see DECISIONS.md)
 - Leave `ChapterDownloadIndicator.kt` untouched. :translation provides a wrapper composable taking the app's download indicator as a slot; it reads the global mode, renders download or translate indicator, adds `detectHorizontalDragGestures` + `semantics { customActions }`. Only two call sites change: `MangaChapterListItem.kt:184`, `UpdatesUiItem.kt:339`.
 
 ## Codebase facts

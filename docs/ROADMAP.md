@@ -8,7 +8,7 @@
 | P3 | Tachi `:translation` module + Sumi connection settings + test connection | Builds; settings persist |
 | P4 | Reader one-shot translate + cache + show original | Downloaded + online chapters |
 | P5 | Stream overlay | Live boxes → erase → text |
-| P6 | Background queue, download/delete hooks, keep/delete original, button-mode swipe, error dialog | Owner satisfied → PR |
+| P6 | Background queue, download/delete hooks, keep/delete original, translated-state chapter icon + menu actions (D11 revised), error dialog | Owner satisfied → PR |
 | Later | On-device mode (LemonMTL/Yakuyomi as reference) | Only if remote proves itself |
 
 ## Status
