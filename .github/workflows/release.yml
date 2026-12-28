@@ -37,6 +37,8 @@ jobs:
           CARGO=$(sed -n 's/^version = "\(.*\)"/\1/p' cli/Cargo.toml | head -1)
           [ "$CARGO" = "$V" ] || { echo "::error::tag $GITHUB_REF_NAME is $V but Cargo.toml is $CARGO"; exit 1; }
           grep -q "^## \[$V\]" cli/CHANGELOG.md || { echo "::error::CHANGELOG.md has no [$V] section"; exit 1; }
+      - name: Dependency direction (D23, no crates/* -> cli)
+        run: python scripts/check-deps.py
       - run: cargo clippy --release --workspace --all-targets -- -D warnings
       - run: cargo test --release --workspace
       - run: cargo build --release
