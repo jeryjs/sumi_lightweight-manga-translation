@@ -19,6 +19,8 @@ Repo `Y:/AndroidStudioProjects/TachiyomiSY`, branch `feat/sumi`. Facts verified 
 | Reader menu | translate page/chapter, show original |
 
 ## Sumi connection settings
+- Lesson (P3b): LAN/loopback endpoints bypass the system proxy (Proxy.NO_PROXY); /v1/info calls run off the main thread.
+- One small upstream hook: `TextPreference.icon` exposed in Preference.kt (`// Sumi -->`).
 - Endpoint URL, token, test connection.
 - Languages, profile, stage flags, debug overlays (show boxes).
 - Stream in reader (on); translate after download (off).

@@ -23,6 +23,10 @@
   untracked translation/ folder left in the Tachi repo – review or delete before resuming P3a.
 
 ## Running (2026-12-28, after owner restart)
+- Done: P3b Tachi /v1/info client + Test connection, verified on m52 against a LAN mock (feat/sumi f9d864fb6a; 23 tests).
+  Removal task: placeholder Translate icon → final icon. Stale pref key pref_translation_button_mode is harmless.
+  Lesson: never run :app:spotlessApply (reformats ~35 unrelated upstream files); run spotlessApply on :translation only.
+- Queued (owner, after current runs; one claude-auto at a time): P3c auto-translate filters – see D22.
 - Done: I2 sumi-koharu (43 tests, CLI byte-identical). Next: I3 engine crate (ORT sessions + GPU queue + stage graph).
 - Removal task: imageproc git dep → crates.io release containing image-rs/imageproc#824.
 - Done: P1g context (D19 defaults set). Follow-ups: Fume context input; per-series glossary; re-check LLM result with

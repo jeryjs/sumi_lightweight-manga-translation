@@ -185,6 +185,14 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
   Our pure-Rust `processor.rs` replaces Koharu's torch pre/post (validated by P1d/P1f). imageproc is a git dep pinned to
   Koharu's fork rev (image-rs/imageproc#824) – removal task: switch to crates.io once released.
 
+## D22 Auto-translate filters (owner, 2026-12-28)
+- Auto-translate only for **selected sources** (multi-select in Translation settings; default none).
+- **Skip when the content is already in the target language.** Use the source's advertised language
+  (`Source.lang`); "all"/multi sources fall back to the next rule or translate.
+- **E-Hentai-based sources** expose the gallery's real language in metadata (SY's EH metadata/tags, e.g. language:english,
+  translated) → use it per manga, overriding the source language.
+- Manual "Translate" in the chapter menu ignores these filters.
+
 ## D15 No technical debt
 - Every shortcut gets a removal task in ROADMAP.md. Pin dependencies. Tests for protocol models, cache
   keys and blacklist logic come before UI.
