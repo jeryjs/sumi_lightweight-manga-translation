@@ -24,7 +24,7 @@ A profile picks implementations; client flags enable stages and debug overlays.
 - Bearer-token auth; configurable bind address.
 
 ## Proposed engine layout after P1a/P1b (owner sign-off pending)
-- **One runtime: libtorch via Koharu in the engine. No ORT in the engine process.** CLI stays ORT and light.
+- **One runtime: ONNX Runtime (D18).** Koharu models as ONNX + Koharu's pure post-processing; no libtorch.
 - Vision = Koharu: layout-highres (onomatopoeia on, tuned threshold), Hayai OCR, Koharu masks/cleanup, LaMa, renderer +
   placement (fork patch series, D16). Drop Moji, Baberu, Paddle, manga-ocr, ONNX layout/LaMa from the engine.
 - Sumi's model-free code moves into shared crates used by both cli/ and engine/: `sumi-letter` (typeset+shape),

@@ -141,6 +141,11 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
 - Offline translation is required. Options: Fume (ORT, 438 MB) or local GGUF via llama.cpp (Koharu's path, heavier).
 - Correction: earlier docs called Koharu translation "LLM-only/online"; it runs offline via local GGUF (llama.cpp).
 
+## D18 Runtime = ONNX Runtime CUDA (2026-12-28, P1d evidence)
+- Engine and CLI share one runtime: ORT (CUDA EP, CPU EP fallback). No libtorch. Koharu contributes models (as ONNX) and
+  its pure Rust post-processing (layout types, inpaint tiers, windowing) via a torch-free feature-split patch (D16 order).
+- Must-dos: FP32 Hayai OCR; split layout export; IOPaint-style windowed LaMa; bbox-limited mask upsample; CUDA EP memory cap.
+
 ## D15 No technical debt
 - Every shortcut gets a removal task in ROADMAP.md. Pin dependencies. Tests for protocol models, cache
   keys and blacklist logic come before UI.

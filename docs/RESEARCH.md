@@ -120,5 +120,18 @@
 - Licence metadata missing (bases MIT/Apache): Fume, Hayai ONNX export.
 - Report: %TEMP%/sumi-research/p1e-model-scout/REPORT.md.
 
+## P1d ORT vs libtorch (2026-12-28, run, 15 pages, GPU idle checked)
+- ORT CUDA (Rust ort rc.15) matches Koharu: layout 98.3% recall / IoU 0.92; Hayai v2.7 ONNX **FP32** 97.4% exact, CER 0.007
+  (FP16/INT8 loop and drop to 84–92% → ship FP32); ogkalu LaMa ONNX 42.70 dB vs Koharu 42.41 dB against Koharu's plate.
+- Install size: ORT **2.60 GB** (trimmed runtime 1.485 GB: ORT 199 MB, cuBLAS/cufft/cudart 710 MB, cuDNN 576 MB; models
+  1.18 GB) vs libtorch **4.79 GB** (all 11 CUDA DLLs load, no trimming possible).
+- Speed (median/page): layout 414 ms (GPU 272 + unoptimised Rust post 92), OCR 143 ms (libtorch 170),
+  inpaint 372 ms whole-page (Koharu windowed 117 ms) → port IOPaint windowing.
+- Layout: use perennialtech/koharu-layout-highres-onnx split export (Apache-2.0, 165 MB + 2 MB fp16 mask head);
+  cli's erdeneetemp export is ~4x slower (launch-bound). conv search = heuristic; CUDA EP memory limit ~1500 MB.
+- koharu-ml layout types compile torch-free (7 files + koharu-leptonica); feature-split patch possible.
+- Hayai ONNX export has no licence tag → prefer re-exporting from the Apache-2.0 safetensors.
+- Artifacts: %TEMP%/sumi-research/p1d-ort/.
+
 ## Scratch clones
 `%TEMP%/sumi-research/`: `koharu`, `Yakuyomi` (with `mihon` remote), `yakuyomi-engine`.
