@@ -32,6 +32,7 @@
 - Done: R1 (engine no longer depends on cli; CLI byte-identical; corpus 0 failures at I3 timings).
 - Owner priority (2026-12-28): reduce latency at every opportunity.
 - Was running: R1 extract sumi-runtime / sumi-translate / sumi-image; engine stops depending on cli (D23).
+- Done: P1i protocol (c124cd7, 7536326): 13 findings resolved, 30 tests; adds async server-fetch, priority:stream, early blocks, ?inline small patches.
 - Done: I3b (8f1404a, 2ae0170): median 1773 → 866 ms/page, first page 3.7 → 1.2 s, 0.65 → 1.14 pages/s; VRAM 7.2 → 9.7 GB.
   Open: cross-page CPU/GPU pipelining; verify Fume VRAM cap; VRAM-aware inpaint auto-select; SFX romaji fallback quality.
 - Done: R3-pre zh check (D24). R3 must keep Paddle zh OCR; engine needs language-routed OCR + 4 px crop margin.
