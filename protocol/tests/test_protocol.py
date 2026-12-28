@@ -450,4 +450,11 @@ class InjectionAndFetch(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    import os
+    import sys
+    for flag, env in (("--target-args", "SUMI_PROTOCOL_TARGET_ARGS"), ("--target", "SUMI_PROTOCOL_TARGET")):
+        if flag in sys.argv:
+            i = sys.argv.index(flag)
+            os.environ[env] = sys.argv[i + 1]
+            del sys.argv[i:i + 2]
     unittest.main()

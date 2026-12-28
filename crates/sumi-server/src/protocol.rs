@@ -1,0 +1,511 @@
+//! Protocol v1 wire types: canonical options, job ids, request validation, errors.
+
+use serde::Serialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use crate::config::{ENGINE_VERSION, Settings};
+
+pub const STAGES: [&str; 6] = ["detect", "ocr", "translate", "inpaint", "letter", "sfx"];
+
+fn deps(stage: &str) -> &'static [&'static str] {
+    match stage {
+        "detect" => &[],
+        "ocr" => &["detect"],
+        "translate" => &["ocr"],
+        "inpaint" => &["detect"],
+        "letter" => &["translate", "inpaint"],
+        "sfx" => &["translate", "inpaint"],
+        _ => &[],
+    }
+}
+
+/// Requested stages plus their dependencies, in run order.
+pub fn stage_closure(given: &[String]) -> Vec<String> {
+    let mut need: Vec<&str> = Vec::new();
+    let mut todo: Vec<&str> = given.iter().map(String::as_str).collect();
+    while let Some(s) = todo.pop() {
+        if !need.contains(&s) {
+            need.push(s);
+            todo.extend_from_slice(deps(s));
+        }
+    }
+    STAGES
+        .iter()
+        .filter(|s| need.contains(s))
+        .map(|s| s.to_string())
+        .collect()
+}
+
+/// Canonical options: every option present, stages closed + ordered, keys sorted (field order),
+/// no whitespace. Must match `json.dumps(opts, sort_keys=True, separators=(",", ":"))`.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct CanonicalOptions {
+    pub debug_boxes: bool,
+    pub format: String,
+    pub quality: u32,
+    pub source_lang: String,
+    pub stages: Vec<String>,
+    pub target_lang: String,
+}
+
+impl CanonicalOptions {
+    pub fn canon(&self) -> String {
+        serde_json::to_string(self).expect("canonical options serialize")
+    }
+}
+
+pub fn sha256_hex(data: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(data))
+}
+
+pub fn image_job_id(image_sha: &str, opts: &CanonicalOptions) -> String {
+    sha256_hex(format!("{image_sha}\n{}\n{ENGINE_VERSION}", opts.canon()).as_bytes())
+}
+
+pub fn url_job_id(url: &str, opts: &CanonicalOptions) -> String {
+    sha256_hex(format!("url\n{url}\n{}\n{ENGINE_VERSION}", opts.canon()).as_bytes())
+}
+
+pub fn is_sha(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+pub fn is_bcp47(s: &str) -> bool {
+    let mut parts = s.split('-');
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    if !(2..=3).contains(&first.len()) || !first.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return false;
+    }
+    parts.all(|p| (1..=8).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+#[derive(Debug, Clone)]
+pub struct Position {
+    pub series: String,
+    pub chapter: f64,
+    pub chapter_key: String,
+    pub page: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ContextReq {
+    pub position: Option<Position>,
+    pub depth: Option<u32>,
+}
+
+#[derive(Debug, Clone)]
+pub enum ImageRef {
+    Upload {
+        sha256: String,
+    },
+    Url {
+        url: String,
+        headers: Vec<(String, String)>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct CreateRequest {
+    pub image: ImageRef,
+    pub options: CanonicalOptions,
+    pub context: ContextReq,
+    pub priority_stream: bool,
+    pub force: bool,
+}
+
+fn obj<'a>(v: &'a Value, ctx: &str) -> Result<&'a serde_json::Map<String, Value>, String> {
+    v.as_object()
+        .ok_or_else(|| format!("{ctx} must be an object"))
+}
+
+fn opt_str<'a>(
+    o: &'a serde_json::Map<String, Value>,
+    key: &str,
+    ctx: &str,
+) -> Result<Option<&'a str>, String> {
+    match o.get(key) {
+        None => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s)),
+        Some(_) => Err(format!("{ctx}.{key} must be a string")),
+    }
+}
+
+fn parse_position(v: &Value) -> Result<Position, String> {
+    let o = obj(v, "position")?;
+    let series = match o.get("series") {
+        Some(Value::String(s)) if is_sha(s) => s.clone(),
+        _ => return Err("position.series must be a lowercase hex sha256".into()),
+    };
+    let chapter = match o.get("chapter") {
+        Some(Value::Number(n)) => n
+            .as_f64()
+            .filter(|f| f.is_finite())
+            .ok_or("position.chapter must be a number")?,
+        _ => return Err("position.chapter must be a number".into()),
+    };
+    let chapter_key = match o.get("chapter_key") {
+        Some(Value::String(s)) if is_sha(s) => s.clone(),
+        _ => return Err("position.chapter_key must be a lowercase hex sha256".into()),
+    };
+    let page = match o.get("page") {
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .ok_or("position.page must be a non-negative integer")?,
+        _ => return Err("position.page must be a non-negative integer".into()),
+    };
+    Ok(Position {
+        series,
+        chapter,
+        chapter_key,
+        page,
+    })
+}
+
+fn parse_options(v: &Value, s: &Settings) -> Result<CanonicalOptions, String> {
+    let o = obj(v, "options")?;
+    let source_lang = match opt_str(o, "source_lang", "options")? {
+        Some(x) if x == "auto" || is_bcp47(x) => {
+            if x != "auto" && !s.languages_source.iter().any(|l| l == x) {
+                return Err(format!("unsupported source_lang {x}"));
+            }
+            x.to_string()
+        }
+        Some(x) => return Err(format!("unsupported source_lang {x}")),
+        None => s.defaults.source_lang.clone(),
+    };
+    let target_lang = match opt_str(o, "target_lang", "options")? {
+        Some(x) if is_bcp47(x) && s.languages_target.iter().any(|l| l == x) => x.to_string(),
+        Some(x) => return Err(format!("unsupported target_lang {x}")),
+        None => s.defaults.target_lang.clone(),
+    };
+    let format = match opt_str(o, "format", "options")? {
+        Some(x) if s.formats.iter().any(|f| f == x) => x.to_string(),
+        Some(x) => return Err(format!("unsupported format {x}")),
+        None => s.defaults.format.clone(),
+    };
+    let quality = match o.get("quality") {
+        None => s.defaults.quality,
+        Some(Value::Number(n)) => match n.as_u64() {
+            Some(q @ 1..=100) => q as u32,
+            _ => return Err("options.quality must be an integer in 1..=100".into()),
+        },
+        Some(_) => return Err("options.quality must be an integer in 1..=100".into()),
+    };
+    let stages = match o.get("stages") {
+        None => STAGES.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+        Some(Value::Array(a)) => {
+            if a.is_empty() {
+                return Err("options.stages must not be empty".into());
+            }
+            let mut given = Vec::with_capacity(a.len());
+            for item in a {
+                let st = item
+                    .as_str()
+                    .ok_or("options.stages items must be stage names")?;
+                if !STAGES.contains(&st) {
+                    return Err(format!("unknown stage {st}"));
+                }
+                if given.iter().any(|g| g == st) {
+                    return Err(format!("duplicate stage {st}"));
+                }
+                given.push(st.to_string());
+            }
+            stage_closure(&given)
+        }
+        Some(_) => return Err("options.stages must be an array".into()),
+    };
+    let debug_boxes = match o.get("debug_boxes") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err("options.debug_boxes must be a boolean".into()),
+    };
+    let _ = stages; // closed above
+    Ok(CanonicalOptions {
+        debug_boxes,
+        format,
+        quality,
+        source_lang,
+        stages,
+        target_lang,
+    })
+}
+
+/// Validate a `POST /v1/jobs` body against the (lenient, forward-compatible) protocol schema.
+pub fn parse_create(body: &Value, s: &Settings) -> Result<CreateRequest, String> {
+    let b = obj(body, "body")?;
+    let image_v = b.get("image").ok_or("image is required")?;
+    let im = obj(image_v, "image")?;
+    let has_sha = im.contains_key("sha256");
+    let has_url = im.contains_key("url");
+    let image = match (has_sha, has_url) {
+        (true, true) => return Err("image must be either sha256 or url, not both".into()),
+        (false, false) => return Err("image requires sha256 or url".into()),
+        (true, false) => {
+            let sha = im
+                .get("sha256")
+                .and_then(Value::as_str)
+                .filter(|s| is_sha(s));
+            let sha = sha.ok_or("image.sha256 must be a lowercase hex sha256")?;
+            ImageRef::Upload {
+                sha256: sha.to_string(),
+            }
+        }
+        (false, true) => {
+            let url = match im.get("url") {
+                Some(Value::String(u)) if u.starts_with("http://") || u.starts_with("https://") => {
+                    u.clone()
+                }
+                _ => return Err("image.url must be an http(s) URL".into()),
+            };
+            let mut headers = Vec::new();
+            if let Some(h) = im.get("headers") {
+                let ho = h.as_object().ok_or("image.headers must be an object")?;
+                for (k, v) in ho {
+                    let val = v.as_str().ok_or("image.headers values must be strings")?;
+                    headers.push((k.clone(), val.to_string()));
+                }
+            }
+            ImageRef::Url { url, headers }
+        }
+    };
+    let options = match b.get("options") {
+        None => parse_options(&Value::Object(Default::default()), s)?,
+        Some(v) => parse_options(v, s)?,
+    };
+    let mut context = ContextReq::default();
+    if let Some(cv) = b.get("context") {
+        let co = obj(cv, "context")?;
+        if let Some(p) = co.get("position") {
+            context.position = Some(parse_position(p)?);
+        }
+        if let Some(d) = co.get("depth") {
+            let d = d
+                .as_u64()
+                .ok_or("context.depth must be a non-negative integer")?;
+            if d > s.context.max_depth as u64 {
+                return Err(format!(
+                    "context.depth {d} > max_depth {}",
+                    s.context.max_depth
+                ));
+            }
+            context.depth = Some(d as u32);
+        }
+        for k in ["client", "source_id", "manga"] {
+            let _ = opt_str(co, k, "context")?;
+        }
+    }
+    let priority_stream = match b.get("priority") {
+        None => false,
+        Some(Value::String(p)) if p == "stream" => true,
+        Some(Value::String(p)) if p == "background" => false,
+        Some(_) => return Err("priority must be 'stream' or 'background'".into()),
+    };
+    let force = match b.get("force") {
+        None => false,
+        Some(Value::Bool(v)) => *v,
+        Some(_) => return Err("force must be a boolean".into()),
+    };
+    Ok(CreateRequest {
+        image,
+        options,
+        context,
+        priority_stream,
+        force,
+    })
+}
+
+// ---------------------------------------------------------------- errors
+
+pub fn retryable(code: &str) -> bool {
+    matches!(
+        code,
+        "blob_missing" | "hash_mismatch" | "fetch_timeout" | "busy" | "cancelled" | "internal"
+    )
+}
+
+pub fn http_status(code: &str) -> u16 {
+    match code {
+        "unauthorized" => 401,
+        "bad_request" => 400,
+        "not_found" => 404,
+        "blob_missing" => 409,
+        "hash_mismatch" => 400,
+        "too_large" => 413,
+        "unsupported_image" => 415,
+        "fetch_forbidden" | "fetch_bad_image" => 502,
+        "fetch_timeout" => 504,
+        "busy" => 503,
+        "cancelled" => 409,
+        _ => 500,
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ErrorObj {
+    pub code: String,
+    pub message: String,
+    pub stage: Option<String>,
+    pub retryable: bool,
+    pub request_id: String,
+}
+
+impl ErrorObj {
+    pub fn new(
+        code: &str,
+        message: impl Into<String>,
+        stage: Option<String>,
+        request_id: &str,
+    ) -> Self {
+        Self {
+            code: code.to_string(),
+            message: message.into(),
+            stage,
+            retryable: retryable(code),
+            request_id: request_id.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ApiError {
+    pub code: &'static str,
+    pub message: String,
+    pub stage: Option<String>,
+    pub headers: Vec<(String, String)>,
+}
+
+impl ApiError {
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            stage: None,
+            headers: Vec::new(),
+        }
+    }
+    pub fn with_header(mut self, k: &str, v: impl Into<String>) -> Self {
+        self.headers.push((k.to_string(), v.into()));
+        self
+    }
+    pub fn bad_request(m: impl Into<String>) -> Self {
+        Self::new("bad_request", m)
+    }
+    pub fn not_found(m: impl Into<String>) -> Self {
+        Self::new("not_found", m)
+    }
+    pub fn internal(m: impl Into<String>) -> Self {
+        Self::new("internal", m)
+    }
+    pub fn blob_missing(m: impl Into<String>) -> Self {
+        Self::new("blob_missing", m)
+    }
+    pub fn unauthorized() -> Self {
+        Self::new("unauthorized", "missing or wrong bearer token")
+            .with_header("WWW-Authenticate", "Bearer realm=\"sumi\"")
+    }
+    pub fn busy(retry_after_s: u64) -> Self {
+        Self::new("busy", "queue full").with_header("Retry-After", retry_after_s.to_string())
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CreateResp {
+    pub id: String,
+    pub state: &'static str,
+    pub result: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ContextUsed {
+    pub chapter: f64,
+    pub page: u64,
+    pub kind: &'static str,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closure_matches_protocol() {
+        let v = |xs: &[&str]| stage_closure(&xs.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(
+            v(&["letter"]),
+            ["detect", "ocr", "translate", "inpaint", "letter"]
+        );
+        assert_eq!(v(&["inpaint"]), ["detect", "inpaint"]);
+        assert_eq!(
+            v(&["sfx", "detect"]),
+            ["detect", "ocr", "translate", "inpaint", "sfx"]
+        );
+        assert_eq!(v(&["ocr"]), ["detect", "ocr"]);
+        let rev: Vec<String> = STAGES.iter().rev().map(|s| s.to_string()).collect();
+        assert_eq!(stage_closure(&rev), STAGES);
+    }
+
+    #[test]
+    fn canonical_json_is_sorted_and_compact() {
+        let s = Settings::default();
+        let req = parse_create(
+            &serde_json::json!({"image": {"sha256": "0".repeat(64)}}),
+            &s,
+        )
+        .unwrap();
+        assert_eq!(
+            req.options.canon(),
+            r#"{"debug_boxes":false,"format":"webp","quality":95,"source_lang":"auto","stages":["detect","ocr","translate","inpaint","letter","sfx"],"target_lang":"en"}"#
+        );
+        let explicit = parse_create(
+            &serde_json::json!({"image": {"sha256": "0".repeat(64)}, "options": {"stages": ["sfx", "letter"], "quality": 95, "format": "webp", "target_lang": "en", "source_lang": "auto", "debug_boxes": false}}),
+            &s,
+        )
+        .unwrap();
+        assert_eq!(explicit.options, req.options);
+    }
+
+    #[test]
+    fn validation_rejects_bad_requests() {
+        let s = Settings::default();
+        let sha = "0".repeat(64);
+        for body in [
+            serde_json::json!({}),
+            serde_json::json!({"image": {"sha256": sha, "url": "https://x"}}),
+            serde_json::json!({"image": {"sha256": "ABC"}}),
+            serde_json::json!({"image": {"sha256": sha}, "options": {"stages": []}}),
+            serde_json::json!({"image": {"sha256": sha}, "options": {"stages": ["detect", "detect"]}}),
+            serde_json::json!({"image": {"sha256": sha}, "options": {"stages": ["nope"]}}),
+            serde_json::json!({"image": {"sha256": sha}, "options": {"source_lang": "xx"}}),
+            serde_json::json!({"image": {"sha256": sha}, "options": {"quality": 0}}),
+            serde_json::json!({"image": {"sha256": sha}, "options": {"quality": 95.5}}),
+            serde_json::json!({"image": {"sha256": sha}, "context": {"depth": 99}}),
+            serde_json::json!({"image": {"sha256": sha}, "priority": "now"}),
+        ] {
+            assert!(parse_create(&body, &s).is_err(), "accepted {body}");
+        }
+        // unknown fields are forward-compatible
+        let ok = parse_create(
+            &serde_json::json!({"image": {"sha256": sha, "future": 1}, "options": {"new_opt": true}, "x": 1}),
+            &s,
+        );
+        assert!(ok.is_ok());
+    }
+
+    #[test]
+    fn job_id_formula() {
+        let s = Settings::default();
+        let req = parse_create(
+            &serde_json::json!({"image": {"sha256": "a".repeat(64)}}),
+            &s,
+        )
+        .unwrap();
+        let canon = req.options.canon();
+        let want = sha256_hex(format!("{}\n{canon}\n{ENGINE_VERSION}", "a".repeat(64)).as_bytes());
+        assert_eq!(image_job_id(&"a".repeat(64), &req.options), want);
+        let want_url =
+            sha256_hex(format!("url\nhttps://e/x.png\n{canon}\n{ENGINE_VERSION}").as_bytes());
+        assert_eq!(url_job_id("https://e/x.png", &req.options), want_url);
+    }
+}
