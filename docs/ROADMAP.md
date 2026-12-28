@@ -14,10 +14,11 @@
 ## Status
 - Done: Sumi branch `feat/sumi-engine` – CLI moved to `cli/` (workspace), tests + `sumi doctor` pass.
 - Done: Tachi branch `feat/sumi` created off `master` (no changes yet).
+- Done: P0d prior-art + protocol research (see RESEARCH.md). Running: P0a Koharu-as-library, P0b compression, P0c Tachi recon.
 
 ## Open questions
 - R1 Which Koharu crates build outside its workspace; libtorch acquisition on Windows/Linux.
 - R2 GPU scheduling across clients; batching.
 - R3 Reliable proactive signal that a source's images can't be server-fetched.
 - R4 Streaming patch granularity vs mobile bandwidth.
-- R5 Yakuyomi license clarification.
+- ~~R5 Yakuyomi license~~ – resolved: GPL-3.0, ideas only (P0d).

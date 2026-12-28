@@ -98,7 +98,8 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
   `connected_to_wifi`. New strings go in a Sumi section.
 
 ## D14 References: ideas, not code
-- Yakuyomi's license is ambiguous (GitHub: Apache-2.0; README/LICENSE-YAKUYOMI: GPL-3.0). Copy ideas
+- Yakuyomi is **GPL-3.0** (confirmed by P0d from LICENSE-YAKUYOMI.md + yakuyomi-engine LICENSE; GitHub's
+  Apache-2.0 metadata is misleading). Ideas only – no code, weights or prompt text. Copy ideas
   only until resolved: `TranslatingPageLoader` wrapper, queue, "materials" cache for re-render, "never
   replace a page with something worse".
 

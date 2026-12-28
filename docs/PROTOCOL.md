@@ -3,6 +3,17 @@
 Transport: HTTP(S) + Server-Sent Events. Auth: `Authorization: Bearer <token>`.
 Geometry in source-image pixels. Languages BCP-47.
 
+## Transport (proposed by P0d; finalise in P1)
+- SSE for control/geometry/progress: monotonic `id:` per event, `Last-Event-ID` resume, first frame after
+  (re)connect is a snapshot. 15 s keepalive comments. Headers `Cache-Control: no-cache, no-transform`.
+- Patch pixels are **not** base64 in SSE: `patch` events carry `{rect, stage, hash}` and the client fetches
+  `GET /v1/blobs/{sha256}` (immutable, ETag = hash). Measure the extra RTT over Tailscale (R4); fallback =
+  inline small patches.
+- Uploads deduped by hash: `HEAD /v1/blobs/{sha256}` before upload. No tus in v1.
+- Rejected for v1: WebSocket (no gain for one-way stream, worse proxy story), single binary chunked stream
+  (MIT-style; kept as a possible later fast path).
+- README must document nginx/Caddy/Cloudflare settings for SSE.
+
 ## Endpoints (provisional)
 - `GET /v1/meta` – version, profiles, languages, formats, capabilities.
 - `POST /v1/jobs` – create a job:
