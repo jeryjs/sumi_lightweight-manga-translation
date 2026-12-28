@@ -157,5 +157,47 @@
 4. Keep `placement::place` as a benchmark oracle behind `sumi-koharu` / `placement_compat` (D16) — proven callable, ~20 ms/page — not a runtime dependency. Adopt `koharu-renderer` later only as glyph rasterizer if needed.
 5. Gate any port on re-running this fair test: 0 visible spills, hyphenated ≤1, micro-text ≈0, K/S size near 1 without Koharu's overflow rate.
 
+## P1f model A/B on ORT (2026-12-28, run, human-audited GT)
+### Verdict
+
+- **Layout post-opt**: keep it. `post_ms` mean **103.54 → 20.03 ms (5.17×)**; layout JSON identical on 15/15 pages and **119/119 per-letter masks byte-identical**.
+- **OCR**: split. **charspot-v2-base** wins total edits (24 vs 41; CER 2.16% vs 3.69%, macro 2.11% vs 2.66%), dense/printed text, model size (193 MB vs 856 MB) and VRAM (229 vs 1117 MiB). **Hayai fp32** wins normal dialogue (98.0% vs 96.1% EM, 0.20% vs 0.50% CER) and SFX CER, but mangles ISBN/small print. **charspot-small** equals base overall CER at 42 MB and is the only fast CPU OCR (17 ms/crop). GPU/CPU outputs identical (117/117).
+- **Inpaint**: all usable; pooled in-mask PSNR spread ≤0.6 dB. **ogkalu LaMa whole** is visually cleanest (333 ms/page, 3.9 GB peak). **Liiesl fp16/int8** close in quality (935–1081 MiB, ~415 ms/page); int8 leaves occasional speckles. **nano** fastest (93 ms/page GPU, 0.43 s/page CPU) but visibly blurs line art/screentone. Fixed-512 models avoid an ORT CUDA dynamic-shape slowdown that hits windowed ogkalu (~980 ms/page median).
+- **Font**: **int8 is not usable**: batch-size dependent (same crops fp32 batch1 vs batch8 maxdiff 0.0, int8 **162.69**), only 14.5% block / 11.8% crop top-1 agreement at batch=1 (cosine 0.15), and slower than fp32 on GPU and CPU. Use fp32.
+- **Parity checks**: Hayai GPU = P1d `ocr_fp32_k512` (117/117, 0 diffs); ogkalu whole = `inpaint_ort` (maxdiff 0); masks from new layout = `masks15` (119/119).
+
+### Findings
+
+- **Human GT**: 117 blocks (107 Text, 8 readable SFX; 2 excluded as illegible). All disputed regions visually read from enlarged crops. GT confirms all models share 2 errors: page01#04 `べ` read as `ぺ` (all), y101p018#07 `ロとう` read as `0とう` (all).
+- **Dialogue (102 Text blocks, lenient norm)**: Hayai CER 0.20% / EM 98.0% (2 edits); base 0.50% / 96.1% (5); small 0.60% / 95.1% (6). Charspot errors: brackets `『』` vs `「」`, dropped dakuten `お゙ー→おー`, small adds `きょぅこ`.
+- **Printed/latin/symbol Text (5)**: Hayai CER 32.77% EM 20% (39 edits); small 15.13% / 20%; base 15.97% / 40% (base gets `¥` and nearly the full ISBN line; charspot still fails pen label and adds one `I` in `YOTSUBA&!KIYOHIKOAZUMA`).
+- **SFX (8)**: Hayai CER 12.50% EM 75%; small/base 31.25% / 87.5% (7/8 exact, but `Pan de maebay!!` is badly garbled).
+- **Raw NFKC text CER/EM**: Hayai 4.87%/88.8%; small 3.22%/88.8%; base 3.13%/90.7%.
+- **Inpaint port**: `processor.rs` (contour boxes, margin 128, WHOLE=800, ceil-mod-8 pad, alpha blend) + `windows.rs` planner (66 windows/15 pages, 28 >512 handled by aspect-preserving fit for fixed-512 models — our harness choice, not an upstream contract). All runs used the same `masks15`-derived masks.
+- **Visual audit (6 hard crops read + 15 full sheets)**: ogkalu windowed/whole cleanest on white and SFX; liiesl int8 speckles on white and smears the screentone sign; nano blurs/breaks thin line art and screentone; all ORT LaMa variants smooth the p03 screentone sign because Koharu fill tiers are not ported. Whole-page PSNR is dominated by unmasked-region differences because P1d masks miss some text Koharu removed (e.g. y104p053 ISBN/credits).
+- **Font batch test**: Python ORT confirms fp32 batch-invariant (0.0) while int8 batch1≠batch8 (162.69 maxdiff), repeatable within a batch; int8 batch1 vs fp32 top-1 2/8 with per-crop cosine 0.01–1.0. Graph cause not inspected (`onnx` package unavailable).
+
+### Numbers
+
+**OCR (15 pages / 117 crops, load excluded)**
+
+| Model | size | GPU total / ms/crop / med page | CPU total 
+...
+### Recommendation
+
+**Quality GPU (~719 MB total; 12 GB):**
+- Layout: keep highres fp32 + mask-head fp16 = **175.5 MB**.
+- OCR: **charspot-v2-base 193.0 MB** (24 edits, best macro CER, better printed text, 16 ms/crop, 229 MiB). Alternative: Hayai fp32 **855.6 MB** if dialogue-only fidelity matters (+663 MB, +888 MiB, 98.0% dialogue EM but poor ISBN print).
+- Inpaint: **ogkalu LaMa 206.3 MB whole-page** (best visual audit, 333 ms/page avg, 3.9 GB peak). If VRAM tight: **Liiesl int8 59.8 MB** (935 MiB, ~389 ms/page, pooled PSNR 25.86, slight speckle artifacts) or ogkalu Koharu-windowed (1.7 GB, ~0.87 s/page).
+- Font: **fp32 144.5 MB**. Never int8.
+
+**Light/CPU (~371 MB including font; 227 MB without font):**
+- Layout: same 175.5 MB (older 88.5 MB fp16 layout exists but was not re-validated here).
+- OCR: **charspot-v2-small 41.9 MB** (17 ms/crop CPU, 12.1 GPU, same overall CER as base).
+- Inpaint: **nano 9.2 MB** (0.43 s/page CPU, 93 ms/page GPU, 667 MiB; visibly blurrier on line art/screentone).
+- Font: **fp32 144.5 MB** (CPU 77 ms/crop; 5-margin sweep ~45 s/15 pages).
+
+Follow-ups: lock OCR policy (charspot-base default vs Hayai dialogue), drop font int8 and record batch-dependence, pick inpaint shipping policy (whole-page ogkalu vs fixed-shape Liiesl int8/nano), and second-audit ambiguous GT if OCR choice is contested.
+
 ## Scratch clones
 `%TEMP%/sumi-research/`: `koharu`, `Yakuyomi` (with `mihon` remote), `yakuyomi-engine`.

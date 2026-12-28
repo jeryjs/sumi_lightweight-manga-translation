@@ -17,7 +17,7 @@
 - Done: P0d prior-art + protocol research (see RESEARCH.md). Done: P0b compression (RESEARCH.md; D9 amendment pending owner). Done: P0c Tachi recon. Done: P0a Koharu-as-library – gate passed (RESEARCH.md; option A/B/C pending owner, ENGINE.md). Running: P0b2 full-res compression.
 
 ## Status notes
-- Done: P1c placement (RESEARCH.md). Running: P1f.
+- Done: P1c placement, P1f model A/B (RESEARCH.md). No subagents running. Pending owner: model tiers, protocol O1/O2.
 - Protocol v1 draft written (PROTOCOL.md), awaiting owner review.
 - Tachi feat/sumi: a9b9affdb6 moves the Discord note (done). P3a skeleton was stopped mid-way for a laptop restart;
   untracked translation/ folder left in the Tachi repo – review or delete before resuming P3a.
