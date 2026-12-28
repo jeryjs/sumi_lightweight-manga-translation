@@ -196,6 +196,14 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
   the manga hint beats the source language; all/multi/und fall through to the hint; unknown → translate.
   `MangaLanguageHint` reads SY's stored EH metadata (no network). Not yet checked on device.
 
+## D23 Dependency direction (2026-12-28, after I3 review)
+- Dependencies point only downward: `cli → sumi-engine → sumi-{runtime,translate,image,koharu,letter,sfx,text}`.
+  No crate under `crates/` may depend on `cli`; enforced by a CI `cargo tree` check.
+- Library crates never read `sumi.toml` or other global config; they take explicit settings. Only `cli` reads config.
+- One pipeline: the CLI (run, TUI, serve) runs on sumi-engine; the old CLI pipeline is deleted (R2/R3).
+- Lesson: I3 imported from the CLI crate and it was accepted as a "removal task". Backwards dependencies are rejected
+  at review, never deferred.
+
 ## D15 No technical debt
 - Every shortcut gets a removal task in ROADMAP.md. Pin dependencies. Tests for protocol models, cache
   keys and blacklist logic come before UI.
