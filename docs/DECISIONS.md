@@ -206,6 +206,10 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
 - Lesson: I3 imported from the CLI crate and it was accepted as a "removal task". Backwards dependencies are rejected
   at review, never deferred.
 
+## D24 OCR routed by script/language (2026-12-28, R3-pre)
+- ja → charspot-v2-base (Hayai optional); zh → Paddle PP-OCRv4 rec (kept, moved into the engine; not deleted in R3);
+  ko/en → Hayai. Crops use a 4 px margin. Opus = offline zh→en fallback, moved intact to sumi-translate.
+
 ## D15 No technical debt
 - Every shortcut gets a removal task in ROADMAP.md. Pin dependencies. Tests for protocol models, cache
   keys and blacklist logic come before UI.

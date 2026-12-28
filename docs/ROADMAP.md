@@ -32,6 +32,7 @@
 - Done: R1 (engine no longer depends on cli; CLI byte-identical; corpus 0 failures at I3 timings).
 - Owner priority (2026-12-28): reduce latency at every opportunity.
 - Was running: R1 extract sumi-runtime / sumi-translate / sumi-image; engine stops depending on cli (D23).
+- Done: R3-pre zh check (D24). R3 must keep Paddle zh OCR; engine needs language-routed OCR + 4 px crop margin.
 - Next: R2 CLI runs on sumi-engine (gate: 15-page benchmark ≥ old CLI); R3 delete old pipeline + old models (check zh/Paddle
   replacement first); then I3b (fixed-size windowed inpaint, Fume VRAM cap, SFX path), then I4 sumi serve.
 - Done: I3 sumi-engine (tests/clippy/fmt green, CLI byte-identical). Follow-ups (I3b): inpaint default → whole-page ogkalu

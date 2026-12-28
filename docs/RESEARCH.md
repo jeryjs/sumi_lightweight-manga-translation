@@ -219,5 +219,13 @@ Follow-ups: lock OCR policy (charspot-base default vs Hayai dialogue), drop font
 ## R1 corpus (2026-12-28; GPU not idle at start: 32%, 2.4 GB)
 - Medians ms: detect 409, ocr 130, translate 94, inpaint 953, letter 9; total 1582; peak VRAM 7167 MiB (≈ I3).
 
+## R3-pre Chinese (zh) path (2026-12-28, run; 8 substitute MangaDex zh pages, hand-audited GT)
+- Detection: koharu layout covers every CLI zh dialogue block (50/57 IoU≥0.5; misses = watermarks/artifacts) + finds 7 SFX.
+- OCR dialogue CER / exact: Paddle PP-OCRv4 0.64% / 88% (10.9 MB, CPU 86 ms/page); Hayai FP32 5.1% / 63%;
+  charspot base/small ~23–24% / 0% (vocab lacks 17% of zh chars) → charspot is ja-only.
+- Crops need the CLI's 4 px margin (0 px changed 11–22 of 58 strings).
+- Opus zh→en: frequent name/idiom errors, no context → offline fallback only; LLM default when configured.
+- Report: %TEMP%/sumi-research/r3-pre/REPORT.md.
+
 ## Scratch clones
 `%TEMP%/sumi-research/`: `koharu`, `Yakuyomi` (with `mihon` remote), `yakuyomi-engine`.
