@@ -32,6 +32,8 @@
 - Done: R1 (engine no longer depends on cli; CLI byte-identical; corpus 0 failures at I3 timings).
 - Owner priority (2026-12-28): reduce latency at every opportunity.
 - Was running: R1 extract sumi-runtime / sumi-translate / sumi-image; engine stops depending on cli (D23).
+- Done: P1g2 context re-check on Gemini (D19 defaults stand; see report). Todo: LLM JSON-parse recovery/backoff under load;
+  PROTOCOL: empty pages don't consume a context depth slot.
 - Done: I3c (cac3252): 3-thread queue (+11% throughput, single page unchanged); Fume cap verified (needs ~1066 MiB, default 0);
   inpaint auto by free VRAM (>=9830 whole, >=8400 buckets, else Liiesl int8; only 'whole' exercised); SFX noise fallbacks skipped.
   Open: detect CPU post (89 ms) off GPU thread; runtime warning on silent CUDA->CPU fallback; KOTAEE SFX grey ink.
