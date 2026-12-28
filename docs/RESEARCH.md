@@ -88,5 +88,19 @@
 - Churn: 108 releases and two breaking pipeline rewrites in 3 months. Pure files are stable once added; placement churns
   (+1553/−222 per month). Estimated patch rebase 5–15 min per bump.
 
+## P1b CLI vs Koharu scoreboard (2026-12-28, run on 15 pages: 3 samples + 12 Yotsuba device pages)
+| Stage | Winner | Notes |
+|---|---|---|
+| Dialogue detection | Koharu (slight) | splits title/sign columns Sumi merges; Sumi missed 4 regions |
+| SFX detection | Koharu (onomatopoeia=true) on breadth, Sumi on small p01 SFX + precision | Koharu default ono=false drops SFX; ono=true has FPs (Latin packaging) |
+| OCR | Koharu 11–12 of 15 disputes | Hayai covers ja/zh/ko/en |
+| Inpaint | Koharu 4/6 hard cases, Sumi 1 (screentone) | Sumi over-erases: mask.rs masks all glyph pixels in bbox, ono threshold 0.30 |
+| Lettering | Sumi (Koharu placement not fairly measured) | placement only runs inside Koharu's LLM translate stage |
+- Speed: Koharu detect+OCR+inpaint median 0.68 s/page vs Sumi full pipeline 3.7 s/page.
+- One process can't comfortably hold ORT + libtorch: Sumi's ORT arena hit 11.4/12 GB and OOM'd LaMa at 1110x1600.
+- Unique Sumi value: painted-SFX lettering + lexicon (sfx.rs), bubble-shape lettering (typeset.rs/shape.rs),
+  reading order (blocks.rs), Fume offline JP→EN (ORT-only), page-context prompts.
+- Artifacts: %TEMP%/sumi-research/p1b-cli-map/ (sheets/, analysis*.txt).
+
 ## Scratch clones
 `%TEMP%/sumi-research/`: `koharu`, `Yakuyomi` (with `mihon` remote), `yakuyomi-engine`.

@@ -23,7 +23,17 @@ A profile picks implementations; client flags enable stages and debug overlays.
 - Output encoding to requested format/quality (D9).
 - Bearer-token auth; configurable bind address.
 
-## Integration options after P0a (owner decision pending)
+## Proposed engine layout after P1a/P1b (owner sign-off pending)
+- **One runtime: libtorch via Koharu in the engine. No ORT in the engine process.** CLI stays ORT and light.
+- Vision = Koharu: layout-highres (onomatopoeia on, tuned threshold), Hayai OCR, Koharu masks/cleanup, LaMa, renderer +
+  placement (fork patch series, D16). Drop Moji, Baberu, Paddle, manga-ocr, ONNX layout/LaMa from the engine.
+- Sumi's model-free code moves into shared crates used by both cli/ and engine/: `sumi-letter` (typeset+shape),
+  `sumi-sfx` (lexicon + painted-SFX lettering), `sumi-text` (reading order, page-context prompts). CLI output must stay
+  byte-identical after the move.
+- Translation: OpenAI-compatible / local LLM with page context. Fume stays CLI-only unless a later port is benchmarked.
+- Beat Koharu by: Koharu vision + Sumi SFX lettering + page/chapter context translation, measured on the benchmark corpus.
+
+## Integration options after P0a (superseded above)
 | Option | Depend on | Cost | Debt risk |
 |---|---|---|---|
 | A (recommended) | koharu-ml + koharu-runtime; port the needed koharu-pipeline post-processing into Sumi (MIT/Apache, attributed) | port ~3–7k LOC selectively; own GPU queue; own page model | low – we own the logic, Koharu = models + runtime |
