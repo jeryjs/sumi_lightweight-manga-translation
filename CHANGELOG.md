@@ -6,6 +6,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-28
+### Fixed
+- CPU runs are about 5x faster (3 sample pages: 68 s -> 13 s). The layout model (~19 s/page on CPU) no longer loads on CPU unless glyph masks are turned on; SFX use a text-aware box filter instead and find the same effects.
+- Glyph masks now default off whenever the device is `cpu`, even on machines with CUDA installed.
+
 ## [0.6.0] - 2026-12-28
 ### Added
 - Models dialog in the TUI (click the Models line or press `m`): status of every model for your settings, one-click downloads with progress and cancel, and a models folder you can change.
@@ -117,7 +122,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 ### Removed
 - Python implementation and `SUMI_*` environment variables.
 
-[Unreleased]: ../../compare/v0.6.0...HEAD
+[Unreleased]: ../../compare/v0.6.1...HEAD
+[0.6.1]: ../../compare/v0.6.0...v0.6.1
 [0.6.0]: ../../compare/v0.5.0...v0.6.0
 [0.5.0]: ../../compare/v0.4.0...v0.5.0
 [0.4.0]: ../../compare/v0.3.0...v0.4.0

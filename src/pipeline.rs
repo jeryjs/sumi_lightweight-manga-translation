@@ -68,6 +68,17 @@ fn has_source_text(s: &str) -> bool {
             .any(|c| matches!(c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF))
 }
 
+/// An SFX candidate whose OCR text is mostly the overlapping dialogue's characters (i.e. the
+/// dialogue itself was detected as SFX).
+fn echoes_dialogue(sfx: &str, dialogue: &str) -> bool {
+    let chars: Vec<char> = sfx.chars().filter(|c| c.is_alphanumeric()).collect();
+    if chars.is_empty() {
+        return true;
+    }
+    let hit = chars.iter().filter(|c| dialogue.contains(**c)).count();
+    hit as f32 >= 0.8 * chars.len() as f32
+}
+
 fn verbose() -> bool {
     crate::config::verbose()
 }
@@ -269,7 +280,13 @@ impl Pipeline {
         // init ORT + CUDA once up front so the loader threads don't race on it
         crate::runtime::init_runtime()?;
         crate::runtime::cuda_ready();
-        let want_layout = (opts.layout_mask || opts.sfx) && KoharuLayout::available();
+        // the layout model has a fixed 1920x1920 input: ~1.2 s/page on CUDA but ~19 s/page on CPU.
+        // Glyph masks need it; SFX only uses it as a filter and has a box-overlap fallback, so on
+        // CPU it loads only when glyph masks are explicitly on.
+        let layout_on_gpu = crate::runtime::resolve_device(pref, crate::runtime::Stage::Mask)
+            == crate::runtime::Device::Cuda;
+        let want_layout =
+            (opts.layout_mask || (opts.sfx && layout_on_gpu)) && KoharuLayout::available();
         // models are independent: load them concurrently (~4 s sequential)
         let (detector, ocr, inpainter, translator, moji, sfx_ocr, layout) =
             std::thread::scope(|s| {
@@ -455,12 +472,15 @@ impl Pipeline {
         if opts.sfx {
             let t0 = Instant::now();
             let mo = side_mo.context("SFX enabled but Moji detector not loaded")??;
-            let dialogue_rects: Vec<BBox> = blocks
+            // without layout masks: individual dialogue text boxes with their block index. The
+            // detector can return one text box spanning a nearby SFX, so overlap alone never drops
+            // a candidate; it is dropped after OCR only if its text echoes that dialogue.
+            let dialogue_rects: Vec<(BBox, usize)> = blocks
                 .iter()
-                .map(|b| b.union)
-                .chain(blocks.iter().filter_map(|b| b.bubble))
+                .enumerate()
+                .flat_map(|(i, b)| b.boxes.iter().map(move |&r| (r, i)))
                 .collect();
-            let mut cands: Vec<BBox> = Vec::new();
+            let mut cands: Vec<(BBox, Option<usize>)> = Vec::new();
             for mb in mo {
                 if mb.label != CLS_SFX {
                     continue;
@@ -468,7 +488,7 @@ impl Pipeline {
                 let box_ = mb.bbox();
                 let [x1, y1, x2, y2] = box_;
                 let area = (mb.w() * mb.h()).max(1) as f64;
-                if let Some(lm) = lm.as_ref() {
+                let cover = if let Some(lm) = lm.as_ref() {
                     // Koharu separates text / onomatopoeia / bubble pixels: skip anything that
                     // is dialogue (text or inside a bubble), keep free-floating SFX.
                     let sub_text = mask_mean(&lm.text, x1, y1, x2, y2);
@@ -476,24 +496,25 @@ impl Pipeline {
                     if sub_text > 0.05 || sub_bub > 0.5 {
                         continue;
                     }
+                    None
                 } else {
-                    let covered = dialogue_rects.iter().any(|ob| {
-                        let ox = (x2.min(ob[2]) - x1.max(ob[0])).max(0);
-                        let oy = (y2.min(ob[3]) - y1.max(ob[1])).max(0);
-                        (ox as i64 * oy as i64) as f64 > 0.35 * area
-                    });
-                    if covered {
-                        continue;
-                    }
-                }
-                cands.push(box_);
+                    dialogue_rects
+                        .iter()
+                        .find(|(ob, _)| {
+                            let ox = (x2.min(ob[2]) - x1.max(ob[0])).max(0);
+                            let oy = (y2.min(ob[3]) - y1.max(ob[1])).max(0);
+                            (ox as i64 * oy as i64) as f64 > 0.6 * area
+                        })
+                        .map(|&(_, i)| i)
+                };
+                cands.push((box_, cover));
             }
             let sfx_texts: Vec<String> = if cands.is_empty() {
                 Vec::new()
             } else {
                 let crops: Vec<RgbImage> = cands
                     .iter()
-                    .map(|&[x1, y1, x2, y2]| {
+                    .map(|&([x1, y1, x2, y2], _)| {
                         img.crop(
                             (x1 - 4).max(0),
                             (y1 - 4).max(0),
@@ -509,8 +530,11 @@ impl Pipeline {
                 sfx_ocr.recognize_batch(&crops)?
             };
             let mut sfx_blocks: Vec<Block> = Vec::new();
-            for (box_, t) in cands.into_iter().zip(sfx_texts) {
+            for ((box_, cover), t) in cands.into_iter().zip(sfx_texts) {
                 let t = t.trim().to_string();
+                if cover.is_some_and(|i| echoes_dialogue(&t, &blocks[i].text)) {
+                    continue;
+                }
                 if has_source_text(&t) {
                     let mut b = Block::new(vec![box_], box_, None, Kind::Sfx);
                     b.text = t;

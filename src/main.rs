@@ -187,6 +187,7 @@ impl PipelineArgs {
             sfx_conf: self.sfx_conf,
             // glyph masks default on only with CUDA (~30 s/page on CPU) unless --device cuda
             layout_mask: !self.no_layout_mask
+                && pref != DevicePref::Cpu
                 && (sumi::hardware::profile().layout_mask() || pref == DevicePref::Cuda),
         };
         Ok((opts, pref))
