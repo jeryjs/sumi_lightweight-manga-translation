@@ -16,6 +16,11 @@
 - Done: Tachi branch `feat/sumi` created off `master` (no changes yet).
 - Done: P0d prior-art + protocol research (see RESEARCH.md). Done: P0b compression (RESEARCH.md; D9 amendment pending owner). Done: P0c Tachi recon. Done: P0a Koharu-as-library – gate passed (RESEARCH.md; option A/B/C pending owner, ENGINE.md). Running: P0b2 full-res compression.
 
+## Status notes
+- Protocol v1 draft written (PROTOCOL.md), awaiting owner review.
+- Tachi feat/sumi: a9b9affdb6 moves the Discord note (done). P3a skeleton was stopped mid-way for a laptop restart;
+  untracked translation/ folder left in the Tachi repo – review or delete before resuming P3a.
+
 ## Running
 - Done: P1d → D18 ORT. Next: P1f A/B of P1e candidates on ORT; P1c fair placement test; then protocol spec. Done: P1e model scout (RESEARCH.md); next: A/B of its candidates (P1f).
 
