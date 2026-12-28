@@ -133,6 +133,14 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
 - All Koharu-facing code sits in one adapter crate (`sumi-koharu`), the only place an upstream change can break.
 - Koharu's font set may be used regardless of missing licence metadata (owner ruling; R8 closed).
 
+## D17 One app, lightweight first (2026-12-28)
+- One binary `sumi` (TUI, run, doctor, models, serve). Engine = library crate in the same workspace; Koharu code runs
+  in-process (no Koharu process/app). The earlier "CLI stays ORT, engine libtorch" split is withdrawn.
+- Priority: small, fast, Koharu-or-better quality. Koharu's quality = its models + pure Rust post-processing, not libtorch.
+  Runtime is chosen by measurement (P1d): ORT + Koharu models as ONNX + Koharu post-processing vs libtorch.
+- Offline translation is required. Options: Fume (ORT, 438 MB) or local GGUF via llama.cpp (Koharu's path, heavier).
+- Correction: earlier docs called Koharu translation "LLM-only/online"; it runs offline via local GGUF (llama.cpp).
+
 ## D15 No technical debt
 - Every shortcut gets a removal task in ROADMAP.md. Pin dependencies. Tests for protocol models, cache
   keys and blacklist logic come before UI.
