@@ -170,6 +170,9 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
 - Drop-in models are user-selectable in the sumi models dialog, with a hint per choice (size, speed, what improves).
   `/v1/info` lists installed models; the connector shows them, the server owns the choice.
 
+- **Inpaint policy (I3b):** default whole-page ogkalu LaMa with a 4 GiB arena (fastest: 345 ms); auto-pick buckets
+  when free VRAM is tight (+~280 ms/page, ~1.4 GB less); Liiesl int8 fixed-512 as the last fallback. Latency first (owner).
+
 ## D21 No forks, no upstream PRs (owner, 2026-12-28) – amends D16
 - The owner will not open PRs to Koharu (or others) and keeps no forks on his account.
 - With ORT (D18) Sumi links no Koharu crate. Reuse = **verbatim vendoring** (D16 option 4, now the chosen mechanism):

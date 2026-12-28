@@ -227,5 +227,16 @@ Follow-ups: lock OCR policy (charspot-base default vs Hayai dialogue), drop font
 - Opus zh→en: frequent name/idiom errors, no context → offline fallback only; LLM default when configured.
 - Report: %TEMP%/sumi-research/r3-pre/REPORT.md.
 
+## I3b engine latency (2026-12-28, run, 15 pages, GPU idle)
+| Run | Median ms | p90 | First page | Pages/s | Inpaint med | Peak VRAM MiB |
+|---|---|---|---|---|---|---|
+| baseline (windows) | 1773 | 2146 | 3724 | 0.65 | 985 | 7167 |
+| buckets 512/768/1024 | 1148 | 1320 | 2700 | 0.91 | 418 | 8253 |
+| Liiesl int8 fixed-512 | 1029 | 1279 | 2747 | 0.97 | 374 | 6385 |
+| **final: whole-page 4 GiB + translate∥inpaint + warm-up** | **866** | **1077** | **1199** | **1.14** | 345 | 9679 |
+- Whole-page below a 2560 MiB arena OOMs (int8 fallback catches it). Fume cap (1024 MiB) showed no effect – unverified.
+- SFX now fires (8/9 corpus SFX), via kana→romaji fallback when the lexicon misses; quality of that fallback is weak.
+- Artifacts: %TEMP%/sumi-research/i3b/.
+
 ## Scratch clones
 `%TEMP%/sumi-research/`: `koharu`, `Yakuyomi` (with `mihon` remote), `yakuyomi-engine`.
