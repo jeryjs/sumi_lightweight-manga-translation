@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::fume::FumeTranslator;
 use crate::opus::OpusTranslator;
 use crate::runtime::{DevicePref, oe};
-use sumi_text::prompt::{Prompt, page_prompt, sfx_prompt};
+use sumi_text::prompt::{Prompt, page_prompt, page_prompt_with_context, sfx_prompt};
 
 pub enum Translator {
     Local(Box<FumeTranslator>),
@@ -33,6 +33,20 @@ impl Translator {
             Translator::Local(f) => f.translate_page(lines),
             Translator::Opus(o) => o.translate_page(lines),
             Translator::OpenAi(o) => o.translate_page(lines),
+        }
+    }
+
+    /// Page translation with the previous page's source lines as context (D19). Opus-MT has
+    /// no context input and ignores it.
+    pub fn translate_page_ctx(
+        &mut self,
+        lines: &[String],
+        context: &[String],
+    ) -> Result<Vec<String>> {
+        match self {
+            Translator::Local(f) => f.translate_page_ctx(lines, context),
+            Translator::Opus(o) => o.translate_page(lines),
+            Translator::OpenAi(o) => o.translate_page_ctx(lines, context),
         }
     }
 
@@ -166,6 +180,10 @@ impl OpenAiCompat {
 
     pub fn translate_page(&self, lines: &[String]) -> Result<Vec<String>> {
         self.chat(&page_prompt(lines)?, lines)
+    }
+
+    pub fn translate_page_ctx(&self, lines: &[String], context: &[String]) -> Result<Vec<String>> {
+        self.chat(&page_prompt_with_context(lines, context)?, lines)
     }
 
     pub fn translate_sfx(&self, lines: &[String]) -> Result<Vec<String>> {

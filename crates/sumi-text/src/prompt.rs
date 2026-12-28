@@ -20,6 +20,15 @@ punchy English sound effect a scanlation would letter, in ALL CAPS \
 If an item is not readable as a sound effect, return an empty string for it. \
 Reply with ONLY a JSON array of strings, no commentary.";
 
+/// System prompt for one page with the previous page's source text as context (D19 depth 1).
+pub const PAGE_CONTEXT_SYSTEM_PROMPT: &str = "\
+You are a professional manga translator (Japanese or Chinese to English). \
+You get a JSON object: \"previous_page\" holds the source text of the page before, for context only; \
+\"page\" holds every dialogue block of the CURRENT page in reading order. \
+Translate each \"page\" block into natural, idiomatic English that keeps the speaker's voice, register and humor, \
+using the previous page only to resolve names, referents and tone. Do not translate the previous page. \
+Reply with ONLY a JSON array of strings with the same length and order as \"page\", no commentary.";
+
 /// A system + user chat prompt. `user` is the JSON array of input lines.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prompt {
@@ -37,6 +46,23 @@ fn build(system: &'static str, lines: &[String]) -> Result<Prompt, serde_json::E
 /// Build the page-dialogue prompt for `lines`.
 pub fn page_prompt(lines: &[String]) -> Result<Prompt, serde_json::Error> {
     build(PAGE_SYSTEM_PROMPT, lines)
+}
+
+/// Page prompt with the previous page's source lines as context. With no context this is
+/// exactly [`page_prompt`].
+pub fn page_prompt_with_context(
+    lines: &[String],
+    previous: &[String],
+) -> Result<Prompt, serde_json::Error> {
+    if previous.is_empty() {
+        return page_prompt(lines);
+    }
+    Ok(Prompt {
+        system: PAGE_CONTEXT_SYSTEM_PROMPT,
+        user: serde_json::to_string(
+            &serde_json::json!({ "previous_page": previous, "page": lines }),
+        )?,
+    })
 }
 
 /// Build the SFX prompt for `lines`.
@@ -57,5 +83,20 @@ mod tests {
         let s = sfx_prompt(&["ドキッ".to_string()]).unwrap();
         assert_eq!(s.system, SFX_SYSTEM_PROMPT);
         assert_eq!(s.user, r#"["ドキッ"]"#);
+    }
+
+    #[test]
+    fn context_prompt_falls_back_and_wraps() {
+        let lines = vec!["おはよう".to_string()];
+        assert_eq!(
+            page_prompt_with_context(&lines, &[]).unwrap(),
+            page_prompt(&lines).unwrap()
+        );
+        let p = page_prompt_with_context(&lines, &["よつば".to_string()]).unwrap();
+        assert_eq!(p.system, PAGE_CONTEXT_SYSTEM_PROMPT);
+        assert_eq!(
+            p.user,
+            r#"{"page":["おはよう"],"previous_page":["よつば"]}"#
+        );
     }
 }

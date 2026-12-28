@@ -154,8 +154,16 @@ pub fn init_runtime() -> Result<&'static Environment> {
     if let Some(e) = ENV.get() {
         return Ok(e);
     }
-    let dll = find_ort_dll()?;
-    let env = ort::init_from(&dll)
+    init_runtime_from(&find_ort_dll()?)
+}
+
+/// Initialise the process-wide ONNX Runtime environment from `dll` (ORT allows one per
+/// process; the engine and the CLI's translators share it). No-op once initialised.
+pub fn init_runtime_from(dll: &Path) -> Result<&'static Environment> {
+    if let Some(e) = ENV.get() {
+        return Ok(e);
+    }
+    let env = ort::init_from(dll)
         .with_context(|| format!("loading ONNX Runtime from {}", dll.display()))?
         .with_name("sumi")
         .build()

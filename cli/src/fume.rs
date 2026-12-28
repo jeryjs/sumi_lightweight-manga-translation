@@ -179,6 +179,105 @@ impl FumeTranslator {
             .unwrap_or_default())
     }
 
+    /// [`Self::translate_page`] with the previous page's source lines as encoder context
+    /// (P1g/D19: +7.4pp on the check set). Context lines are taken nearest-first while the
+    /// current page plus context fit one window; they are encoded but never decoded. When no
+    /// context fits, this is exactly `translate_page`.
+    pub fn translate_page_ctx(
+        &mut self,
+        lines: &[String],
+        context: &[String],
+    ) -> Result<Vec<String>> {
+        let keep: Vec<usize> = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| !t.trim().is_empty())
+            .map(|(i, _)| i)
+            .collect();
+        if keep.is_empty() || context.is_empty() {
+            return self.translate_page(lines);
+        }
+        let mut cur: Vec<Vec<i64>> = Vec::with_capacity(keep.len());
+        for &i in &keep {
+            let mut ids = self.encode_text(&lines[i], false)?;
+            ids.truncate(self.max_body);
+            cur.push(ids);
+        }
+        let cost_cur = 1 + cur.iter().map(|b| b.len() + 1).sum::<usize>();
+        if cost_cur > self.budget {
+            return self.translate_page(lines);
+        }
+        let mut room = self.budget - cost_cur;
+        let mut ctx: Vec<Vec<i64>> = Vec::new();
+        for s in context.iter().rev().filter(|s| !s.trim().is_empty()) {
+            let mut ids = self.encode_text(s, false)?;
+            ids.truncate(self.max_body);
+            if ids.is_empty() || ids.len() + 1 > room {
+                break;
+            }
+            room -= ids.len() + 1;
+            ctx.push(ids);
+        }
+        if ctx.is_empty() {
+            return self.translate_page(lines);
+        }
+        ctx.reverse();
+        let base = ctx.len();
+        let body: Vec<Vec<i64>> = ctx.into_iter().chain(cur).collect();
+        let hi = body.len();
+        let mut src: Vec<i64> = vec![self.bos_src];
+        let mut seg: Vec<i64> = vec![0];
+        for (j, b) in body.iter().enumerate() {
+            src.extend_from_slice(b);
+            src.push(if j < hi - 1 {
+                self.sep_id
+            } else {
+                self.eos_src
+            });
+            seg.extend(std::iter::repeat_n(j as i64, b.len() + 1));
+        }
+        if let Some(last) = seg.last_mut() {
+            *last = (hi - 1) as i64;
+        }
+        let seq_len = src.len();
+        let ids_t = Tensor::from_array((vec![1usize, seq_len], src)).map_err(oe)?;
+        let mask_t =
+            Tensor::from_array((vec![1usize, seq_len], vec![1i64; seq_len])).map_err(oe)?;
+        let enc = {
+            let enc_out = self
+                .enc
+                .run(ort::inputs!["input_ids" => ids_t, "attention_mask" => mask_t])
+                .map_err(oe)?;
+            let (mem_shape, mem_slice) = enc_out[0].try_extract_tensor::<f32>().map_err(oe)?;
+            let mut cross = Vec::with_capacity(2 * self.dec_layers);
+            for k in 1..(1 + 2 * self.dec_layers) {
+                let (sh, data) = enc_out[k].try_extract_tensor::<f32>().map_err(oe)?;
+                cross.push((
+                    sh.iter().map(|&d| d as usize).collect::<Vec<usize>>(),
+                    data.to_vec(),
+                ));
+            }
+            EncOut {
+                mem_bias: mem_slice.to_vec(),
+                mem_dims: mem_shape.iter().map(|&d| d as usize).collect(),
+                cross,
+            }
+        };
+        let rels: Vec<Vec<i64>> = (base..hi)
+            .map(|t| {
+                seg.iter()
+                    .map(|&s| (s - t as i64).clamp(-self.rel_max, self.rel_max) + self.rel_max)
+                    .collect()
+            })
+            .collect();
+        let hyps = self.beam(&enc, &rels)?;
+        let mut out = vec![String::new(); lines.len()];
+        for (k, hyp) in hyps.iter().enumerate() {
+            out[keep[k]] = self.spm.decode(hyp);
+        }
+        Ok(out)
+    }
+
     /// Translate all lines of a page in reading order (page context), returning English lines.
     pub fn translate_page(&mut self, lines: &[String]) -> Result<Vec<String>> {
         let mut out = vec![String::new(); lines.len()];
