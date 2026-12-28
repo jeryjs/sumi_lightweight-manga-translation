@@ -18,6 +18,7 @@ sumi-letter = { path = "../sumi-letter" }
 sumi-sfx = { path = "../sumi-sfx" }
 sumi-text = { path = "../sumi-text" }
 sumi-image = { path = "../sumi-image" }
+sumi-runtime = { path = "../sumi-runtime" }
 manga-translate = { path = "../../cli" }
 
 [[example]]

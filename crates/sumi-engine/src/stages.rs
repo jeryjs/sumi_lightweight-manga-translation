@@ -8,11 +8,11 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use image::RgbImage;
-use sumi::runtime::DevicePref;
 use sumi_koharu::koharu_layout_highres::Layout;
 use sumi_letter::RgbImage as LImage;
 use sumi_letter::shape::{Shape, typeset_shape};
 use sumi_letter::typeset::{BlockStyle, Font, typeset_block};
+use sumi_runtime::runtime::DevicePref;
 
 use crate::inpaint::{Hole, InpaintKind, Inpainter};
 use crate::layout::LayoutModel;

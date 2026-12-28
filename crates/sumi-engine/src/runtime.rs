@@ -146,7 +146,7 @@ impl Runtime {
         for d in cfg.extra_dll_dirs.iter().chain(cuda_bin.iter()) {
             add_dll_dir(d);
         }
-        let env = sumi::runtime::init_runtime_from(&cfg.ort_dylib)?;
+        let env = sumi_runtime::runtime::init_runtime_from(&cfg.ort_dylib)?;
         let cuda = cfg.cuda
             && *CUDA_OK.get_or_init(|| match (&cuda_bin, &cfg.cudnn_bin) {
                 (Some(c), Some(d)) => ort::ep::cuda::preload_dylibs(Some(c), Some(d)).is_ok(),

@@ -317,6 +317,24 @@ pub fn save_models_dir(dir: Option<&Path>) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Runtime settings from this config, read on each use (so `--verbose` and `--config` apply).
+pub fn runtime_settings() -> sumi_runtime::runtime::RuntimeSettings {
+    let c = get();
+    sumi_runtime::runtime::RuntimeSettings {
+        root: project_root(),
+        ort_dylib: c.paths.ort_dylib.clone(),
+        cudnn_bin: c.paths.cudnn_bin.clone(),
+        gpu_mem_mb: c.runtime.gpu_mem_mb,
+        threads: c.runtime.threads,
+        verbose: verbose(),
+    }
+}
+
+/// Point sumi-runtime at this config. Called first thing in `main`.
+pub fn install_runtime_settings() {
+    sumi_runtime::runtime::set_settings_source(runtime_settings);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

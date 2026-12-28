@@ -1,0 +1,450 @@
+//! ONNX Runtime setup: dynamic loading of the GPU ONNX Runtime build from `runtime/`,
+//! stage-aware device policy and a session factory.
+//!
+//! Device selection:
+//!   The caller passes the device preference (the CLI: `[runtime] device` / `--device`).
+//!   "auto" is stage-aware, measured on the RTX 5070 Ti Laptop:
+//!     * inpaint, translate, layout-mask: CUDA (~8x, ~2.5x, ~10x faster)
+//!     * detect, ocr, moji, sfx-ocr: stay on CPU (no CUDA gain; CPU 8 threads is faster / deterministic)
+//!   "cuda" forces CUDA for every stage; "cpu" forces everything on CPU.
+//!
+//! Runtime DLL layout (all gitignored, `runtime/` next to the project root):
+//!   runtime/ort/onnxruntime.dll + providers   (onnxruntime-gpu 1.32)
+//!   runtime/nvidia/cudnn/bin/*.dll            (cuDNN 9)
+//!   runtime/nvidia/cu13/bin/x86_64/*.dll      (cuBLAS etc.)
+//! CUDA Toolkit (`cudart`, found under `CUDA_PATH` / Program Files) supplies the rest.
+
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use anyhow::{Context, Result, bail};
+use ort::environment::Environment;
+use ort::ep::ArenaExtendStrategy;
+use ort::ep::cuda::{CUDA, ConvAlgorithmSearch};
+use ort::session::Session;
+use ort::session::builder::GraphOptimizationLevel;
+
+/// Convert any ort/display error into an `anyhow::Error`.
+pub fn oe(e: impl std::fmt::Display) -> anyhow::Error {
+    anyhow::anyhow!(e.to_string())
+}
+
+/// Where the runtime finds its files and how it builds sessions. The library never reads a
+/// config file: the application installs a source with [`set_settings_source`] (the CLI maps
+/// `sumi.toml` + flags); it is called on each use, so later overrides apply.
+#[derive(Debug, Clone, Default)]
+pub struct RuntimeSettings {
+    /// Directory holding `runtime/` (ORT + cuDNN DLLs).
+    pub root: PathBuf,
+    /// ONNX Runtime library override (default `<root>/runtime/ort/onnxruntime.dll`, then next to the exe).
+    pub ort_dylib: Option<PathBuf>,
+    /// cuDNN bin directory override (default `<root>/runtime/nvidia/cudnn/bin`).
+    pub cudnn_bin: Option<PathBuf>,
+    /// CUDA arena cap in MiB (0 = no cap).
+    pub gpu_mem_mb: f64,
+    /// CPU threads per session; 0 = the stage's default capped at the core count.
+    pub threads: usize,
+    /// Print DLL search dirs and CUDA preload failures.
+    pub verbose: bool,
+}
+
+static SETTINGS: OnceLock<fn() -> RuntimeSettings> = OnceLock::new();
+
+/// Install the settings source (first call wins). Without one, defaults apply (root = current dir).
+pub fn set_settings_source(source: fn() -> RuntimeSettings) {
+    let _ = SETTINGS.set(source);
+}
+
+fn settings() -> RuntimeSettings {
+    SETTINGS
+        .get()
+        .map_or_else(RuntimeSettings::default, |f| f())
+}
+
+/// Project root: the directory that holds `models/`, `assets/`, `runtime/` ([`RuntimeSettings::root`]).
+pub fn project_root() -> PathBuf {
+    settings().root
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Device {
+    Cpu,
+    Cuda,
+}
+
+impl Device {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Device::Cpu => "cpu",
+            Device::Cuda => "cuda",
+        }
+    }
+}
+
+impl std::fmt::Display for Device {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DevicePref {
+    Auto,
+    Cuda,
+    Cpu,
+}
+
+impl DevicePref {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DevicePref::Auto => "auto",
+            DevicePref::Cuda => "cuda",
+            DevicePref::Cpu => "cpu",
+        }
+    }
+}
+
+impl std::str::FromStr for DevicePref {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(DevicePref::Auto),
+            "cuda" | "gpu" => Ok(DevicePref::Cuda),
+            "cpu" => Ok(DevicePref::Cpu),
+            _ => Err(()),
+        }
+    }
+}
+
+/// Pipeline stage; decides the default device in `auto` mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    Detect,
+    Ocr,
+    Translate,
+    Inpaint,
+    Mask,
+    Default,
+}
+
+impl Stage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Stage::Detect => "detect",
+            Stage::Ocr => "ocr",
+            Stage::Translate => "translate",
+            Stage::Inpaint => "inpaint",
+            Stage::Mask => "mask",
+            Stage::Default => "default",
+        }
+    }
+}
+
+/// Path of the ONNX Runtime library that would be loaded, if any.
+pub fn ort_dll_path() -> Option<PathBuf> {
+    find_ort_dll().ok()
+}
+
+fn find_ort_dll() -> Result<PathBuf> {
+    if let Some(p) = &settings().ort_dylib {
+        if p.is_file() {
+            return Ok(p.clone());
+        }
+        bail!(
+            "paths.ort_dylib in sumi.toml points to a missing file: {}",
+            p.display()
+        );
+    }
+    let root = project_root();
+    let candidates = [
+        root.join("runtime").join("ort").join("onnxruntime.dll"),
+        // release layout: onnxruntime.dll next to the executable
+        std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().map(|d| d.join("onnxruntime.dll")))
+            .unwrap_or_default(),
+    ];
+    for c in &candidates {
+        if c.is_file() {
+            return Ok(c.clone());
+        }
+    }
+    bail!(
+        "onnxruntime.dll not found (looked in {} and {}). Set paths.ort_dylib in sumi.toml.",
+        candidates[0].display(),
+        candidates[1].display()
+    )
+}
+
+static ENV: OnceLock<Environment> = OnceLock::new();
+
+/// Initialise ONNX Runtime once and return the shared environment.
+pub fn init_runtime() -> Result<&'static Environment> {
+    if let Some(e) = ENV.get() {
+        return Ok(e);
+    }
+    init_runtime_from(&find_ort_dll()?)
+}
+
+/// Initialise the process-wide ONNX Runtime environment from `dll` (ORT allows one per
+/// process; the engine and the CLI's translators share it). No-op once initialised.
+pub fn init_runtime_from(dll: &Path) -> Result<&'static Environment> {
+    if let Some(e) = ENV.get() {
+        return Ok(e);
+    }
+    let env = ort::init_from(dll)
+        .with_context(|| format!("loading ONNX Runtime from {}", dll.display()))?
+        .with_name("sumi")
+        .build()
+        .context("creating ONNX Runtime environment")?;
+    let _ = ENV.set(env);
+    Ok(ENV.get().expect("environment was just set"))
+}
+
+/// Directory with the CUDA Toolkit 13.x runtime DLLs (`cudart`, `cublas`, `cufft`).
+fn find_cuda_bin() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("CUDA_PATH") {
+        for sub in ["bin/x64", "bin"] {
+            let d = Path::new(&p).join(sub);
+            if d.join("cudart64_13.dll").is_file() || d.join("cudart64_12.dll").is_file() {
+                return Some(d);
+            }
+        }
+    }
+    let base = Path::new("C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA");
+    let mut versions: Vec<PathBuf> = std::fs::read_dir(base)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_dir())
+        .collect();
+    versions.sort();
+    versions.reverse();
+    for v in versions {
+        for sub in ["bin/x64", "bin"] {
+            let d = v.join(sub);
+            if d.join("cudart64_13.dll").is_file() || d.join("cudart64_12.dll").is_file() {
+                return Some(d);
+            }
+        }
+    }
+    None
+}
+
+/// CUDA runtime files present (toolkit bin + cuDNN dir)? File checks only, no loading.
+pub fn cuda_runtime_present() -> bool {
+    find_cuda_bin().is_some() && find_cudnn_bin().is_some()
+}
+
+/// Directory with the cuDNN 9 DLLs (`runtime/nvidia/cudnn/bin` or `[paths].cudnn_bin`).
+fn find_cudnn_bin() -> Option<PathBuf> {
+    if let Some(d) = &settings().cudnn_bin {
+        return d.is_dir().then(|| d.clone());
+    }
+    let d = project_root()
+        .join("runtime")
+        .join("nvidia")
+        .join("cudnn")
+        .join("bin");
+    d.is_dir().then_some(d)
+}
+
+#[cfg(windows)]
+mod win_dll {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn AddDllDirectory(path: *const u16) -> *mut core::ffi::c_void;
+        fn SetDefaultDllDirectories(directory_flags: u32) -> i32;
+    }
+
+    /// Same effect as Python's `os.add_dll_directory`: restrict DLL search to the default
+    /// dirs + explicitly added directories (needed for cuDNN's lazily loaded sub-libraries).
+    pub fn add(dir: &Path) {
+        const LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: u32 = 0x0000_1000;
+        let wide: Vec<u16> = OsStr::new(dir).encode_wide().chain(Some(0)).collect();
+        unsafe {
+            SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+            AddDllDirectory(wide.as_ptr());
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod win_dll {
+    use std::path::Path;
+    pub fn add(_dir: &Path) {}
+}
+
+static DLL_DIRS_READY: OnceLock<()> = OnceLock::new();
+
+/// Register the CUDA / cuDNN / cuBLAS DLL directories under `runtime/nvidia/` (cuDNN's
+/// lazily loaded sub-libraries, cuBLAS etc.) plus the CUDA Toolkit bin directory.
+pub fn setup_dll_dirs() {
+    DLL_DIRS_READY.get_or_init(|| {
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        let nv = project_root().join("runtime").join("nvidia");
+        if let Ok(rd) = std::fs::read_dir(&nv) {
+            let mut subs: Vec<PathBuf> = Vec::new();
+            for e in rd.flatten() {
+                for sub in ["bin", "bin/x86_64"] {
+                    let p = e.path().join(sub);
+                    if p.is_dir() {
+                        subs.push(p);
+                    }
+                }
+            }
+            subs.sort();
+            dirs.extend(subs);
+        }
+        if let Some(cuda) = find_cuda_bin() {
+            dirs.push(cuda);
+        }
+        for d in &dirs {
+            if settings().verbose {
+                eprintln!("dll dir: {}", d.display());
+            }
+            win_dll::add(d);
+        }
+    });
+}
+
+static CUDA_READY: OnceLock<bool> = OnceLock::new();
+
+/// True when the CUDA / cuDNN runtime DLLs could be preloaded into the process.
+pub fn cuda_ready() -> bool {
+    *CUDA_READY.get_or_init(|| {
+        setup_dll_dirs();
+        let Some(cuda_bin) = find_cuda_bin() else {
+            return false;
+        };
+        let Some(cudnn_bin) = find_cudnn_bin() else {
+            return false;
+        };
+        match ort::ep::cuda::preload_dylibs(Some(&cuda_bin), Some(&cudnn_bin)) {
+            Ok(()) => true,
+            Err(e) => {
+                if settings().verbose {
+                    eprintln!("warning: CUDA preload failed: {e}");
+                }
+                false
+            }
+        }
+    })
+}
+
+/// Stage-aware device resolution ("auto" puts GPU-friendly stages on CUDA, detect/ocr on CPU).
+pub fn resolve_device(pref: DevicePref, stage: Stage) -> Device {
+    match pref {
+        DevicePref::Cpu => Device::Cpu,
+        DevicePref::Cuda => {
+            if cuda_ready() {
+                Device::Cuda
+            } else {
+                Device::Cpu
+            }
+        }
+        DevicePref::Auto => {
+            if !cuda_ready() {
+                return Device::Cpu;
+            }
+            match stage {
+                Stage::Detect | Stage::Ocr => Device::Cpu,
+                _ => Device::Cuda,
+            }
+        }
+    }
+}
+
+/// A session together with the device it actually runs on.
+pub struct Loaded {
+    pub session: Session,
+    pub device: Device,
+}
+
+fn cpu_builder(
+    env: &Environment,
+    threads: usize,
+) -> ort::Result<ort::session::builder::SessionBuilder> {
+    Ok(Session::builder(env)?
+        .with_optimization_level(GraphOptimizationLevel::All)?
+        .with_intra_threads(threads)?
+        .with_inter_threads(1)?)
+}
+
+fn build_cpu(env: &Environment, model: &Path, threads: usize) -> ort::Result<Session> {
+    let mut b = cpu_builder(env, threads)?;
+    b.commit_from_file(model)
+}
+
+fn build_cuda(env: &Environment, model: &Path, threads: usize) -> ort::Result<Session> {
+    let mut ep = CUDA::default()
+        .with_arena_extend_strategy(ArenaExtendStrategy::SameAsRequested)
+        .with_conv_algorithm_search(ConvAlgorithmSearch::Heuristic);
+    let mb = settings().gpu_mem_mb;
+    if mb > 0.0 {
+        ep = ep.with_memory_limit((mb * 1024.0 * 1024.0) as usize);
+    }
+    let mut b = cpu_builder(env, threads)?.with_execution_providers([ep.build()])?;
+    b.commit_from_file(model)
+}
+
+/// Create a session for `model` on the resolved device. Falls back to CPU if CUDA init fails.
+pub fn make_session(
+    model: impl AsRef<Path>,
+    stage: Stage,
+    pref: DevicePref,
+    threads: usize,
+) -> Result<Loaded> {
+    let env = init_runtime()?;
+    let model = model.as_ref();
+    let threads = match settings().threads {
+        0 => crate::hardware::profile().threads(threads),
+        n => n,
+    };
+    if resolve_device(pref, stage) == Device::Cuda {
+        match build_cuda(env, model, threads) {
+            Ok(s) => {
+                return Ok(Loaded {
+                    session: s,
+                    device: Device::Cuda,
+                });
+            }
+            Err(e) => {
+                if pref == DevicePref::Cuda {
+                    eprintln!(
+                        "warning: CUDA session init failed for {} ({e}); falling back to CPU",
+                        model.display()
+                    );
+                }
+            }
+        }
+    }
+    let s = build_cpu(env, model, threads)
+        .with_context(|| format!("loading ONNX model {}", model.display()))?;
+    Ok(Loaded {
+        session: s,
+        device: Device::Cpu,
+    })
+}
+
+/// Convenience: run a session and extract the raw f32 slice of output `index`.
+/// The closure receives `(shape, data)`.
+pub fn run_f32<R>(
+    session: &mut Session,
+    inputs: impl Into<ort::session::SessionInputs<'static, 'static>>,
+    index: usize,
+    f: impl FnOnce(&[i64], &[f32]) -> R,
+) -> Result<R> {
+    let outputs = session
+        .run(inputs)
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    let value = &outputs[index];
+    let (shape, data) = value
+        .try_extract_tensor::<f32>()
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    Ok(f(shape, data))
+}

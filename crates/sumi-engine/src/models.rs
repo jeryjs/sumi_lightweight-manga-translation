@@ -1,8 +1,8 @@
 //! Model download specs for the engine's default set (D20), in cli/src/models.rs style;
-//! fetched with the CLI's Hugging Face downloader (`sumi::models::fetch`).
+//! fetched with the CLI's Hugging Face downloader (`sumi_runtime::models::fetch`).
 //! Repos/files were used in P1d/P1f; download through these specs is not yet verified.
 
-use sumi::models::{ModelInfo, ModelSpec};
+use sumi_runtime::models::{ModelInfo, ModelSpec};
 
 pub const LAYOUT: ModelSpec = ModelSpec {
     key: "layout-highres",

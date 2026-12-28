@@ -1781,6 +1781,7 @@ dependencies = [
  "serde_json",
  "sumi-image",
  "sumi-letter",
+ "sumi-runtime",
  "sumi-sfx",
  "sumi-text",
  "tiny_http",
@@ -3169,6 +3170,7 @@ dependencies = [
  "sumi-image",
  "sumi-koharu",
  "sumi-letter",
+ "sumi-runtime",
  "sumi-sfx",
  "sumi-text",
 ]
@@ -3204,6 +3206,16 @@ dependencies = [
  "anyhow",
  "image",
  "serde_json",
+]
+
+[[package]]
+name = "sumi-runtime"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ort",
+ "serde_json",
+ "ureq",
 ]
 
 [[package]]

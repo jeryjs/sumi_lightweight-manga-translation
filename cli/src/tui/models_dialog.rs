@@ -66,9 +66,15 @@ impl Download {
                         continue;
                     };
                     let txe = tx.clone();
-                    if let Err(e) = models::fetch(spec, &dir, &c, &mut |ev| {
-                        let _ = txe.send(Msg::Ev(ev));
-                    }) {
+                    if let Err(e) = models::fetch(
+                        spec,
+                        &dir,
+                        sumi::models::hf_token().as_deref(),
+                        &c,
+                        &mut |ev| {
+                            let _ = txe.send(Msg::Ev(ev));
+                        },
+                    ) {
                         let _ = tx.send(Msg::Failed(key, format!("{e:#}")));
                     }
                 }

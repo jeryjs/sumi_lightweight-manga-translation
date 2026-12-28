@@ -28,6 +28,7 @@ sumi-letter = { path = "../crates/sumi-letter" }
 sumi-sfx = { path = "../crates/sumi-sfx" }
 sumi-text = { path = "../crates/sumi-text" }
 sumi-image = { path = "../crates/sumi-image" }
+sumi-runtime = { path = "../crates/sumi-runtime" }
 unicode-general-category = "1"
 tokenizers = { version = "1.0", default-features = false, features = ["convert", "unigram"] }
 tiny_http = "0.12"
