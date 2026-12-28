@@ -1,0 +1,546 @@
+//! Stage traits and the page job API. `Engine::run` processes one page and emits
+//! [`Event`]s with PROTOCOL.md semantics: `stage`, `blocks` (after detect, re-sent with
+//! `source` after OCR and `translation` after translate), one `patch` per block
+//! (`plate` erases, `text`/`sfx` letters; compose in `seq` order), then `done`.
+//! The engine renders everything (D5); patches carry pixels, the server encodes them.
+
+use std::collections::BTreeMap;
+use std::time::Instant;
+
+use anyhow::Result;
+use image::{RgbImage, imageops};
+use serde::Serialize;
+use sumi_koharu::koharu_layout_highres::{Kind as LKind, Layout};
+use sumi_letter::RgbImage as LImage;
+use sumi_text::blocks::has_japanese;
+
+use crate::inpaint::{Hole, holes};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Stage {
+    Detect,
+    Ocr,
+    Translate,
+    Inpaint,
+    Letter,
+    Sfx,
+}
+
+impl Stage {
+    pub const ALL: [Stage; 6] = [
+        Stage::Detect,
+        Stage::Ocr,
+        Stage::Translate,
+        Stage::Inpaint,
+        Stage::Letter,
+        Stage::Sfx,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Stage::Detect => "detect",
+            Stage::Ocr => "ocr",
+            Stage::Translate => "translate",
+            Stage::Inpaint => "inpaint",
+            Stage::Letter => "letter",
+            Stage::Sfx => "sfx",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BlockKind {
+    Dialogue,
+    Caption,
+    Sfx,
+}
+
+/// A block as the protocol sends it (`rect` = [x, y, w, h] in source pixels).
+#[derive(Debug, Clone, Serialize)]
+pub struct Block {
+    pub id: usize,
+    pub kind: BlockKind,
+    pub rect: [i32; 4],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub translation: Option<String>,
+    /// [x1, y1, x2, y2]
+    #[serde(skip)]
+    pub bbox: [i32; 4],
+    #[serde(skip)]
+    pub bubble: Option<[i32; 4]>,
+    /// index into the layout's lettering
+    #[serde(skip)]
+    pub lettering: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Layer {
+    Plate,
+    Text,
+    Sfx,
+}
+
+/// One patch: draw `image` at `rect` ([x, y, w, h]) in `seq` order.
+#[derive(Debug, Clone)]
+pub struct Patch {
+    pub seq: u32,
+    pub rect: [u32; 4],
+    pub layer: Layer,
+    pub image: RgbImage,
+}
+
+#[derive(Debug, Clone)]
+pub struct PageResult {
+    pub image: RgbImage,
+    pub plate: RgbImage,
+    pub blocks: Vec<Block>,
+    pub timings_ms: BTreeMap<&'static str, f64>,
+    /// this page's dialogue source lines: the next page's depth-1 context (D19)
+    pub source_lines: Vec<String>,
+    pub patches: u32,
+    pub inpaint_model: &'static str,
+}
+
+#[derive(Debug, Clone)]
+pub enum Event {
+    Stage(Stage),
+    Blocks(Vec<Block>),
+    Patch(Patch),
+    Done(Box<PageResult>),
+    Failed {
+        stage: Option<Stage>,
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct PageOptions {
+    pub stages: Vec<Stage>,
+    /// BCP-47; "ja" filters OCR noise (no kana/kanji -> not translated)
+    pub source_lang: String,
+    pub uppercase: bool,
+    /// previous page's source lines (depth 1, source only; D19/P1g)
+    pub previous_source: Vec<String>,
+}
+
+impl Default for PageOptions {
+    fn default() -> Self {
+        Self {
+            stages: Stage::ALL.to_vec(),
+            source_lang: "ja".into(),
+            uppercase: true,
+            previous_source: Vec::new(),
+        }
+    }
+}
+
+impl PageOptions {
+    pub fn has(&self, s: Stage) -> bool {
+        self.stages.contains(&s)
+    }
+}
+
+pub trait Detect {
+    fn detect(&mut self, page: &RgbImage) -> Result<Layout>;
+}
+
+pub trait Ocr {
+    fn read(&mut self, crop: &RgbImage) -> Result<String>;
+}
+
+pub trait Inpaint {
+    fn inpaint(&mut self, page: &RgbImage, holes: &[Hole]) -> Result<RgbImage>;
+    fn model(&self) -> &'static str;
+}
+
+pub trait Translate {
+    /// Dialogue lines of one page in reading order, with depth-1 previous-page source context.
+    fn page(&mut self, lines: &[String], previous: &[String]) -> Result<Vec<String>>;
+    /// SFX lines; None = backend has no SFX path (the lexicon is used instead).
+    fn sfx(&mut self, lines: &[String]) -> Option<Result<Vec<String>>>;
+}
+
+pub trait Letter {
+    /// Letter one dialogue/caption block; returns the font size used.
+    fn letter(
+        &mut self,
+        page: &mut LImage,
+        clean: &LImage,
+        block: &Block,
+        max_size: u32,
+        uppercase: bool,
+    ) -> Result<Option<u32>>;
+}
+
+pub trait Sfx {
+    fn letter(
+        &mut self,
+        page: &mut LImage,
+        original: &LImage,
+        clean: &LImage,
+        block: &Block,
+        uppercase: bool,
+    ) -> Result<()>;
+}
+
+/// Loaded stages; owned by exactly one thread (the GPU queue worker).
+pub struct Engine {
+    pub detect: Box<dyn Detect>,
+    pub ocr: Box<dyn Ocr>,
+    pub inpaint: Box<dyn Inpaint>,
+    pub translate: Option<Box<dyn Translate>>,
+    pub letter: Box<dyn Letter>,
+    pub sfx: Box<dyn Sfx>,
+    /// stage currently running (for `failed` events)
+    pub stage: Option<Stage>,
+    /// (stage, device) as loaded
+    pub devices: Vec<(&'static str, String)>,
+}
+
+fn ms(t: Instant) -> f64 {
+    t.elapsed().as_secs_f64() * 1000.0
+}
+
+fn bbox_of(b: [f32; 4], w: u32, h: u32) -> [i32; 4] {
+    let c = |v: f32, m: u32| (v.max(0.0) as i32).min(m as i32);
+    [
+        c(b[0].floor(), w),
+        c(b[1].floor(), h),
+        c(b[2].ceil(), w),
+        c(b[3].ceil(), h),
+    ]
+}
+
+fn xywh(b: [i32; 4]) -> [i32; 4] {
+    [b[0], b[1], b[2] - b[0], b[3] - b[1]]
+}
+
+fn grow(b: [i32; 4], by: i32, w: usize, h: usize) -> [i32; 4] {
+    [
+        (b[0] - by).max(0),
+        (b[1] - by).max(0),
+        (b[2] + by).min(w as i32),
+        (b[3] + by).min(h as i32),
+    ]
+}
+
+fn crop(img: &RgbImage, b: [i32; 4]) -> RgbImage {
+    if b[2] <= b[0] || b[3] <= b[1] {
+        return RgbImage::new(0, 0);
+    }
+    imageops::crop_imm(
+        img,
+        b[0] as u32,
+        b[1] as u32,
+        (b[2] - b[0]) as u32,
+        (b[3] - b[1]) as u32,
+    )
+    .to_image()
+}
+
+pub fn to_l(i: &RgbImage) -> LImage {
+    LImage::new(i.width() as usize, i.height() as usize, i.as_raw().clone())
+}
+
+pub fn from_l(i: &LImage) -> RgbImage {
+    RgbImage::from_raw(i.w as u32, i.h as u32, i.data.clone()).expect("RGB buffer size")
+}
+
+/// Bounding box ([x1,y1,x2,y2], page pixels) of pixels in `win` that differ from `before`.
+fn changed(before: &LImage, after: &LImage, win: [i32; 4]) -> Option<[i32; 4]> {
+    let mut r = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
+    for y in 0..before.h {
+        for x in 0..before.w {
+            let (px, py) = (win[0] as usize + x, win[1] as usize + y);
+            if before.pixel(x, y) != after.pixel(px, py) {
+                r = [
+                    r[0].min(px as i32),
+                    r[1].min(py as i32),
+                    r[2].max(px as i32 + 1),
+                    r[3].max(py as i32 + 1),
+                ];
+            }
+        }
+    }
+    (r[0] < r[2]).then_some(r)
+}
+
+fn wanted(lang: &str, s: &str) -> bool {
+    !s.is_empty() && (lang != "ja" || has_japanese(s))
+}
+
+/// Blocks from the layout, in Koharu reading order.
+pub fn blocks_from(layout: &Layout) -> Vec<Block> {
+    let (w, h) = (layout.width, layout.height);
+    layout
+        .lettering
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            let bbox = bbox_of(l.bbox, w, h);
+            let bubble = l
+                .bubble
+                .and_then(|b| layout.bubbles.get(b))
+                .map(|b| bbox_of(b.bbox, w, h));
+            let kind = match (l.kind, bubble) {
+                (LKind::Onomatopoeia, _) => BlockKind::Sfx,
+                (LKind::Text, Some(_)) => BlockKind::Dialogue,
+                (LKind::Text, None) => BlockKind::Caption,
+            };
+            Block {
+                id: i,
+                kind,
+                rect: xywh(bbox),
+                source: None,
+                translation: None,
+                bbox,
+                bubble,
+                lettering: i,
+            }
+        })
+        .collect()
+}
+
+impl Engine {
+    fn enter(&mut self, s: Stage, emit: &mut dyn FnMut(Event)) {
+        self.stage = Some(s);
+        emit(Event::Stage(s));
+    }
+
+    /// Process one page. Emits events as stages finish; the final `Done` carries the result.
+    pub fn run(
+        &mut self,
+        page: &RgbImage,
+        opts: &PageOptions,
+        emit: &mut dyn FnMut(Event),
+    ) -> Result<()> {
+        let mut timings = BTreeMap::new();
+        let mut seq = 0u32;
+        let t_all = Instant::now();
+
+        self.enter(Stage::Detect, emit);
+        let t = Instant::now();
+        let layout = self.detect.detect(page)?;
+        timings.insert("detect", ms(t));
+        let mut blocks = blocks_from(&layout);
+        emit(Event::Blocks(blocks.clone()));
+
+        if opts.has(Stage::Ocr) {
+            self.enter(Stage::Ocr, emit);
+            let t = Instant::now();
+            for b in &mut blocks {
+                b.source = Some(self.ocr.read(&crop(page, b.bbox))?.trim().to_string());
+            }
+            timings.insert("ocr", ms(t));
+            emit(Event::Blocks(blocks.clone()));
+        }
+        let lang = opts.source_lang.as_str();
+        let src = |b: &Block| b.source.clone().unwrap_or_default();
+        let dialogue: Vec<usize> = (0..blocks.len())
+            .filter(|&i| blocks[i].kind != BlockKind::Sfx && wanted(lang, &src(&blocks[i])))
+            .collect();
+        let source_lines: Vec<String> = dialogue.iter().map(|&i| src(&blocks[i])).collect();
+
+        if opts.has(Stage::Translate) && opts.has(Stage::Ocr) && self.translate.is_some() {
+            self.enter(Stage::Translate, emit);
+            let t = Instant::now();
+            let tr = self.translate.as_mut().expect("checked");
+            if !dialogue.is_empty() {
+                let out = tr.page(&source_lines, &opts.previous_source)?;
+                for (&i, e) in dialogue.iter().zip(out) {
+                    let e = e.trim().to_string();
+                    blocks[i].translation = (!e.is_empty()).then_some(e);
+                }
+            }
+            if opts.has(Stage::Sfx) {
+                let sfx: Vec<usize> = (0..blocks.len())
+                    .filter(|&i| blocks[i].kind == BlockKind::Sfx && has_japanese(&src(&blocks[i])))
+                    .collect();
+                if !sfx.is_empty() {
+                    let lines: Vec<String> = sfx.iter().map(|&i| src(&blocks[i])).collect();
+                    let llm = match tr.sfx(&lines) {
+                        Some(Ok(v)) => Some(v),
+                        Some(Err(e)) => {
+                            eprintln!("warning: SFX translation failed: {e:#}");
+                            None
+                        }
+                        None => None,
+                    };
+                    for (k, &i) in sfx.iter().enumerate() {
+                        let mut t = llm
+                            .as_ref()
+                            .and_then(|v| v.get(k))
+                            .map(|s| s.trim().to_string())
+                            .unwrap_or_default();
+                        if t.is_empty() {
+                            t = sumi_sfx::lookup_sfx(&lines[k]).unwrap_or_default();
+                        }
+                        blocks[i].translation = (!t.is_empty()).then_some(t);
+                    }
+                }
+            }
+            timings.insert("translate", ms(t));
+            emit(Event::Blocks(blocks.clone()));
+        }
+
+        let keep: Vec<usize> = blocks
+            .iter()
+            .filter(|b| {
+                b.translation.is_some() && (b.kind != BlockKind::Sfx || opts.has(Stage::Sfx))
+            })
+            .map(|b| b.lettering)
+            .collect();
+        let plate = if opts.has(Stage::Inpaint) && !keep.is_empty() {
+            self.enter(Stage::Inpaint, emit);
+            let t = Instant::now();
+            let hs = holes(&layout, &keep);
+            let clean = self.inpaint.inpaint(page, &hs)?;
+            timings.insert("inpaint", ms(t));
+            for hole in &hs {
+                let r = hole.rect;
+                let b = [r.x, r.y, r.x + r.width as i32, r.y + r.height as i32];
+                emit(Event::Patch(Patch {
+                    seq,
+                    rect: [r.x as u32, r.y as u32, r.width, r.height],
+                    layer: Layer::Plate,
+                    image: crop(&clean, b),
+                }));
+                seq += 1;
+            }
+            clean
+        } else {
+            page.clone()
+        };
+
+        let orig_l = to_l(page);
+        let clean_l = to_l(&plate);
+        let mut fin = clean_l.clone();
+        let (pw, ph) = (fin.w, fin.h);
+        let mut patch = |fin: &LImage,
+                         before: &LImage,
+                         win: [i32; 4],
+                         layer: Layer,
+                         emit: &mut dyn FnMut(Event)| {
+            if let Some(r) = changed(before, fin, win) {
+                emit(Event::Patch(Patch {
+                    seq,
+                    rect: [
+                        r[0] as u32,
+                        r[1] as u32,
+                        (r[2] - r[0]) as u32,
+                        (r[3] - r[1]) as u32,
+                    ],
+                    layer,
+                    image: from_l(&fin.crop(r[0], r[1], r[2], r[3])),
+                }));
+                seq += 1;
+            }
+        };
+
+        if opts.has(Stage::Letter) {
+            self.enter(Stage::Letter, emit);
+            let t = Instant::now();
+            // pass 0 measures the page's bubble font size; pass 1 letters with a cap relative to it
+            let mut cap: Option<f64> = None;
+            for pass in 0..2 {
+                fin = clean_l.clone();
+                let mut sizes = Vec::new();
+                for b in blocks
+                    .iter()
+                    .filter(|b| b.kind != BlockKind::Sfx && b.translation.is_some())
+                {
+                    let [x1, y1, x2, y2] = b.bbox;
+                    let mut max = (((x2 - x1).min(y2 - y1) as f64) * 1.1).round().max(6.0);
+                    if let Some(c) = cap {
+                        max = max.min(
+                            (c * if b.bubble.is_some() { 1.35 } else { 1.2 })
+                                .round()
+                                .max(6.0),
+                        );
+                    }
+                    let area = b.bubble.unwrap_or(b.bbox);
+                    let win = grow(area, (area[2] - area[0]).max(area[3] - area[1]) / 2, pw, ph);
+                    let before = (pass == 1).then(|| fin.crop(win[0], win[1], win[2], win[3]));
+                    let size =
+                        self.letter
+                            .letter(&mut fin, &clean_l, b, max as u32, opts.uppercase)?;
+                    if let (Some(s), Some(_)) = (size, b.bubble) {
+                        sizes.push(s as f64);
+                    }
+                    if let Some(before) = before {
+                        patch(&fin, &before, win, Layer::Text, emit);
+                    }
+                }
+                if pass == 0 && !sizes.is_empty() {
+                    sizes.sort_by(f64::total_cmp);
+                    let n = sizes.len();
+                    cap = Some(if n % 2 == 1 {
+                        sizes[n / 2]
+                    } else {
+                        (sizes[n / 2 - 1] + sizes[n / 2]) / 2.0
+                    });
+                }
+            }
+            timings.insert("letter", ms(t));
+        }
+
+        if opts.has(Stage::Sfx) {
+            self.enter(Stage::Sfx, emit);
+            let t = Instant::now();
+            for b in blocks
+                .iter()
+                .filter(|b| b.kind == BlockKind::Sfx && b.translation.is_some())
+            {
+                let [x1, y1, x2, y2] = b.bbox;
+                let win = grow(b.bbox, (x2 - x1).max(y2 - y1), pw, ph);
+                let before = fin.crop(win[0], win[1], win[2], win[3]);
+                self.sfx
+                    .letter(&mut fin, &orig_l, &clean_l, b, opts.uppercase)?;
+                patch(&fin, &before, win, Layer::Sfx, emit);
+            }
+            timings.insert("sfx", ms(t));
+        }
+        timings.insert("total", ms(t_all));
+        self.stage = None;
+        emit(Event::Done(Box::new(PageResult {
+            image: from_l(&fin),
+            plate,
+            blocks,
+            timings_ms: timings,
+            source_lines,
+            patches: seq,
+            inpaint_model: self.inpaint.model(),
+        })));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changed_finds_the_edited_pixels() {
+        let before = LImage::new(10, 10, vec![0; 300]);
+        let mut after = before.clone();
+        after.data[(3 * 10 + 4) * 3] = 9;
+        after.data[(6 * 10 + 7) * 3 + 1] = 9;
+        let win = [2, 2, 9, 9];
+        let snap = before.crop(win[0], win[1], win[2], win[3]);
+        assert_eq!(changed(&snap, &after, win), Some([4, 3, 8, 7]));
+        assert_eq!(changed(&snap, &before, win), None);
+    }
+
+    #[test]
+    fn ja_filter_drops_latin_noise() {
+        assert!(wanted("ja", "よつば"));
+        assert!(!wanted("ja", "ISBN 978"));
+        assert!(wanted("en", "ISBN 978"));
+        assert!(!wanted("ja", ""));
+    }
+}

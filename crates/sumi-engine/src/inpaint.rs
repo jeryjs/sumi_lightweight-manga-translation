@@ -1,0 +1,475 @@
+//! Inpaint stage: ogkalu LaMa (dynamic) with Koharu-style windowing (windows.rs plan,
+//! side 800, per panel; per window Koharu's Lama::inference: whole if <= 800, else contour
+//! boxes + margin 128, symmetric pad to 8, alpha-blend by mask). Falls back to Liiesl int8
+//! (fixed 512) when the ogkalu run fails, e.g. on CUDA OOM (D20). Ported from the P1f harness.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use image::{GrayImage, Luma, RgbImage, imageops};
+use imageproc::contours::{BorderType, find_contours_with_threshold};
+use imageproc::distance_transform::Norm;
+use imageproc::morphology::dilate;
+use ort::session::Session;
+use ort::value::Tensor;
+use sumi::image_util::{PilKernel, pil_resize};
+use sumi_koharu::koharu_layout_highres::Layout;
+use sumi_koharu::{Rect, Region, plan};
+
+use crate::runtime::{Device, Runtime, oe};
+
+const WHOLE: u32 = 800;
+const MARGIN: u32 = 128;
+const FIXED: usize = 512;
+
+fn sym(i: usize, n: usize) -> usize {
+    if n == 0 {
+        return 0;
+    }
+    let i = i % (n * 2);
+    if i < n { i } else { n * 2 - i - 1 }
+}
+
+fn ceil8(v: u32) -> u32 {
+    v.div_ceil(8) * 8
+}
+
+/// One lettering's dilated glyph mask, in page pixels.
+pub struct Hole {
+    pub mask: GrayImage,
+    pub rect: Rect,
+    pub panel: Option<Rect>,
+}
+
+fn to_rect(b: [f32; 4], w: u32, h: u32) -> Rect {
+    let x0 = (b[0].floor().max(0.0) as u32).min(w);
+    let y0 = (b[1].floor().max(0.0) as u32).min(h);
+    let x1 = (b[2].ceil().max(0.0) as u32).min(w);
+    let y1 = (b[3].ceil().max(0.0) as u32).min(h);
+    Rect {
+        x: x0 as i32,
+        y: y0 as i32,
+        width: x1.saturating_sub(x0),
+        height: y1.saturating_sub(y0),
+    }
+}
+
+/// Holes for the letterings in `keep` (indices into layout.lettering): glyph mask dilated 3 px (L-inf).
+pub fn holes(layout: &Layout, keep: &[usize]) -> Vec<Hole> {
+    let (w, h) = (layout.width, layout.height);
+    keep.iter()
+        .filter_map(|&i| {
+            let l = layout.lettering.get(i)?;
+            let m = &l.mask;
+            if m.width == 0 || m.height == 0 {
+                return None;
+            }
+            // local canvas around the mask with room for the dilation
+            let x0 = m.x.saturating_sub(3);
+            let y0 = m.y.saturating_sub(3);
+            let x1 = (m.x + m.width + 3).min(w);
+            let y1 = (m.y + m.height + 3).min(h);
+            let mut g = GrayImage::new(x1 - x0, y1 - y0);
+            for yy in 0..m.height {
+                for xx in 0..m.width {
+                    if m.pixels[(yy * m.width + xx) as usize] != 0 {
+                        g.put_pixel(m.x + xx - x0, m.y + yy - y0, Luma([255]));
+                    }
+                }
+            }
+            let g = dilate(&g, Norm::LInf, 3);
+            let mut page = GrayImage::new(w, h);
+            imageops::replace(&mut page, &g, x0.into(), y0.into());
+            let panel = l
+                .panel
+                .and_then(|p| layout.panels.get(p))
+                .map(|p| to_rect(p.bbox, w, h));
+            Some(Hole {
+                mask: page,
+                rect: Rect {
+                    x: x0 as i32,
+                    y: y0 as i32,
+                    width: x1 - x0,
+                    height: y1 - y0,
+                },
+                panel,
+            })
+        })
+        .collect()
+}
+
+fn boxes_from_mask(mask: &GrayImage) -> Vec<[u32; 4]> {
+    let (w, h) = mask.dimensions();
+    let mut padded = GrayImage::new(w + 2, h + 2);
+    imageops::replace(&mut padded, mask, 1, 1);
+    find_contours_with_threshold::<u32>(&padded, 127)
+        .into_iter()
+        .filter(|c| c.border_type == BorderType::Outer && c.parent.is_none())
+        .filter_map(|c| {
+            let xs = c.points.iter().map(|p| p.x);
+            let ys = c.points.iter().map(|p| p.y);
+            let (l, r) = (xs.clone().min()?, xs.max()?);
+            let (t, b) = (ys.clone().min()?, ys.max()?);
+            Some([l.saturating_sub(1), t.saturating_sub(1), r.min(w), b.min(h)])
+        })
+        .filter(|[l, t, r, b]| r > l && b > t)
+        .collect()
+}
+
+fn crop_box(iw: u32, ih: u32, [l, t, r, b]: [u32; 4], margin: u32) -> [u32; 4] {
+    let (iw, ih) = (i64::from(iw), i64::from(ih));
+    let cw = i64::from(r - l) + 2 * i64::from(margin);
+    let ch = i64::from(b - t) + 2 * i64::from(margin);
+    let cx = (i64::from(l) + i64::from(r)) / 2;
+    let cy = (i64::from(t) + i64::from(b)) / 2;
+    let (rl, rr, rt, rb) = (cx - cw / 2, cx + cw / 2, cy - ch / 2, cy + ch / 2);
+    let (mut l, mut r, mut t, mut b) = (rl.max(0), rr.min(iw), rt.max(0), rb.min(ih));
+    if rl < 0 {
+        r += -rl;
+    }
+    if rr > iw {
+        l -= rr - iw;
+    }
+    if rt < 0 {
+        b += -rt;
+    }
+    if rb > ih {
+        t -= rb - ih;
+    }
+    [
+        l.clamp(0, iw) as u32,
+        t.clamp(0, ih) as u32,
+        r.clamp(0, iw) as u32,
+        b.clamp(0, ih) as u32,
+    ]
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InpaintKind {
+    /// ogkalu/lama-manga-onnx-dynamic (image + mask, any size).
+    Ogkalu,
+    /// Liiesl/lama-manga-onnx-quant (single input [1,4,512,512]).
+    Liiesl,
+}
+
+struct Model {
+    session: Session,
+    kind: InpaintKind,
+    device: Device,
+}
+
+impl Model {
+    /// Koharu `Lama::pad_forward` for ogkalu.
+    fn ogkalu(&mut self, img: &RgbImage, mask: &GrayImage) -> Result<RgbImage> {
+        let (w, h) = (img.width() as usize, img.height() as usize);
+        let (hp, wp) = (ceil8(h as u32) as usize, ceil8(w as u32) as usize);
+        let plane = hp * wp;
+        let (raw, mr) = (img.as_raw(), mask.as_raw());
+        let mut x = vec![0f32; 3 * plane];
+        let mut m = vec![0f32; plane];
+        for y in 0..hp {
+            let sy = sym(y, h);
+            for xx in 0..wp {
+                let sx = sym(xx, w);
+                let si = (sy * w + sx) * 3;
+                let di = y * wp + xx;
+                for c in 0..3 {
+                    x[c * plane + di] = raw[si + c] as f32 / 255.0;
+                }
+                if mr[sy * w + sx] != 0 {
+                    m[di] = 1.0;
+                }
+            }
+        }
+        let it = Tensor::from_array((vec![1usize, 3, hp, wp], x)).map_err(oe)?;
+        let mt = Tensor::from_array((vec![1usize, 1, hp, wp], m)).map_err(oe)?;
+        let outs = self
+            .session
+            .run(ort::inputs!["image" => it, "mask" => mt])
+            .map_err(oe)?;
+        let (_, o) = outs[0].try_extract_tensor::<f32>().map_err(oe)?;
+        let mut out = img.clone();
+        for y in 0..h {
+            for xx in 0..w {
+                if mr[y * w + xx] != 0 {
+                    let si = y * wp + xx;
+                    let px =
+                        std::array::from_fn(|c| (o[c * plane + si].clamp(0.0, 1.0) * 255.0) as u8);
+                    out.put_pixel(xx as u32, y as u32, image::Rgb(px));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Koharu `Lama::inference`: whole if long side <= 800, else contour boxes + margin.
+    fn koharu(&mut self, img: &RgbImage, mask: &GrayImage) -> Result<RgbImage> {
+        if img.width().max(img.height()) <= WHOLE {
+            return self.ogkalu(img, mask);
+        }
+        let mut result = img.clone();
+        for bx in boxes_from_mask(mask) {
+            let [l, t, r, b] = crop_box(img.width(), img.height(), bx, MARGIN);
+            let ci = imageops::crop_imm(img, l, t, r - l, b - t).to_image();
+            let cm = imageops::crop_imm(mask, l, t, r - l, b - t).to_image();
+            let drawn = self.ogkalu(&ci, &cm)?;
+            imageops::replace(&mut result, &drawn, l.into(), t.into());
+        }
+        Ok(result)
+    }
+
+    /// Fixed-512 Liiesl: native-res embed if the window fits, else aspect-preserving
+    /// bicubic fit (P1f harness policy), symmetric pad, blend by mask.
+    fn liiesl(&mut self, img: &RgbImage, mask: &GrayImage) -> Result<RgbImage> {
+        let (cw, ch) = (img.width() as usize, img.height() as usize);
+        let scaled = cw > FIXED || ch > FIXED;
+        let (sw, sh) = if scaled {
+            let s = FIXED as f64 / cw.max(ch) as f64;
+            (
+                ((cw as f64 * s).round() as usize).clamp(1, FIXED),
+                ((ch as f64 * s).round() as usize).clamp(1, FIXED),
+            )
+        } else {
+            (cw, ch)
+        };
+        let to_pil = |i: &RgbImage| {
+            sumi::image_util::RgbImage::new(
+                i.width() as usize,
+                i.height() as usize,
+                i.as_raw().clone(),
+            )
+        };
+        let (srgb, smask): (Vec<u8>, Vec<u8>) = if scaled {
+            let rgb = pil_resize(&to_pil(img), sw, sh, PilKernel::Bicubic).data;
+            let mut m = vec![0u8; sw * sh];
+            for y in 0..sh {
+                let sy = (((y as f64 + 0.5) * ch as f64 / sh as f64) as usize).min(ch - 1);
+                for x in 0..sw {
+                    let sx = (((x as f64 + 0.5) * cw as f64 / sw as f64) as usize).min(cw - 1);
+                    m[y * sw + x] = mask.as_raw()[sy * cw + sx];
+                }
+            }
+            (rgb, m)
+        } else {
+            (img.as_raw().clone(), mask.as_raw().clone())
+        };
+        let n = FIXED * FIXED;
+        let mut input = vec![0f32; 4 * n];
+        for y in 0..FIXED {
+            let sy = sym(y, sh);
+            for x in 0..FIXED {
+                let sx = sym(x, sw);
+                let i = y * FIXED + x;
+                let hole = smask[sy * sw + sx] != 0;
+                let keep = if hole { 0.0 } else { 1.0 / 255.0 };
+                for c in 0..3 {
+                    input[c * n + i] = srgb[(sy * sw + sx) * 3 + c] as f32 * keep;
+                }
+                input[3 * n + i] = if hole { 1.0 } else { 0.0 };
+            }
+        }
+        let t = Tensor::from_array((vec![1usize, 4, FIXED, FIXED], input)).map_err(oe)?;
+        let outs = self.session.run(ort::inputs!["input" => t]).map_err(oe)?;
+        let (_, o) = outs[0].try_extract_tensor::<f32>().map_err(oe)?;
+        let mut cut = vec![0u8; sw * sh * 3];
+        for y in 0..sh {
+            for x in 0..sw {
+                for c in 0..3 {
+                    cut[(y * sw + x) * 3 + c] =
+                        (o[c * n + y * FIXED + x].clamp(0.0, 1.0) * 255.0).round() as u8;
+                }
+            }
+        }
+        let back = if scaled {
+            pil_resize(
+                &sumi::image_util::RgbImage::new(sw, sh, cut),
+                cw,
+                ch,
+                PilKernel::Bicubic,
+            )
+            .data
+        } else {
+            cut
+        };
+        let mut out = img.clone();
+        for (i, &mv) in mask.as_raw().iter().enumerate() {
+            if mv != 0 {
+                let (x, y) = ((i % cw) as u32, (i / cw) as u32);
+                out.put_pixel(
+                    x,
+                    y,
+                    image::Rgb([back[i * 3], back[i * 3 + 1], back[i * 3 + 2]]),
+                );
+            }
+        }
+        Ok(out)
+    }
+
+    fn window(&mut self, img: &RgbImage, mask: &GrayImage) -> Result<RgbImage> {
+        match self.kind {
+            InpaintKind::Ogkalu => self.koharu(img, mask),
+            InpaintKind::Liiesl => self.liiesl(img, mask),
+        }
+    }
+}
+
+/// Windowed run over `holes` with one model.
+fn run_windows(model: &mut Model, img: &RgbImage, holes: &[Hole]) -> Result<RgbImage> {
+    let (w, h) = img.dimensions();
+    let mut union = GrayImage::new(w, h);
+    for hole in holes {
+        for (d, s) in union.iter_mut().zip(hole.mask.iter()) {
+            *d |= *s;
+        }
+    }
+    let regions: Vec<Region> = holes
+        .iter()
+        .map(|h| Region {
+            rect: h.rect,
+            panel: h.panel,
+        })
+        .collect();
+    let mut result = img.clone();
+    for win in plan(&regions, w, h, WHOLE) {
+        let r = win.rect;
+        let (wx, wy) = (r.x.max(0) as u32, r.y.max(0) as u32);
+        let (ww, wh) = (r.width.min(w - wx), r.height.min(h - wy));
+        if ww == 0 || wh == 0 {
+            continue;
+        }
+        let cut = imageops::crop_imm(&union, wx, wy, ww, wh).to_image();
+        if cut.iter().all(|&v| v == 0) {
+            continue;
+        }
+        let crop = imageops::crop_imm(img, wx, wy, ww, wh).to_image();
+        let drawn = model.window(&crop, &cut)?;
+        // paste only this window's own holes
+        for &ri in &win.regions {
+            let m = &holes[ri].mask;
+            for y in 0..wh {
+                for x in 0..ww {
+                    if m.get_pixel(wx + x, wy + y).0[0] != 0 {
+                        result.put_pixel(wx + x, wy + y, *drawn.get_pixel(x, y));
+                    }
+                }
+            }
+        }
+    }
+    Ok(result)
+}
+
+pub struct Inpainter {
+    rt: Runtime,
+    primary: Model,
+    fallback_path: Option<PathBuf>,
+    fallback: Option<Model>,
+    gpu: bool,
+    mem_mb: usize,
+    /// set once the fallback model took over
+    pub fell_back: bool,
+}
+
+impl Inpainter {
+    pub fn load(
+        rt: &Runtime,
+        path: &Path,
+        kind: InpaintKind,
+        fallback: Option<PathBuf>,
+        gpu: bool,
+        mem_mb: usize,
+    ) -> Result<Self> {
+        let (session, device) = rt.session(path, gpu, mem_mb)?;
+        Ok(Self {
+            rt: rt.clone(),
+            primary: Model {
+                session,
+                kind,
+                device,
+            },
+            fallback_path: fallback,
+            fallback: None,
+            gpu,
+            mem_mb,
+            fell_back: false,
+        })
+    }
+
+    pub fn device(&self) -> Device {
+        self.primary.device
+    }
+
+    pub fn model_name(&self) -> &'static str {
+        match (self.fell_back, self.primary.kind) {
+            (true, _) | (false, InpaintKind::Liiesl) => "lama-liiesl-int8",
+            (false, InpaintKind::Ogkalu) => "lama-ogkalu",
+        }
+    }
+
+    /// Clean plate for `holes`. On a primary failure, loads the Liiesl fallback and retries.
+    pub fn inpaint(&mut self, img: &RgbImage, holes: &[Hole]) -> Result<RgbImage> {
+        if holes.is_empty() {
+            return Ok(img.clone());
+        }
+        if !self.fell_back {
+            match run_windows(&mut self.primary, img, holes) {
+                Ok(out) => return Ok(out),
+                Err(e) => {
+                    let Some(p) = self.fallback_path.clone() else {
+                        return Err(e);
+                    };
+                    eprintln!(
+                        "warning: inpaint failed ({e:#}); falling back to {}",
+                        p.display()
+                    );
+                    let (session, device) = self
+                        .rt
+                        .session(&p, self.gpu, self.mem_mb)
+                        .context("loading inpaint fallback")?;
+                    self.fallback = Some(Model {
+                        session,
+                        kind: InpaintKind::Liiesl,
+                        device,
+                    });
+                    self.fell_back = true;
+                }
+            }
+        }
+        match self.fallback.as_mut() {
+            Some(m) => run_windows(m, img, holes),
+            None => bail!("inpaint fallback not loaded"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn symmetric_index_repeats_edge() {
+        assert_eq!(
+            (0..8).map(|i| sym(i, 3)).collect::<Vec<_>>(),
+            [0, 1, 2, 2, 1, 0, 0, 1]
+        );
+    }
+
+    #[test]
+    fn crop_box_shifts_inside_page() {
+        assert_eq!(
+            crop_box(1000, 1000, [10, 10, 20, 20], 128),
+            [0, 0, 266, 266]
+        );
+    }
+
+    #[test]
+    fn contour_boxes_split_blobs() {
+        let mut m = GrayImage::new(40, 20);
+        for (x, y) in [(2, 2), (3, 3), (30, 10)] {
+            m.put_pixel(x, y, Luma([255]));
+        }
+        // diagonal neighbours are one 8-connected blob (as in Koharu's lama processor)
+        let mut b = boxes_from_mask(&m);
+        b.sort();
+        assert_eq!(b, [[2, 2, 4, 4], [30, 10, 31, 11]]);
+    }
+}

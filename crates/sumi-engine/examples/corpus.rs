@@ -1,0 +1,204 @@
+//! Corpus runner: every page through the GPU queue (stream mode), outputs to --out, per-stage
+//! median timings and peak VRAM (nvidia-smi polled every 100 ms, minus the idle baseline).
+//!
+//! cargo run --release -p sumi-engine --example corpus -- --out DIR --backend local \
+//!     --layout-dir D --ocr-dir D --inpaint F --inpaint-fallback F --root CLI_ROOT PAGES...
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use sumi_engine::inpaint::InpaintKind;
+use sumi_engine::runtime::RuntimeConfig;
+use sumi_engine::{Engine, EngineConfig, Event, GpuQueue, MemCaps, PageOptions, TranslateConfig};
+
+fn vram_used() -> Option<u64> {
+    let o = std::process::Command::new("nvidia-smi")
+        .args(["--query-gpu=memory.used", "--format=csv,noheader,nounits"])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .next()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+fn median(mut v: Vec<f64>) -> f64 {
+    if v.is_empty() {
+        return 0.0;
+    }
+    v.sort_by(f64::total_cmp);
+    let n = v.len();
+    if n % 2 == 1 {
+        v[n / 2]
+    } else {
+        (v[n / 2 - 1] + v[n / 2]) / 2.0
+    }
+}
+
+fn main() -> Result<()> {
+    let mut args = std::env::args().skip(1);
+    let (mut out, mut backend, mut layout, mut ocr, mut inpaint, mut fallback, mut root) =
+        (None, "local".to_string(), None, None, None, None, None);
+    let mut context = false;
+    let mut pages: Vec<PathBuf> = Vec::new();
+    while let Some(a) = args.next() {
+        let mut val = || args.next().context("missing value");
+        match a.as_str() {
+            "--out" => out = Some(PathBuf::from(val()?)),
+            "--backend" => backend = val()?,
+            "--layout-dir" => layout = Some(PathBuf::from(val()?)),
+            "--ocr-dir" => ocr = Some(PathBuf::from(val()?)),
+            "--inpaint" => inpaint = Some(PathBuf::from(val()?)),
+            "--inpaint-fallback" => fallback = Some(PathBuf::from(val()?)),
+            "--root" => root = Some(PathBuf::from(val()?)),
+            "--context" => context = true,
+            _ => pages.push(PathBuf::from(a)),
+        }
+    }
+    let out = out.context("--out required")?;
+    let root = root.context("--root (cli dir with runtime/ and assets/) required")?;
+    let layout = layout.context("--layout-dir required")?;
+    if pages.is_empty() {
+        bail!("no pages");
+    }
+    std::fs::create_dir_all(&out)?;
+    let cfg = EngineConfig {
+        runtime: RuntimeConfig::from_root(&root),
+        gpu: true,
+        mem: MemCaps::default(),
+        layout_main: layout.join("koharu-layout-highres.onnx"),
+        layout_head: layout.join("koharu-layout-highres-mask-head-fp16.onnx"),
+        ocr_dir: ocr.context("--ocr-dir required")?,
+        inpaint: inpaint.context("--inpaint required")?,
+        inpaint_kind: InpaintKind::Ogkalu,
+        inpaint_fallback: fallback,
+        dialogue_font: root.join("assets/fonts/anime_ace.ttf"),
+        sfx_font: root.join("assets/fonts/Bangers-Regular.ttf"),
+        translate: Some(TranslateConfig {
+            backend,
+            lang: "ja".into(),
+        }),
+    };
+
+    let idle = vram_used().unwrap_or(0);
+    let peak = Arc::new(AtomicU64::new(idle));
+    let stop = Arc::new(AtomicBool::new(false));
+    let poller = {
+        let (peak, stop) = (peak.clone(), stop.clone());
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                if let Some(v) = vram_used() {
+                    peak.fetch_max(v, Ordering::Relaxed);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        })
+    };
+
+    let t_load = Instant::now();
+    let devices = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let d2 = devices.clone();
+    let queue = GpuQueue::start(32, move || {
+        let e = Engine::load(&cfg)?;
+        *d2.lock().unwrap() = e.devices.clone();
+        Ok(e)
+    })?;
+    let load_s = t_load.elapsed().as_secs_f64();
+    let after_load = peak.load(Ordering::Relaxed);
+    eprintln!(
+        "loaded in {load_s:.2}s devices={:?} vram idle={idle} MiB after-load={after_load} MiB",
+        devices.lock().unwrap()
+    );
+
+    let mut stages: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+    let mut rows = Vec::new();
+    let mut previous: Vec<String> = Vec::new();
+    let mut failed = 0;
+    for p in &pages {
+        let stem = p
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("page")
+            .to_string();
+        let img = image::open(p)
+            .with_context(|| format!("open {}", p.display()))?
+            .to_rgb8();
+        let opts = PageOptions {
+            previous_source: if context {
+                previous.clone()
+            } else {
+                Vec::new()
+            },
+            ..Default::default()
+        };
+        let t = Instant::now();
+        let (_, rx) = queue
+            .submit(img, opts, true)
+            .map_err(|b| anyhow::anyhow!("busy: {b:?}"))?;
+        let (mut n_blocks_ev, mut n_patch) = (0, 0);
+        for ev in rx {
+            match ev {
+                Event::Blocks(_) => n_blocks_ev += 1,
+                Event::Patch(_) => n_patch += 1,
+                Event::Stage(_) => {}
+                Event::Failed { stage, message } => {
+                    failed += 1;
+                    eprintln!("[{stem}] FAILED at {stage:?}: {message}");
+                    break;
+                }
+                Event::Done(r) => {
+                    let wall = t.elapsed().as_secs_f64() * 1000.0;
+                    r.image.save(out.join(format!("{stem}-translated.png")))?;
+                    for (k, v) in &r.timings_ms {
+                        stages.entry((*k).to_string()).or_default().push(*v);
+                    }
+                    let blocks = r.blocks.len();
+                    let translated = r.blocks.iter().filter(|b| b.translation.is_some()).count();
+                    eprintln!(
+                        "[{stem}] {wall:.0} ms blocks={blocks} translated={translated} patches={n_patch} blocks_events={n_blocks_ev} inpaint={} {:?}",
+                        r.inpaint_model, r.timings_ms
+                    );
+                    std::fs::write(
+                        out.join(format!("{stem}.json")),
+                        serde_json::to_string_pretty(
+                            &serde_json::json!({ "blocks": r.blocks, "timings_ms": r.timings_ms }),
+                        )?,
+                    )?;
+                    rows.push(serde_json::json!({ "page": stem, "wall_ms": wall, "timings_ms": r.timings_ms, "blocks": blocks, "translated": translated, "patches": n_patch, "inpaint": r.inpaint_model }));
+                    previous = r.source_lines.clone();
+                    break;
+                }
+            }
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+    let _ = poller.join();
+    let peak = peak.load(Ordering::Relaxed);
+    let medians: BTreeMap<String, f64> = stages
+        .into_iter()
+        .map(|(k, v)| (k, (median(v) * 10.0).round() / 10.0))
+        .collect();
+    let summary = serde_json::json!({
+        "pages": pages.len(), "failed": failed, "load_s": load_s,
+        "vram_idle_mib": idle, "vram_after_load_mib": after_load, "vram_peak_mib": peak, "vram_peak_delta_mib": peak.saturating_sub(idle),
+        "median_ms": medians, "context": context, "rows": rows,
+    });
+    std::fs::write(
+        out.join("summary.json"),
+        serde_json::to_string_pretty(&summary)?,
+    )?;
+    println!(
+        "{}",
+        serde_json::json!({ "pages": pages.len(), "failed": failed, "load_s": load_s, "vram_idle_mib": idle, "vram_peak_mib": peak, "median_ms": summary["median_ms"] })
+    );
+    if failed > 0 {
+        std::process::exit(3);
+    }
+    Ok(())
+}

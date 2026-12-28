@@ -3155,6 +3155,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "sumi-engine"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "image",
+ "imageproc",
+ "manga-translate",
+ "ort",
+ "serde",
+ "serde_json",
+ "sumi-koharu",
+ "sumi-letter",
+ "sumi-sfx",
+ "sumi-text",
+]
+
+[[package]]
 name = "sumi-koharu"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,195 @@
+//! ONNX Runtime for the engine: dynamic ORT load, CUDA EP (heuristic conv search,
+//! per-session arena cap) with CPU fallback, cuDNN/CUDA preload over a trimmed DLL set.
+//! Patterns follow cli/src/runtime.rs; paths come from [`RuntimeConfig`], never globals.
+
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use anyhow::{Context, Result, bail};
+use ort::environment::Environment;
+use ort::ep::ArenaExtendStrategy;
+use ort::ep::cuda::{CUDA, ConvAlgorithmSearch};
+use ort::session::Session;
+use ort::session::builder::GraphOptimizationLevel;
+
+/// Convert any ort/display error into anyhow.
+pub fn oe(e: impl std::fmt::Display) -> anyhow::Error {
+    anyhow::anyhow!(e.to_string())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Device {
+    Cpu,
+    Cuda,
+}
+
+impl Device {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Device::Cpu => "cpu",
+            Device::Cuda => "cuda",
+        }
+    }
+}
+
+/// Where the runtime DLLs live and how sessions are built.
+#[derive(Debug, Clone)]
+pub struct RuntimeConfig {
+    /// onnxruntime.dll (GPU build).
+    pub ort_dylib: PathBuf,
+    /// cuDNN 9 bin directory.
+    pub cudnn_bin: Option<PathBuf>,
+    /// Extra NVIDIA dirs (cuBLAS etc.); added to the DLL search path.
+    pub extra_dll_dirs: Vec<PathBuf>,
+    /// CUDA toolkit bin (cudart); auto-detected when None.
+    pub cuda_bin: Option<PathBuf>,
+    /// Try CUDA at all.
+    pub cuda: bool,
+    /// CPU intra-op threads per session.
+    pub threads: usize,
+}
+
+impl RuntimeConfig {
+    /// Layout used by the CLI: `<root>/runtime/{ort,nvidia/...}`.
+    pub fn from_root(root: &Path) -> Self {
+        let nv = root.join("runtime").join("nvidia");
+        let mut extra = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(&nv) {
+            for e in rd.flatten() {
+                for sub in ["bin", "bin/x86_64"] {
+                    let p = e.path().join(sub);
+                    if p.is_dir() {
+                        extra.push(p);
+                    }
+                }
+            }
+        }
+        extra.sort();
+        Self {
+            ort_dylib: root.join("runtime").join("ort").join("onnxruntime.dll"),
+            cudnn_bin: Some(nv.join("cudnn").join("bin")).filter(|p| p.is_dir()),
+            extra_dll_dirs: extra,
+            cuda_bin: None,
+            cuda: true,
+            threads: 8,
+        }
+    }
+}
+
+fn find_cuda_bin() -> Option<PathBuf> {
+    let ok = |d: &Path| d.join("cudart64_13.dll").is_file() || d.join("cudart64_12.dll").is_file();
+    if let Ok(p) = std::env::var("CUDA_PATH") {
+        for sub in ["bin/x64", "bin"] {
+            let d = Path::new(&p).join(sub);
+            if ok(&d) {
+                return Some(d);
+            }
+        }
+    }
+    let base = Path::new("C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA");
+    let mut vs: Vec<PathBuf> = std::fs::read_dir(base)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .collect();
+    vs.sort();
+    vs.reverse();
+    vs.into_iter()
+        .flat_map(|v| ["bin/x64", "bin"].map(|s| v.join(s)))
+        .find(|d| ok(d))
+}
+
+#[cfg(windows)]
+fn add_dll_dir(dir: &Path) {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn AddDllDirectory(path: *const u16) -> *mut core::ffi::c_void;
+        fn SetDefaultDllDirectories(flags: u32) -> i32;
+    }
+    let wide: Vec<u16> = OsStr::new(dir).encode_wide().chain(Some(0)).collect();
+    // SAFETY: wide is NUL-terminated and outlives the call.
+    unsafe {
+        SetDefaultDllDirectories(0x0000_1000);
+        AddDllDirectory(wide.as_ptr());
+    }
+}
+
+#[cfg(not(windows))]
+fn add_dll_dir(_dir: &Path) {}
+
+/// Initialised ORT: environment + whether CUDA preload succeeded.
+#[derive(Clone)]
+pub struct Runtime {
+    env: &'static Environment,
+    pub cuda: bool,
+    pub threads: usize,
+}
+
+static CUDA_OK: OnceLock<bool> = OnceLock::new();
+
+impl Runtime {
+    pub fn init(cfg: &RuntimeConfig) -> Result<Self> {
+        // LOAD_LIBRARY_SEARCH_* (set by add_dll_dir) rejects relative paths: absolutise all.
+        let abs = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+        let cfg = &RuntimeConfig {
+            ort_dylib: abs(&cfg.ort_dylib),
+            cudnn_bin: cfg.cudnn_bin.as_deref().map(abs),
+            extra_dll_dirs: cfg.extra_dll_dirs.iter().map(|p| abs(p)).collect(),
+            cuda_bin: cfg.cuda_bin.as_deref().map(abs),
+            ..cfg.clone()
+        };
+        if !cfg.ort_dylib.is_file() {
+            bail!("onnxruntime not found at {}", cfg.ort_dylib.display());
+        }
+        let cuda_bin = cfg.cuda_bin.clone().or_else(find_cuda_bin);
+        for d in cfg.extra_dll_dirs.iter().chain(cuda_bin.iter()) {
+            add_dll_dir(d);
+        }
+        let env = sumi::runtime::init_runtime_from(&cfg.ort_dylib)?;
+        let cuda = cfg.cuda
+            && *CUDA_OK.get_or_init(|| match (&cuda_bin, &cfg.cudnn_bin) {
+                (Some(c), Some(d)) => ort::ep::cuda::preload_dylibs(Some(c), Some(d)).is_ok(),
+                _ => false,
+            });
+        Ok(Self {
+            env,
+            cuda,
+            threads: cfg.threads.max(1),
+        })
+    }
+
+    /// Build a session. `gpu` = wanted on CUDA; `mem_mb` = arena cap (0 = none).
+    /// Falls back to CPU if CUDA is unavailable or fails.
+    pub fn session(&self, model: &Path, gpu: bool, mem_mb: usize) -> Result<(Session, Device)> {
+        let base = || -> ort::Result<ort::session::builder::SessionBuilder> {
+            Ok(Session::builder(self.env)?
+                .with_optimization_level(GraphOptimizationLevel::All)?
+                .with_intra_threads(self.threads)?
+                .with_inter_threads(1)?)
+        };
+        if gpu && self.cuda {
+            let mut ep = CUDA::default()
+                .with_arena_extend_strategy(ArenaExtendStrategy::SameAsRequested)
+                .with_conv_algorithm_search(ConvAlgorithmSearch::Heuristic);
+            if mem_mb > 0 {
+                ep = ep.with_memory_limit(mem_mb * 1024 * 1024);
+            }
+            let built = (|| -> ort::Result<Session> {
+                let mut b = base()?.with_execution_providers([ep.build()])?;
+                b.commit_from_file(model)
+            })();
+            match built {
+                Ok(s) => return Ok((s, Device::Cuda)),
+                Err(e) => eprintln!(
+                    "warning: CUDA session failed for {} ({e}); using CPU",
+                    model.display()
+                ),
+            }
+        }
+        let s = (|| -> ort::Result<Session> { base()?.commit_from_file(model) })()
+            .map_err(oe)
+            .with_context(|| format!("loading {}", model.display()))?;
+        Ok((s, Device::Cpu))
+    }
+}
