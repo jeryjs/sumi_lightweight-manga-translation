@@ -72,7 +72,10 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
   **WebP / JPEG / Auto (smaller)**, quality slider, default **WebP 80**. No duplicated UI.
 - Download endpoint accepts `format` and `quality` params and returns that encoding.
 - UI note: over-compressing costs detection/OCR accuracy.
-- **P0b evidence (pending owner decision):** re-encoding an already-lossy page only adds loss – WebP q80
+- **Owner ruling (2026-12-28): upload and download share ONE format + quality value. No separate sliders.**
+  The value is chosen from the full-res rerun (R6). An automatic, setting-free rule is allowed: never upload a
+  re-encode that is larger than the source bytes (send the original instead).
+- **P0b evidence (superseded by the ruling above for the UI question):** re-encoding an already-lossy page only adds loss – WebP q80
   measurably hurt OCR and dropped SFX; q95 was neutral but *larger* than the source. Proposed amendment:
   upload **original bytes untouched by default** (passthrough); re-encode only when it actually shrinks the
   page meaningfully (e.g. PNG/huge sources), then at WebP ≥95. Download keeps its own default WebP 80–90.

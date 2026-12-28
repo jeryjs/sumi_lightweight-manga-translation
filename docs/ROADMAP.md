@@ -19,7 +19,7 @@
 ## Open questions
 - R1 Which Koharu crates build outside its workspace; libtorch acquisition on Windows/Linux.
 - R2 GPU scheduling across clients; batching; admission control (P0b saw LaMa OOM under parallel load).
-- R6 Re-run P0b harness on 1–3 full-res real pages before locking D9.
+- R6 Re-run P0b harness on full-res JP manga pulled from the owner's m52 (adb, sdcard `tachiyomisy/`, manga only, no webtoon/manhwa) to pick the single shared D9 value. Running (p0b2).
 - R3 Reliable proactive signal that a source's images can't be server-fetched.
 - R4 Streaming patch granularity vs mobile bandwidth.
 - ~~R5 Yakuyomi license~~ – resolved: GPL-3.0, ideas only (P0d).
