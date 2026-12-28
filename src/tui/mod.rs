@@ -3,6 +3,7 @@
 mod app;
 pub mod config_editor;
 mod inputs;
+mod models_dialog;
 mod theme;
 mod ui;
 mod worker;

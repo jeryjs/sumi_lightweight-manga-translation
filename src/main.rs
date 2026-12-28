@@ -208,6 +208,17 @@ fn main() -> ExitCode {
 }
 
 fn load(opts: &PipelineOptions, pref: DevicePref) -> Result<Pipeline> {
+    anyhow::ensure!(
+        sumi::runtime::ort_dll_path().is_some(),
+        "ONNX Runtime not found: put onnxruntime.dll next to sumi.exe (or in runtime/ort/)"
+    );
+    let miss = models::missing_required(opts);
+    anyhow::ensure!(
+        miss.is_empty(),
+        "missing models: {} (in {}). Run: sumi download-models  (or open sumi and press m)",
+        miss.join(", "),
+        sumi::config::models_dir().display()
+    );
     let t = Instant::now();
     let pipeline = Pipeline::new(opts, pref)?;
     if config::verbose() {
@@ -225,9 +236,12 @@ fn run() -> Result<()> {
     tui::set_theme(cli.theme.as_deref().unwrap_or(&cfg.ui.theme));
     match cli.command {
         Some(Command::DownloadModels { keys }) => {
-            let root = project_root();
-            println!("models -> {}", root.join("models").display());
-            return models::download_models(&root, &keys);
+            let opts = PipelineOptions {
+                lang: cfg.translate.source.clone(),
+                backend: cfg.translate.backend.clone(),
+                ..Default::default()
+            };
+            return models::download_models(&keys, &opts);
         }
         Some(Command::Serve(s)) => {
             let (opts, pref) = s.pipe.resolve(cfg)?;
@@ -382,17 +396,11 @@ fn doctor(cfg: &Config) -> Result<()> {
         }
     );
     println!("root       {}", root.display());
+    println!("models     {}", sumi::config::models_dir().display());
     for spec in models::SPECS {
-        let d = root.join("models").join(spec.local);
-        println!("model      {:<14} {}", spec.key, ok(d.is_dir()));
+        let present = models::installed(spec, &sumi::config::models_dir());
+        println!("model      {:<14} {}", spec.key, ok(present));
     }
-    println!(
-        "ort        {}",
-        ok(root
-            .join("runtime")
-            .join("ort")
-            .join("onnxruntime.dll")
-            .is_file())
-    );
+    println!("ort        {}", ok(sumi::runtime::ort_dll_path().is_some()));
     Ok(())
 }

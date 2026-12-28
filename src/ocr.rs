@@ -40,7 +40,7 @@ pub struct MangaOcr {
 }
 
 fn model_dir() -> PathBuf {
-    runtime::project_root().join("models").join("ocr-manga")
+    crate::config::models_dir().join("ocr-manga")
 }
 
 impl MangaOcr {

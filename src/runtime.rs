@@ -111,6 +111,11 @@ impl Stage {
     }
 }
 
+/// Path of the ONNX Runtime library that would be loaded, if any.
+pub fn ort_dll_path() -> Option<PathBuf> {
+    find_ort_dll().ok()
+}
+
 fn find_ort_dll() -> Result<PathBuf> {
     if let Some(p) = &crate::config::get().paths.ort_dylib {
         if p.is_file() {

@@ -25,7 +25,7 @@ const BOS: i64 = 1;
 const EOS: i64 = 2;
 
 fn model_dir() -> PathBuf {
-    runtime::project_root().join("models").join("baberu-ocr")
+    crate::config::models_dir().join("baberu-ocr")
 }
 
 struct Vocab {

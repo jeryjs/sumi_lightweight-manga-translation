@@ -36,8 +36,7 @@ const CLASS_BUBBLE: usize = 2;
 const CLASS_PANEL: usize = 3;
 
 pub fn default_model() -> PathBuf {
-    runtime::project_root()
-        .join("models")
+    crate::config::models_dir()
         .join("koharu-layout")
         .join("model.onnx")
 }

@@ -6,8 +6,10 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Gauge, Paragraph, Wrap};
 
-use super::app::{App, BACKENDS, DEVICES, Hit, Num, Opt};
+use super::app::{App, DEVICES, Hit, Num, Opt};
+use super::models_dialog::MHit;
 use super::theme as t;
+use sumi::models::Need;
 
 const STAGES: &[&str] = &[
     "detect",
@@ -40,6 +42,11 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     draw_output(f, app, out);
     draw_config(f, app, cfg);
     draw_footer(f, app, footer);
+    if app.models_open {
+        // modal: only the dialog's controls are clickable
+        app.hits.clear();
+        super::models_dialog::draw(f, app, area);
+    }
 }
 
 fn pane<'a>(title: &'a str, active: bool) -> Block<'a> {
@@ -56,7 +63,7 @@ fn pane<'a>(title: &'a str, active: bool) -> Block<'a> {
 }
 
 /// Draw a button and register it. Returns its width.
-fn button(
+pub fn button(
     f: &mut Frame,
     app: &mut App,
     (x, y): (u16, u16),
@@ -356,121 +363,118 @@ fn label(f: &mut Frame, x: u16, y: u16, text: &str) {
     );
 }
 
+fn clip(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let t: String = s.chars().take(max.saturating_sub(1)).collect();
+    format!("{t}…")
+}
+
+fn status_line(app: &App) -> Span<'static> {
+    match app.blocker() {
+        Some(b) if !app.running() && app.dl.is_none() => Span::styled(b, t::accent()),
+        _ => Span::styled(app.status.clone(), t::muted()),
+    }
+}
+
 fn draw_config(f: &mut Frame, app: &mut App, r: Rect) {
-    let blk = pane("Configuration", false);
+    let blk = pane("Configuration", matches!(app.hover, Some(Hit::Models(_))));
     let inner = blk.inner(r);
     f.render_widget(blk, r);
     let x0 = inner.x + 1;
     let xv = x0 + 11;
+    let right = inner.right().saturating_sub(1);
+    let vw = right.saturating_sub(xv);
+    let bottom = inner.bottom();
+    let busy = app.running();
     let mut y = inner.y;
+    // short panes drop the blank line between sections
+    let gap = if inner.height < 24 { 1 } else { 2 };
 
-    // device segmented control
     label(f, x0, y, "Runtime");
     let mut x = xv;
     for (i, d) in DEVICES.iter().enumerate() {
         let on = app.device == i;
-        let hov = app.hover == Some(Hit::Device(i));
-        let st = if on {
-            t::button(true, hov, true)
-        } else {
-            t::button(true, hov, false)
-        };
-        let txt = format!(" {d} ");
-        let w = txt.len() as u16;
-        let rr = Rect::new(x, y, w, 1);
-        f.render_widget(Paragraph::new(txt).style(st), rr);
-        app.hits.push((rr, Hit::Device(i)));
-        x += w;
+        x += button(f, app, (x, y), d, Hit::Device(i), true, on);
     }
     y += 1;
-    let gpu_line = if app.gpus.is_empty() {
-        Line::styled("no CUDA GPU detected — CPU only", t::muted())
+    let (gpu, gst) = if app.gpus.is_empty() {
+        ("no CUDA GPU detected · CPU only".to_string(), t::muted())
+    } else if !app.cuda {
+        (
+            format!("◆ {} · no CUDA runtime, CPU", app.gpus.join("  ◆ ")),
+            Style::default().fg(t::warn()),
+        )
     } else {
-        Line::from(
-            app.gpus
-                .iter()
-                .map(|g| Span::styled(format!("◆ {g}  "), Style::default().fg(t::ok())))
-                .collect::<Vec<_>>(),
+        (
+            format!("◆ {}", app.gpus.join("  ◆ ")),
+            Style::default().fg(t::ok()),
         )
     };
     f.render_widget(
-        Paragraph::new(gpu_line),
-        Rect::new(xv, y, inner.width.saturating_sub(12), 1),
+        Paragraph::new(Span::styled(clip(&gpu, vw as usize), gst)),
+        Rect::new(xv, y, vw, 1),
     );
-    y += 2;
+    y += gap;
+
+    label(f, x0, y, "Source");
+    let mut x = xv;
+    for (i, name) in ["Japanese", "Chinese"].iter().enumerate() {
+        let on = app.opts.lang == super::app::LANGS[i];
+        x += button(f, app, (x, y), name, Hit::Lang(i), !busy, on);
+    }
+    y += gap;
 
     label(f, x0, y, "Translate");
+    let local_name = if app.opts.lang == "zh" {
+        "offline · Opus"
+    } else {
+        "offline · Fume"
+    };
     let mut x = xv;
-    for (i, b) in BACKENDS.iter().enumerate() {
+    for (i, name) in [local_name, "online API"].iter().enumerate() {
         let on = app.backend == i;
-        let hov = app.hover == Some(Hit::Backend(i));
-        let txt = format!(
-            " {} ",
-            if *b == "local" {
-                "local · Fume"
-            } else {
-                "openai API"
-            }
-        );
-        let w = txt.chars().count() as u16;
-        let rr = Rect::new(x, y, w, 1);
-        f.render_widget(Paragraph::new(txt).style(t::button(true, hov, on)), rr);
-        app.hits.push((rr, Hit::Backend(i)));
-        x += w;
+        x += button(f, app, (x, y), name, Hit::Backend(i), !busy, on);
     }
-    y += 2;
+    y += gap;
 
     label(f, x0, y, "Stages");
+    let chips = [
+        ("SFX", app.opts.sfx, Opt::Sfx),
+        ("glyph mask", app.opts.layout_mask, Opt::LayoutMask),
+        ("CAPS", app.opts.uppercase, Opt::Uppercase),
+        ("debug files", app.opts.debug, Opt::Debug),
+        ("meta json", app.opts.meta, Opt::Meta),
+    ];
     let mut x = xv;
-    x += chip(f, app, x, y, "SFX", app.opts.sfx, Hit::Toggle(Opt::Sfx)) + 1;
-    chip(
-        f,
-        app,
-        x,
-        y,
-        "glyph mask",
-        app.opts.layout_mask,
-        Hit::Toggle(Opt::LayoutMask),
-    );
-    y += 1;
-    let mut x = xv;
-    x += chip(
-        f,
-        app,
-        x,
-        y,
-        "CAPS",
-        app.opts.uppercase,
-        Hit::Toggle(Opt::Uppercase),
-    ) + 1;
-    x += chip(
-        f,
-        app,
-        x,
-        y,
-        "debug files",
-        app.opts.debug,
-        Hit::Toggle(Opt::Debug),
-    ) + 1;
-    chip(
-        f,
-        app,
-        x,
-        y,
-        "meta json",
-        app.opts.meta,
-        Hit::Toggle(Opt::Meta),
-    );
-    y += 2;
+    for (name, on, o) in chips {
+        let w = name.chars().count() as u16 + 4;
+        if x > xv && x + w > right {
+            y += 1;
+            x = xv;
+        }
+        if y >= bottom {
+            break;
+        }
+        x += chip(f, app, x, y, name, on, Hit::Toggle(o)) + 1;
+    }
+    y += gap;
 
-    label(f, x0, y, "Thresholds");
+    if y < bottom {
+        label(f, x0, y, "Thresholds");
+    }
     let mut x = xv;
     for (n, name, v) in [
         (Num::Conf, "det", app.opts.conf),
         (Num::SfxConf, "sfx", app.opts.sfx_conf),
         (Num::MinOcr, "ocr", app.opts.min_ocr_conf),
     ] {
-        if y >= inner.bottom() {
+        if x > xv && x + 15 > right {
+            y += 1;
+            x = xv;
+        }
+        if y >= bottom {
             break;
         }
         f.render_widget(
@@ -487,42 +491,53 @@ fn draw_config(f: &mut Frame, app: &mut App, r: Rect) {
         x += 5;
         x += button(f, app, (x, y), "+", Hit::Step(n, 1), true, false) + 1;
     }
-    y += 2;
+    y += gap;
 
-    // models line
-    if y < inner.bottom() {
-        let mut models = vec!["RT-DETR", "manga-ocr", "LaMa"];
-        if app.backend == 0 {
-            models.push("Fume");
-        }
-        if app.opts.layout_mask || app.opts.sfx {
-            models.push("Koharu");
-        }
-        if app.opts.sfx {
-            models.extend(["Moji", "Baberu"]);
-        }
+    if y < bottom {
         label(f, x0, y, "Models");
+        let (spans, missing) = {
+            let mut spans: Vec<Span<'static>> = Vec::new();
+            let mut missing = 0usize;
+            for m in app.models.iter().filter(|m| m.need != Need::Unused) {
+                let (icon, st) = match (m.present, m.need) {
+                    (true, _) => ("✓", Style::default().fg(t::ok())),
+                    (false, Need::Required) => {
+                        missing += 1;
+                        ("✕", t::accent())
+                    }
+                    _ => ("○", Style::default().fg(t::warn())),
+                };
+                spans.push(Span::styled(format!("{icon} {}  ", m.spec.key), st));
+            }
+            (spans, missing)
+        };
+        let h = 2.min(bottom - y);
+        let mr = Rect::new(xv, y, vw, h);
         f.render_widget(
-            Paragraph::new(Span::styled(
-                models.join(" · "),
-                Style::default().fg(t::secondary()),
-            ))
-            .wrap(Wrap { trim: true }),
-            Rect::new(
-                xv,
-                y,
-                inner.width.saturating_sub(12),
-                2.min(inner.bottom() - y),
-            ),
+            Paragraph::new(Line::from(spans)).wrap(Wrap { trim: true }),
+            mr,
         );
+        app.hits.push((mr, Hit::Models(MHit::Open)));
+        y += h;
+        if y < bottom {
+            let alert = missing > 0 || app.ort.is_none();
+            let txt = if app.ort.is_none() {
+                "⚠ Runtime missing · details  m".to_string()
+            } else if missing > 0 {
+                format!("⇩ Get {missing} missing model(s)  m")
+            } else {
+                "Manage models  m".to_string()
+            };
+            button(f, app, (xv, y), &txt, Hit::Models(MHit::Open), true, alert);
+            y += 1;
+        }
     }
-    let y = y + 1;
-    if let Some(d) = &app.loaded
-        && y + 1 < inner.bottom()
+    if let Some(d) = app.loaded.clone()
+        && y + 1 < bottom
     {
         f.render_widget(
-            Paragraph::new(Span::styled(d.clone(), t::faint())),
-            Rect::new(x0, y + 1, inner.width.saturating_sub(2), 1),
+            Paragraph::new(Span::styled(clip(&d, (right - x0) as usize), t::faint())),
+            Rect::new(x0, y + 1, right - x0, 1),
         );
     }
 }
@@ -564,7 +579,7 @@ fn draw_footer(f: &mut Frame, app: &mut App, r: Rect) {
     );
     let status_w = r.right().saturating_sub(qw + 4).saturating_sub(x);
     f.render_widget(
-        Paragraph::new(Span::styled(app.status.clone(), t::muted())),
+        Paragraph::new(status_line(app)),
         Rect::new(x, y, status_w, 1),
     );
 }

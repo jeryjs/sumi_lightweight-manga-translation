@@ -49,9 +49,7 @@ pub struct FumeTranslator {
 }
 
 fn model_dir() -> PathBuf {
-    let base = runtime::project_root()
-        .join("models")
-        .join("fume-translate");
+    let base = crate::config::models_dir().join("fume-translate");
     if base.join("int8").exists() {
         base.join("int8")
     } else {

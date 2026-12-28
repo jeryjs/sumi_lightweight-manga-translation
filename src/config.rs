@@ -6,6 +6,7 @@
 //! ```toml
 //! [paths]
 //! root = "Y:/manga"            # project root holding models/, assets/, runtime/
+//! models = "D:/sumi-models"   # default: <root>/models
 //! ort_dylib = "..."            # default: <root>/runtime/ort/onnxruntime.dll
 //! cudnn_bin = "..."            # default: <root>/runtime/nvidia/cudnn/bin
 //! hf_token = "hf_..."          # optional (gated/private repos); falls back to $HF_TOKEN
@@ -28,8 +29,8 @@
 //! ```
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{OnceLock, RwLock};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -79,6 +80,8 @@ pub struct Paths {
     /// Relative paths are resolved against the bootstrap root (exe dir with `models/`, else
     /// the crate directory).
     pub root: Option<PathBuf>,
+    /// Models folder (default <root>/models; relative paths resolve against the root).
+    pub models: Option<PathBuf>,
     /// ONNX Runtime DLL override (default `<root>/runtime/ort/onnxruntime.dll`).
     pub ort_dylib: Option<PathBuf>,
     /// cuDNN bin directory override (default `<root>/runtime/nvidia/cudnn/bin`).
@@ -180,15 +183,27 @@ impl Config {
 
 static CONFIG: OnceLock<Config> = OnceLock::new();
 static VERBOSE_OVERRIDE: AtomicBool = AtomicBool::new(false);
+static CONFIG_FILE: OnceLock<PathBuf> = OnceLock::new();
+/// models folder changed at runtime (Models dialog); outer None = use the config value
+static MODELS_OVERRIDE: RwLock<Option<Option<PathBuf>>> = RwLock::new(None);
 
 /// Root used before the config file is applied: the executable's directory when it contains
 /// `models/` (relocated release layout), otherwise the crate directory at build time.
 fn bootstrap_root() -> PathBuf {
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-        && dir.join("models").is_dir()
-    {
-        return dir.to_path_buf();
+    // portable install: everything lives next to the executable. Only a dev build running
+    // from `<crate>/target/<profile>/` falls back to the crate directory it was built from.
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(Path::to_path_buf));
+    if let Some(dir) = &exe_dir {
+        let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let in_target = dir
+            .ancestors()
+            .any(|a| a.file_name().is_some_and(|n| n == "target"));
+        if in_target && crate_dir.join("Cargo.toml").is_file() && dir.starts_with(crate_dir) {
+            return crate_dir.to_path_buf();
+        }
+        return dir.clone();
     }
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
@@ -205,6 +220,7 @@ pub fn config_path(explicit: Option<&Path>) -> PathBuf {
 /// Load the config: `explicit` path (must exist) or `<root>/sumi.toml` when present, else
 /// defaults. Idempotent; call once at startup (the CLI does).
 pub fn init(explicit: Option<&Path>) -> Result<&'static Config> {
+    let _ = CONFIG_FILE.set(config_path(explicit));
     if let Some(c) = CONFIG.get() {
         return Ok(c);
     }
@@ -258,6 +274,42 @@ pub fn project_root() -> PathBuf {
         Some(r) => bootstrap_root().join(r),
         None => bootstrap_root(),
     }
+}
+
+/// Folder holding the model sub-folders: [paths].models (relative to the root), else <root>/models.
+pub fn models_dir() -> PathBuf {
+    let over = MODELS_OVERRIDE.read().ok().and_then(|g| g.clone());
+    let p = match over {
+        Some(o) => o,
+        None => get().paths.models.clone(),
+    };
+    match p {
+        Some(r) if r.is_absolute() => r,
+        Some(r) => project_root().join(r),
+        None => project_root().join("models"),
+    }
+}
+
+/// Persist [paths].models (None = default) to the active config file and apply it now.
+pub fn save_models_dir(dir: Option<&Path>) -> Result<PathBuf> {
+    let path = CONFIG_FILE
+        .get()
+        .cloned()
+        .unwrap_or_else(default_config_path);
+    let mut cfg = if path.is_file() {
+        Config::load(&path)?
+    } else {
+        get().clone()
+    };
+    cfg.paths.models = dir.map(Path::to_path_buf);
+    let body = toml::to_string_pretty(&cfg).context("serialising config")?;
+    Config::parse(&body)?;
+    std::fs::write(&path, format!("# sumi configuration\n\n{body}"))
+        .with_context(|| format!("writing {}", path.display()))?;
+    if let Ok(mut g) = MODELS_OVERRIDE.write() {
+        *g = Some(cfg.paths.models.clone());
+    }
+    Ok(path)
 }
 
 #[cfg(test)]

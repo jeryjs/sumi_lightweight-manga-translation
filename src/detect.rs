@@ -44,8 +44,7 @@ impl DetBox {
 }
 
 pub fn default_model() -> PathBuf {
-    runtime::project_root()
-        .join("models")
+    crate::config::models_dir()
         .join("detector")
         .join("detector-v4-s_int8.onnx")
 }

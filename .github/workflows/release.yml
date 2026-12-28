@@ -49,6 +49,11 @@ jobs:
           mkdir -p "$PKG/assets"
           cp target/release/sumi.exe LICENSE README.md CHANGELOG.md sumi.toml.example "$PKG/"
           cp -r assets/fonts "$PKG/assets/"
+          # CPU ONNX Runtime so the portable zip runs out of the box
+          ORT_V=1.32.0
+          curl -sfL -o ort.zip "https://github.com/microsoft/onnxruntime/releases/download/v$ORT_V/onnxruntime-win-x64-$ORT_V.zip"
+          7z x ort.zip > /dev/null
+          cp "onnxruntime-win-x64-$ORT_V/lib/onnxruntime.dll" "onnxruntime-win-x64-$ORT_V/lib/onnxruntime_providers_shared.dll" "$PKG/"
           7z a "$PKG.zip" "$PKG" > /dev/null
           echo "PKG=$PKG" >> "$GITHUB_ENV"
       - name: Release notes from CHANGELOG
@@ -59,8 +64,8 @@ jobs:
           cat >> notes.md <<'EOF'
 
           ---
-          Unzip, then run `sumi download-models` once to fetch the model stack into `models/`.
-          GPU acceleration needs the ONNX Runtime GPU + cuDNN DLLs in `runtime/` (see README); without them sumi runs on CPU.
+          Unzip and run sumi.exe: the Models dialog (press m) downloads what is missing, or run sumi download-models.
+          GPU acceleration needs the ONNX Runtime GPU + cuDNN DLLs in `runtime/` (see README); the CPU runtime is bundled, so sumi runs on CPU out of the box.
           EOF
       - name: Publish
         if: env.IS_TAG == 'true'

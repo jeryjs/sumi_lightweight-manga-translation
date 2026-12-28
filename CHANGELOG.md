@@ -6,6 +6,20 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-28
+### Added
+- Models dialog in the TUI (click the Models line or press `m`): status of every model for your settings, one-click downloads with progress and cancel, and a models folder you can change.
+- `[paths] models` in `sumi.toml` to keep models anywhere.
+- The release zip ships the CPU ONNX Runtime, so sumi runs straight after unzipping.
+
+### Changed
+- Translate stays disabled while ONNX Runtime or a required model is missing; on first run the Models dialog opens and explains what to get. The CLI and `serve` refuse with a clear message.
+- `sumi download-models` with no arguments fetches only what your current settings need.
+- TUI: a Source (Japanese / Chinese) selector, and the settings pane fits narrow terminals.
+
+### Fixed
+- The portable build looked for models, config and outputs under the CI build path (`D:\a\...`) instead of its own folder.
+
 ## [0.5.0] - 2026-12-27
 ### Added
 - Chinese manhua: `--lang zh` (or `[translate] source = "zh"`) reads Chinese with PaddleOCR and translates offline with Opus-MT zh→en. Vertical columns are supported.
@@ -103,7 +117,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 ### Removed
 - Python implementation and `SUMI_*` environment variables.
 
-[Unreleased]: ../../compare/v0.5.0...HEAD
+[Unreleased]: ../../compare/v0.6.0...HEAD
+[0.6.0]: ../../compare/v0.5.0...v0.6.0
 [0.5.0]: ../../compare/v0.4.0...v0.5.0
 [0.4.0]: ../../compare/v0.3.0...v0.4.0
 [0.3.0]: ../../compare/v0.2.9...v0.3.0

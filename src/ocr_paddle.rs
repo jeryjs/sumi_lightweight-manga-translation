@@ -15,8 +15,7 @@ use crate::runtime::{self, Device, DevicePref, Stage, oe};
 const H: usize = 48;
 
 pub fn model_path() -> PathBuf {
-    runtime::project_root()
-        .join("models")
+    crate::config::models_dir()
         .join("ocr-paddle-zh")
         .join("PP-OCRv4")
         .join("ch_PP-OCRv4_rec_infer.onnx")

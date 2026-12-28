@@ -51,7 +51,7 @@ impl MojiBox {
 }
 
 fn default_dir() -> PathBuf {
-    runtime::project_root().join("models").join("moji-detect")
+    crate::config::models_dir().join("moji-detect")
 }
 
 /// Greedy class-agnostic NMS on xyxy pixel boxes.

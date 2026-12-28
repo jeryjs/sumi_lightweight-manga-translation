@@ -13,8 +13,7 @@ use crate::image_util::RgbImage;
 use crate::runtime::{self, Device, DevicePref, Stage, oe};
 
 pub fn default_model() -> PathBuf {
-    runtime::project_root()
-        .join("models")
+    crate::config::models_dir()
         .join("inpaint-lama")
         .join("lama-manga-dynamic.onnx")
 }

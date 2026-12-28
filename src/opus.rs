@@ -21,7 +21,7 @@ const MAX_SRC: usize = 256;
 const MAX_NEW: usize = 160;
 
 pub fn model_dir() -> PathBuf {
-    runtime::project_root().join("models").join("opus-zh-en")
+    crate::config::models_dir().join("opus-zh-en")
 }
 
 type Kv = (Vec<usize>, Vec<f32>);

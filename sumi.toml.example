@@ -6,6 +6,8 @@
 # Project root holding models/, assets/, runtime/. Default: the executable's directory
 # when it contains models/ (relocated release), else the crate directory.
 # root = "Y:/All-Projects/.playground/manga-translate-lab"
+# Models folder. Default: <root>/models (sumi's own folder for the portable zip)
+# models = "D:/sumi-models"
 # ONNX Runtime DLL. Default: <root>/runtime/ort/onnxruntime.dll
 # ort_dylib = "C:/path/to/onnxruntime.dll"
 # cuDNN bin directory. Default: <root>/runtime/nvidia/cudnn/bin

@@ -15,6 +15,7 @@ use sumi::pipeline::{PipelineOptions, default_out_dir};
 use sumi::runtime::DevicePref;
 
 use super::inputs::{InputSet, parse_dropped};
+use super::models_dialog::{Download, MHit};
 use super::worker::{Event, Job};
 
 /// Clickable things, registered by the renderer each frame.
@@ -36,6 +37,8 @@ pub enum Hit {
     Cancel,
     Serve,
     Quit,
+    Models(MHit),
+    Lang(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -56,6 +59,7 @@ pub enum Num {
 
 pub const DEVICES: &[&str] = &["auto", "cuda", "cpu"];
 pub const BACKENDS: &[&str] = &["local", "openai"];
+pub const LANGS: &[&str] = &["ja", "zh"];
 
 #[derive(Debug, Clone, Default)]
 pub struct PageState {
@@ -85,6 +89,12 @@ pub struct App {
     pub server: Option<(Child, String)>,
     pub serve_port: u16,
     pub quit: bool,
+    pub models: Vec<sumi::models::ModelStatus>,
+    pub ort: Option<PathBuf>,
+    pub cuda: bool,
+    pub models_open: bool,
+    pub models_sel: usize,
+    pub dl: Option<Download>,
 }
 
 impl App {
@@ -97,7 +107,7 @@ impl App {
     ) -> Self {
         let mut set = InputSet::default();
         set.add(inputs);
-        Self {
+        let mut app = Self {
             inputs: set,
             out_dir: out.unwrap_or_else(default_out_dir),
             device: DEVICES
@@ -126,7 +136,19 @@ impl App {
             server: None,
             serve_port: 7878,
             quit: false,
+            models: Vec::new(),
+            ort: None,
+            cuda: false,
+            models_open: false,
+            models_sel: 0,
+            dl: None,
+        };
+        app.refresh_models();
+        if let Some(b) = app.blocker() {
+            app.status = b;
+            app.models_open = true;
         }
+        app
     }
 
     pub fn running(&self) -> bool {
@@ -135,7 +157,7 @@ impl App {
     }
 
     pub fn can_start(&self) -> bool {
-        !self.running() && !self.inputs.is_empty()
+        !self.running() && !self.inputs.is_empty() && self.dl.is_none() && self.blocker().is_none()
     }
 
     pub fn hit_at(&self, x: u16, y: u16) -> Option<Hit> {
@@ -151,7 +173,13 @@ impl App {
 
     pub fn on_event(&mut self, ev: CEvent) {
         match ev {
-            CEvent::Key(k) if k.kind != KeyEventKind::Release => self.on_key(k),
+            CEvent::Key(k) if k.kind != KeyEventKind::Release => {
+                if self.models_open {
+                    self.models_key(k)
+                } else {
+                    self.on_key(k)
+                }
+            }
             CEvent::Mouse(m) => self.on_mouse(m),
             CEvent::Paste(text) => self.add_inputs(parse_dropped(&text)),
             _ => {}
@@ -178,6 +206,7 @@ impl App {
                     super::theme::cycle()
                 )
             }
+            KeyCode::Char('m') => self.open_models(),
             KeyCode::Up => self.tree_scroll = self.tree_scroll.saturating_sub(1),
             KeyCode::Down => self.tree_scroll += 1,
             _ => {}
@@ -231,6 +260,8 @@ impl App {
                 };
                 *v = ((*v + d as f32 * 0.05).clamp(0.05, 0.95) * 100.0).round() / 100.0;
             }
+            Hit::Models(m) => self.models_click(m),
+            Hit::Lang(i) if !busy => self.opts.lang = LANGS[i].to_string(),
             Hit::Start => self.start(),
             Hit::Cancel => self.cancel(),
             Hit::Serve => self.toggle_server(),
@@ -283,6 +314,13 @@ impl App {
     }
 
     pub fn start(&mut self) {
+        if !self.running()
+            && let Some(b) = self.blocker()
+        {
+            self.status = b;
+            self.open_models();
+            return;
+        }
         if !self.can_start() {
             return;
         }
@@ -337,6 +375,7 @@ impl App {
             "--backend",
             BACKENDS[self.backend],
         ]);
+        cmd.args(["--lang", self.opts.lang.as_str()]);
         if !self.opts.sfx {
             cmd.arg("--no-sfx");
         }
@@ -363,6 +402,8 @@ impl App {
 
     /// Drain worker events and reap the server process; call once per frame.
     pub fn tick(&mut self) {
+        self.tick_download();
+        self.refresh_models();
         if let Some((child, _)) = &mut self.server
             && let Ok(Some(st)) = child.try_wait()
         {
@@ -429,6 +470,9 @@ impl App {
     }
 
     pub fn shutdown(&mut self) {
+        if let Some(d) = &self.dl {
+            d.cancel();
+        }
         if let Some((mut c, _)) = self.server.take() {
             let _ = c.kill();
         }
@@ -475,7 +519,7 @@ fn detect_gpus() -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn open_path(p: &std::path::Path) {
+pub fn open_path(p: &std::path::Path) {
     let _ = std::fs::create_dir_all(p);
     #[cfg(windows)]
     let _ = Command::new("explorer").arg(p).spawn();
