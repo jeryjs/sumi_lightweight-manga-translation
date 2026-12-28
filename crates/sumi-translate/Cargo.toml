@@ -1,0 +1,17 @@
+[package]
+name = "sumi-translate"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+description = "Sumi translation backends: Fume and Opus-MT (ONNX, offline) and OpenAI-compatible endpoints"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "cuda", "preload-dylibs", "api-31"] }
+serde_json = "1"
+tokenizers = { version = "1.0", default-features = false, features = ["convert", "unigram"] }
+unicode-normalization = "0.1"
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
+sumi-runtime = { path = "../sumi-runtime" }
+sumi-text = { path = "../sumi-text" }

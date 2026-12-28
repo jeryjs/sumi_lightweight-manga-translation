@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["cli", "crates/sumi-engine", "crates/sumi-image", "crates/sumi-koharu", "crates/sumi-letter", "crates/sumi-runtime", "crates/sumi-sfx", "crates/sumi-text"]
+members = ["cli", "crates/sumi-engine", "crates/sumi-image", "crates/sumi-koharu", "crates/sumi-letter", "crates/sumi-runtime", "crates/sumi-sfx", "crates/sumi-text", "crates/sumi-translate"]
 
 [profile.release]
 opt-level = 3

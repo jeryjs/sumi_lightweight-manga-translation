@@ -294,7 +294,13 @@ impl Pipeline {
                 let ocr = s.spawn(|| DialogueOcr::new(&opts.lang, pref));
                 let inpainter = s.spawn(|| LaMaInpaint::new(pref).context("loading inpainter"));
                 let translator = s.spawn(|| {
-                    make_translator(&opts.backend, &opts.lang, pref).context("loading translator")
+                    make_translator(
+                        &opts.backend,
+                        &opts.lang,
+                        pref,
+                        &crate::config::translate_settings(),
+                    )
+                    .context("loading translator")
                 });
                 let moji = s.spawn(|| {
                     opts.sfx

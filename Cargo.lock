@@ -1784,12 +1784,10 @@ dependencies = [
  "sumi-runtime",
  "sumi-sfx",
  "sumi-text",
+ "sumi-translate",
  "tiny_http",
- "tokenizers",
  "toml",
  "unicode-general-category",
- "unicode-normalization",
- "ureq",
 ]
 
 [[package]]
@@ -3163,7 +3161,6 @@ dependencies = [
  "anyhow",
  "image",
  "imageproc",
- "manga-translate",
  "ort",
  "serde",
  "serde_json",
@@ -3173,6 +3170,7 @@ dependencies = [
  "sumi-runtime",
  "sumi-sfx",
  "sumi-text",
+ "sumi-translate",
 ]
 
 [[package]]
@@ -3233,6 +3231,20 @@ name = "sumi-text"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+]
+
+[[package]]
+name = "sumi-translate"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ort",
+ "serde_json",
+ "sumi-runtime",
+ "sumi-text",
+ "tokenizers",
+ "unicode-normalization",
+ "ureq",
 ]
 
 [[package]]

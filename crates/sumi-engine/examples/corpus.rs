@@ -83,6 +83,10 @@ fn main() -> Result<()> {
         translate: Some(TranslateConfig {
             backend,
             lang: "ja".into(),
+            settings: sumi_translate::TranslateSettings {
+                models_dir: root.join("models"),
+                openai: sumi_translate::OpenAiSettings::default(),
+            },
         }),
     };
 

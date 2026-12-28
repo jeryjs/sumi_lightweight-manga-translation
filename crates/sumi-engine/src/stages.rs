@@ -1,7 +1,7 @@
 //! Stage implementations behind the traits and `Engine::load`.
 //! Layout = Koharu layout-highres split ONNX; OCR = charspot-v2 (Hayai FP32 is a planned
 //! second `Ocr` impl, not ported in I3); inpaint = ogkalu LaMa windowed with Liiesl int8
-//! fallback; translate = the CLI's backends (Fume / OpenAI-compatible) with depth-1
+//! fallback; translate = sumi-translate (Fume / Opus / OpenAI-compatible) with depth-1
 //! context; letter = sumi-letter; SFX = sumi-sfx.
 
 use std::path::PathBuf;
@@ -41,10 +41,10 @@ impl Inpaint for Inpainter {
     }
 }
 
-/// The CLI's translation backends (D17: one app; translation code is shared, not copied).
-pub struct CliTranslator(pub sumi::translate::Translator);
+/// sumi-translate's backends (D17: one app; translation code is shared, not copied).
+pub struct SumiTranslator(pub sumi_translate::Translator);
 
-impl Translate for CliTranslator {
+impl Translate for SumiTranslator {
     fn page(&mut self, lines: &[String], previous: &[String]) -> Result<Vec<String>> {
         self.0.translate_page_ctx(lines, previous)
     }
@@ -179,6 +179,8 @@ pub struct TranslateConfig {
     pub backend: String,
     /// "ja" | "zh"
     pub lang: String,
+    /// models folder + OpenAI-compatible endpoint
+    pub settings: sumi_translate::TranslateSettings,
 }
 
 #[derive(Debug, Clone)]
@@ -232,10 +234,10 @@ impl Engine {
                 } else {
                     DevicePref::Cpu
                 };
-                let tr = sumi::translate::make_translator(&t.backend, &t.lang, pref)
+                let tr = sumi_translate::make_translator(&t.backend, &t.lang, pref, &t.settings)
                     .context("loading translator")?;
                 devices.push(("translate", tr.device().to_string()));
-                Some(Box::new(CliTranslator(tr)))
+                Some(Box::new(SumiTranslator(tr)))
             }
             None => None,
         };

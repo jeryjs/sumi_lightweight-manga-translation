@@ -19,7 +19,7 @@ sumi-sfx = { path = "../sumi-sfx" }
 sumi-text = { path = "../sumi-text" }
 sumi-image = { path = "../sumi-image" }
 sumi-runtime = { path = "../sumi-runtime" }
-manga-translate = { path = "../../cli" }
+sumi-translate = { path = "../sumi-translate" }
 
 [[example]]
 name = "corpus"

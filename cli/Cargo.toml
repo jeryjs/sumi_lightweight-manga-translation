@@ -22,15 +22,13 @@ ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "l
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"
-ureq = { version = "3", default-features = false, features = ["native-tls"] }
-unicode-normalization = "0.1"
 sumi-letter = { path = "../crates/sumi-letter" }
 sumi-sfx = { path = "../crates/sumi-sfx" }
 sumi-text = { path = "../crates/sumi-text" }
 sumi-image = { path = "../crates/sumi-image" }
 sumi-runtime = { path = "../crates/sumi-runtime" }
+sumi-translate = { path = "../crates/sumi-translate" }
 unicode-general-category = "1"
-tokenizers = { version = "1.0", default-features = false, features = ["convert", "unigram"] }
 tiny_http = "0.12"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm", "layout-cache"] }
 crossterm = { version = "0.29", default-features = false, features = ["events", "windows", "bracketed-paste"] }

@@ -28,7 +28,7 @@ fn main() -> Result<()> {
         expect.push(b["translation"].as_str().unwrap_or("").to_string());
     }
     let t0 = std::time::Instant::now();
-    let mut tr = FumeTranslator::new(DevicePref::Auto)?;
+    let mut tr = FumeTranslator::new(&sumi::config::models_dir(), DevicePref::Auto)?;
     let load = t0.elapsed().as_secs_f64();
     let t1 = std::time::Instant::now();
     let got = tr.translate_page(&lines)?;

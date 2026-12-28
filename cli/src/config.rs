@@ -330,6 +330,25 @@ pub fn runtime_settings() -> sumi_runtime::runtime::RuntimeSettings {
     }
 }
 
+/// Translator settings from `[translate]` + the models folder. An empty `api_key` falls back to
+/// `$GEMINI_API_KEY` / `$GOOGLE_API_KEY`.
+pub fn translate_settings() -> sumi_translate::TranslateSettings {
+    let t = &get().translate;
+    let env = |k: &str| std::env::var(k).ok().filter(|s| !s.is_empty());
+    sumi_translate::TranslateSettings {
+        models_dir: models_dir(),
+        openai: sumi_translate::OpenAiSettings {
+            base_url: t.base_url.clone(),
+            api_key: Some(t.api_key.clone())
+                .filter(|s| !s.is_empty())
+                .or_else(|| env("GEMINI_API_KEY"))
+                .or_else(|| env("GOOGLE_API_KEY")),
+            model: Some(t.model.clone()).filter(|s| !s.is_empty()),
+            timeout: std::time::Duration::from_secs(120),
+        },
+    }
+}
+
 /// Point sumi-runtime at this config. Called first thing in `main`.
 pub fn install_runtime_settings() {
     sumi_runtime::runtime::set_settings_source(runtime_settings);
