@@ -390,7 +390,10 @@ fn build_cuda(env: &Environment, model: &Path, threads: usize) -> ort::Result<Se
     if mb > 0.0 {
         ep = ep.with_memory_limit((mb * 1024.0 * 1024.0) as usize);
     }
-    let mut b = cpu_builder(env, threads)?.with_execution_providers([ep.build()])?;
+    // error_on_failure: ORT's default silently drops a failed CUDA EP to CPU (I3c: Fume under a
+    // small arena cap) while the caller would report `cuda`; fail so make_session falls back loudly.
+    let mut b =
+        cpu_builder(env, threads)?.with_execution_providers([ep.build().error_on_failure()])?;
     b.commit_from_file(model)
 }
 
@@ -415,14 +418,10 @@ pub fn make_session(
                     device: Device::Cuda,
                 });
             }
-            Err(e) => {
-                if pref == DevicePref::Cuda {
-                    eprintln!(
-                        "warning: CUDA session init failed for {} ({e}); falling back to CPU",
-                        model.display()
-                    );
-                }
-            }
+            Err(e) => eprintln!(
+                "warning: CUDA session init failed for {} ({e}); falling back to CPU",
+                model.display()
+            ),
         }
     }
     let s = build_cpu(env, model, threads)

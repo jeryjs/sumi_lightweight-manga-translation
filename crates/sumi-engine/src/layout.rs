@@ -125,6 +125,39 @@ pub fn preprocess(img: &RgbImage) -> Vec<f32> {
     chw
 }
 
+/// Mask-head planes (k x 480x480) upscaled to page space. E2: `mask_at` was the serial part of
+/// `detect_post` on the GPU thread; planes are independent, so they run on scoped threads.
+/// Same output, in order, as calling `klh::mask_at` per plane.
+pub fn masks_at(planes: &[f32], k: usize, w: u32, h: u32) -> Vec<klh::Mask> {
+    const N: usize = 480 * 480;
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .clamp(1, 8)
+        .min(k.max(1));
+    if threads <= 1 {
+        return (0..k)
+            .map(|i| klh::mask_at(&planes[i * N..(i + 1) * N], w, h))
+            .collect();
+    }
+    let per = k.div_ceil(threads);
+    std::thread::scope(|s| {
+        let hs: Vec<_> = (0..k)
+            .step_by(per)
+            .map(|a| {
+                let b = (a + per).min(k);
+                s.spawn(move || {
+                    (a..b)
+                        .map(|i| klh::mask_at(&planes[i * N..(i + 1) * N], w, h))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        hs.into_iter()
+            .flat_map(|h| h.join().expect("mask_at thread panicked"))
+            .collect()
+    })
+}
+
 pub struct LayoutModel {
     main: Session,
     head: Session,
@@ -191,13 +224,37 @@ impl LayoutModel {
                 .map_err(oe)?;
             let (_, ml) = ho[0].try_extract_tensor::<f32>().map_err(oe)?;
             self.split[2] = ms(t);
-            let n = 480 * 480;
-            for i in 0..k {
-                masks.push(klh::mask_at(&ml[i * n..(i + 1) * n], w, h));
-            }
+            masks = masks_at(ml, k, w, h);
         }
         let l = klh::layout_from(sels, masks, img);
         self.split[3] = ms(t) - self.split[2];
         Ok(l)
+    }
+}
+
+#[cfg(test)]
+mod masks_at_tests {
+    use super::{klh, masks_at};
+
+    #[test]
+    fn parallel_masks_match_serial() {
+        const N: usize = 480 * 480;
+        let k = 13;
+        let planes: Vec<f32> = (0..k * N)
+            .map(|i| (((i * 7919) % 1000) as f32 / 500.0) - 1.0)
+            .collect();
+        let (w, h) = (1110, 1600);
+        let par = masks_at(&planes, k, w, h);
+        assert_eq!(par.len(), k);
+        for (i, m) in par.iter().enumerate() {
+            let s = klh::mask_at(&planes[i * N..(i + 1) * N], w, h);
+            assert_eq!(
+                (m.x, m.y, m.width, m.height),
+                (s.x, s.y, s.width, s.height),
+                "mask {i}"
+            );
+            assert!(m.pixels == s.pixels, "mask {i} pixels differ");
+        }
+        assert!(masks_at(&planes, 0, w, h).is_empty());
     }
 }

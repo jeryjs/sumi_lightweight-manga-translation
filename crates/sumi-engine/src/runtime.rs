@@ -166,6 +166,12 @@ impl Runtime {
                 (Some(c), Some(d)) => ort::ep::cuda::preload_dylibs(Some(c), Some(d)).is_ok(),
                 _ => false,
             });
+        if cfg.cuda && !cuda {
+            eprintln!(
+                "warning: CUDA requested but the CUDA/cuDNN runtime could not be loaded (cuda bin {:?}, cudnn {:?}); all stages run on CPU",
+                cuda_bin, cfg.cudnn_bin
+            );
+        }
         Ok(Self {
             env,
             cuda,
@@ -190,7 +196,9 @@ impl Runtime {
                 ep = ep.with_memory_limit(mem_mb * 1024 * 1024);
             }
             let built = (|| -> ort::Result<Session> {
-                let mut b = base()?.with_execution_providers([ep.build()])?;
+                // error_on_failure: ORT's default silently drops a failed CUDA EP to CPU while we
+                // would still report `cuda`; make it an error so the fallback below is explicit.
+                let mut b = base()?.with_execution_providers([ep.build().error_on_failure()])?;
                 b.commit_from_file(model)
             })();
             match built {
