@@ -13,7 +13,7 @@
 | Repo | Path | Branch | Merges into |
 |---|---|---|---|
 | Sumi (this) | `Y:/All-Projects/sumi_manga-translate` (github `jeryjs/sumi_lightweight-manga-translation`) | `feat/sumi-engine` | `main` |
-| TachiyomiSY fork | `Y:/AndroidStudioProjects/TachiyomiSY` (github `jeryjs/TachiyomiSY-with-discord-RPC`, upstream `jobobby04/TachiyomiSY`) | `feat/sumi` (off `master`) | `master` via PR |
+| TachiyomiSY fork | `Y:/AndroidStudioProjects/TachiyomiSY` (github `jeryjs/TachiyomiSY-with-discord-RPC`, upstream `jobobby04/TachiyomiSY`) | `sumi-translation` (off the fork's `master`) | `master` via PR |
 
 All work, including the Tachi side, is driven from this folder. Discussing the Tachi fork openly in
 these docs is fine; the owner cleans up at the end, once the integration works to his satisfaction.

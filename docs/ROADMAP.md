@@ -38,6 +38,14 @@
 - Done: E2 (aa269d3, 0d83496): context walk-back skips OCR'd empty pages (cap depth+32); server zh OCR default dir;
   mask-head upscale parallelised (byte-identical); CUDA EP error_on_failure + warnings (no more silent CPU labelled cuda).
   Protocol 34/34 mock+real. Corpus 1.18 s/page (R3 1.13, single run) – A/B HEAD vs a93f652 x3 before calling a regression.
+- Done: P6 (Tachi sumi-translation e8e8ece3da, 86567e9341): background translation queue + worker, download hook via
+  AutoTranslatePolicy, Translations tab, translated chapter icon + menu actions, keep/delete original (via
+  DownloadManager.deleteChapters, guard keeps translation). 82 tests. M52: JA download auto-translated in background
+  (22 pages ~19 s), cache open 55-67 ms, delete-original keeps translation, EN download not queued.
+  Open: worker notification strings hardcoded; ChapterDownloadIndicator gained an extraMenuItems slot (doc said untouched
+  - accept, minimal); device-untested: Wi-Fi-only, pause/reorder, a11y actions, Updates screen button, delete chapter
+  after the fix.
+- Tachi branch renamed feat/sumi -> sumi-translation (based on origin/master, pushed).
 - Done: P3e (sumi 7820ced, Tachi 5bdc8b4fc3): D22 revised + D29 shipped. Rules: master → per-manga Default/On/Off →
   source list (empty = all) → skip when content lang = target; auto-translate default on. Grouped source picker with
   search; reader button toggle; server port 5031 + persisted sumi-<random> token (DATA_DIR/token). Device-verified on M52
