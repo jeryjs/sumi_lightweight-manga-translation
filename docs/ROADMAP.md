@@ -38,6 +38,8 @@
 - Done: E2 (aa269d3, 0d83496): context walk-back skips OCR'd empty pages (cap depth+32); server zh OCR default dir;
   mask-head upscale parallelised (byte-identical); CUDA EP error_on_failure + warnings (no more silent CPU labelled cuda).
   Protocol 34/34 mock+real. Corpus 1.18 s/page (R3 1.13, single run) – A/B HEAD vs a93f652 x3 before calling a regression.
+- Queued after P5 (same reader files): P3e – D22 revised (empty selection = all sources, selection = only those,
+  reading + downloads; per-manga Default/On/Off switch in reader bottom sheet, also used by downloads if reliable).
 - Done: P4c (Tachi e1d5adfc9a): no black frame on toggle, 150 ms hardware-layer crossfade (ImageSwap), instant when animations
   off/power saver; no measurable jank on pager. Untested on device: webtoon, per-page toggle, low-end phone. fadeIn exposed for P5.
 - Done: P4b (sumi 612b9b6, Tachi 17b1c58896): null JSON = absent (server), nulls omitted + source_lang sent (app), cache read

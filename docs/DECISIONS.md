@@ -188,7 +188,16 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
   Our pure-Rust `processor.rs` replaces Koharu's torch pre/post (validated by P1d/P1f). imageproc is a git dep pinned to
   Koharu's fork rev (image-rs/imageproc#824) – removal task: switch to crates.io once released.
 
-## D22 Auto-translate filters (owner, 2026-12-28)
+## D22 REVISED (owner, 2026-12-29) – supersedes the source rules below
+- Auto-translate applies to BOTH reading and downloads. Setting title: "Sources to auto-translate".
+- No source selected (default) → every source auto-translates, unless its content language already equals the target.
+- Any source selected → ONLY those sources ever auto-translate (reading and downloads); all others are ignored.
+- Per-manga switch in the reader's bottom sheet: Default / On / Off. It overrides the source list and the
+  language skip (e.g. an "en" source that actually serves Japanese). It also applies to that series' downloads
+  when the downloader can read it reliably; otherwise downloads follow the source rules.
+- Manual "Translate" still ignores all filters.
+
+## D22 Auto-translate filters (original, superseded where it conflicts with D22 REVISED) (owner, 2026-12-28)
 - Auto-translate only for **selected sources** (multi-select in Translation settings; default none).
 - **Skip when the content is already in the target language.** Use the source's advertised language
   (`Source.lang`); "all"/multi sources fall back to the next rule or translate.
