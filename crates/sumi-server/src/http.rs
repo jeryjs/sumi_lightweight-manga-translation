@@ -336,7 +336,14 @@ async fn create_job(
             Ok(v) => json_response(status, &v, &rid),
             Err(e) => error_response(&ApiError::internal(format!("serialize: {e}")), &rid),
         },
-        Err(e) => error_response(&e, &rid),
+        Err(e) => {
+            // Observability (P4b): a rejected job is otherwise only visible on the phone.
+            eprintln!(
+                "sumi-server: POST /v1/jobs rejected rid={rid} code={} message={}",
+                e.code, e.message
+            );
+            error_response(&e, &rid)
+        }
     }
 }
 

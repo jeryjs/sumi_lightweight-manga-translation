@@ -122,12 +122,17 @@ fn obj<'a>(v: &'a Value, ctx: &str) -> Result<&'a serde_json::Map<String, Value>
         .ok_or_else(|| format!("{ctx} must be an object"))
 }
 
+/// A field that is missing or JSON `null` is absent (forward-compatible clients may send nulls).
+fn present<'a>(o: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a Value> {
+    o.get(key).filter(|v| !v.is_null())
+}
+
 fn opt_str<'a>(
     o: &'a serde_json::Map<String, Value>,
     key: &str,
     ctx: &str,
 ) -> Result<Option<&'a str>, String> {
-    match o.get(key) {
+    match present(o, key) {
         None => Ok(None),
         Some(Value::String(s)) => Ok(Some(s)),
         Some(_) => Err(format!("{ctx}.{key} must be a string")),
@@ -187,7 +192,7 @@ fn parse_options(v: &Value, s: &Settings) -> Result<CanonicalOptions, String> {
         Some(x) => return Err(format!("unsupported format {x}")),
         None => s.defaults.format.clone(),
     };
-    let quality = match o.get("quality") {
+    let quality = match present(o, "quality") {
         None => s.defaults.quality,
         Some(Value::Number(n)) => match n.as_u64() {
             Some(q @ 1..=100) => q as u32,
@@ -195,7 +200,7 @@ fn parse_options(v: &Value, s: &Settings) -> Result<CanonicalOptions, String> {
         },
         Some(_) => return Err("options.quality must be an integer in 1..=100".into()),
     };
-    let stages = match o.get("stages") {
+    let stages = match present(o, "stages") {
         None => STAGES.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
         Some(Value::Array(a)) => {
             if a.is_empty() {
@@ -218,7 +223,7 @@ fn parse_options(v: &Value, s: &Settings) -> Result<CanonicalOptions, String> {
         }
         Some(_) => return Err("options.stages must be an array".into()),
     };
-    let debug_boxes = match o.get("debug_boxes") {
+    let debug_boxes = match present(o, "debug_boxes") {
         None => false,
         Some(Value::Bool(b)) => *b,
         Some(_) => return Err("options.debug_boxes must be a boolean".into()),
@@ -262,7 +267,7 @@ pub fn parse_create(body: &Value, s: &Settings) -> Result<CreateRequest, String>
                 _ => return Err("image.url must be an http(s) URL".into()),
             };
             let mut headers = Vec::new();
-            if let Some(h) = im.get("headers") {
+            if let Some(h) = present(im, "headers") {
                 let ho = h.as_object().ok_or("image.headers must be an object")?;
                 for (k, v) in ho {
                     let val = v.as_str().ok_or("image.headers values must be strings")?;
@@ -272,17 +277,17 @@ pub fn parse_create(body: &Value, s: &Settings) -> Result<CreateRequest, String>
             ImageRef::Url { url, headers }
         }
     };
-    let options = match b.get("options") {
+    let options = match present(b, "options") {
         None => parse_options(&Value::Object(Default::default()), s)?,
         Some(v) => parse_options(v, s)?,
     };
     let mut context = ContextReq::default();
-    if let Some(cv) = b.get("context") {
+    if let Some(cv) = present(b, "context") {
         let co = obj(cv, "context")?;
-        if let Some(p) = co.get("position") {
+        if let Some(p) = present(co, "position") {
             context.position = Some(parse_position(p)?);
         }
-        if let Some(d) = co.get("depth") {
+        if let Some(d) = present(co, "depth") {
             let d = d
                 .as_u64()
                 .ok_or("context.depth must be a non-negative integer")?;
@@ -298,13 +303,13 @@ pub fn parse_create(body: &Value, s: &Settings) -> Result<CreateRequest, String>
             let _ = opt_str(co, k, "context")?;
         }
     }
-    let priority_stream = match b.get("priority") {
+    let priority_stream = match present(b, "priority") {
         None => false,
         Some(Value::String(p)) if p == "stream" => true,
         Some(Value::String(p)) if p == "background" => false,
         Some(_) => return Err("priority must be 'stream' or 'background'".into()),
     };
-    let force = match b.get("force") {
+    let force = match present(b, "force") {
         None => false,
         Some(Value::Bool(v)) => *v,
         Some(_) => return Err("force must be a boolean".into()),
@@ -492,6 +497,45 @@ mod tests {
             &s,
         );
         assert!(ok.is_ok());
+    }
+
+    #[test]
+    fn null_fields_are_absent() {
+        let s = Settings::default();
+        let sha = "0".repeat(64);
+        let plain = parse_create(&serde_json::json!({"image": {"sha256": sha}}), &s).unwrap();
+        // exactly what the P4 app sent on device
+        let nulls = parse_create(
+            &serde_json::json!({
+                "image": {"sha256": sha, "headers": null},
+                "options": {"source_lang": null, "target_lang": null, "format": null, "quality": null, "stages": null, "debug_boxes": null},
+                "context": {"position": null, "depth": null, "client": "tachiyomisy", "source_id": null, "manga": null},
+                "priority": null,
+                "force": null
+            }),
+            &s,
+        )
+        .unwrap();
+        assert_eq!(nulls.options, plain.options);
+        assert_eq!(nulls.context.depth, None);
+        assert!(nulls.context.position.is_none());
+        assert!(!nulls.priority_stream && !nulls.force);
+        for body in [
+            serde_json::json!({"image": {"sha256": sha}, "options": null}),
+            serde_json::json!({"image": {"sha256": sha}, "context": null}),
+        ] {
+            assert_eq!(parse_create(&body, &s).unwrap().options, plain.options);
+        }
+        // null is absent, not a wildcard: required fields and wrong types still fail
+        assert!(parse_create(&serde_json::json!({"image": null}), &s).is_err());
+        assert!(parse_create(&serde_json::json!({"image": {"sha256": null}}), &s).is_err());
+        assert!(
+            parse_create(
+                &serde_json::json!({"image": {"sha256": sha}, "options": {"source_lang": 1}}),
+                &s
+            )
+            .is_err()
+        );
     }
 
     #[test]
