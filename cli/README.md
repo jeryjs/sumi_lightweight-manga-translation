@@ -31,7 +31,7 @@ RTX 5070 Ti Laptop with SFX + glyph masks on (≈1.4 s without them).
 
 ```
 Cargo.toml, Cargo.lock, rust-toolchain.toml
-src/                  crate `sumi`: one module per stage (+ pipeline.rs, models.rs, main.rs)
+src/                  crate `sumi`: engine front-end (engine.rs), models.rs, config.rs, server.rs, tui/
 examples/             stage probes + bench_pages.rs (self-contained benchmark)
 assets/fonts/         Anime Ace (dialogue), Bangers + OFL licence (SFX)
 samples/              the three reference pages (page01..03)
@@ -150,8 +150,8 @@ GPU runtime DLLs live under `runtime/` (gitignored):
 | `runtime/nvidia/cu13/bin/x86_64/*.dll` | cuBLAS, NVRTC (CUDA 13 wheel layout) |
 | CUDA Toolkit `bin/x64` | `cudart64_13.dll` etc. (found via `CUDA_PATH` or `C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA`) |
 
-`--device auto` (default) puts inpaint, translate and layout-mask on CUDA when available and
-keeps detect / OCR / Moji / Baberu on CPU; `--device cpu` needs only `runtime/ort/onnxruntime.dll`.
+`--device auto` (default) puts every engine stage on CUDA when available (zh Paddle OCR stays on
+CPU); `--device cpu` needs only `runtime/ort/onnxruntime.dll`.
 
 ## Build notes (Windows)
 
