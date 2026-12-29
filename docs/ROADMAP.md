@@ -35,6 +35,11 @@
 - Done: I4 sumi-server (f018cfd, 720eae1, e9f5275): axum/tokio, protocol v1, webp-turbo (pure Rust, 2x faster than libwebp).
   Warm latency from POST: first event ~20 ms, early blocks ~345 ms, done ~840 ms. Mock 30/30; real server 20/5 fail/5 skip
   (blank-page fixtures + force timing).
+- P4 code done (Tachi feat/sumi 07c2c1709e..cfae7c6812; 53 unit tests, assembleDebug green). DEVICE GATE OPEN: blocked by
+  an owner Windows Firewall Block rule on sumi-server.exe. Reader hook lives in Pager/WebtoonPageHolder, not ChapterLoader
+  (a wrapping loader breaks upstream `is HttpPageLoader` checks). Removal tasks: cleanupChapters unmatched-dir sweep;
+  clearer unreachable/firewall error; TranslationCache instrumentation test.
+  Lesson: never use adb reverse with a LAN-bound server.
 - Done: R3 (9fabe54, a41b668, 791c158): old CLI pipeline + models deleted; Paddle zh OCR routed inside the engine (D24);
   maintainer skill uses the engine corpus gate. Protocol 34/34 real (verified). Open: server zh --ocr-dir default; Paddle GPU A/B.
 - Done: E1 (c8585c0, 4d57f7b): GpuQueue cancel/promote; DELETE/force free the GPU, SSE attach promotes. Protocol 34/34
