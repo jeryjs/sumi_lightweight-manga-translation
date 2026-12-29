@@ -197,6 +197,16 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
   when the downloader can read it reliably; otherwise downloads follow the source rules.
 - Manual "Translate" still ignores all filters.
 
+## D29 Connector polish (owner, 2026-12-29) – part of P3e
+- Auto-translate defaults ON (master switch is already off by default; enabling it signals intent).
+- Source picker: grouped by source, each expandable to its languages; checking a source toggles all its languages,
+  each language individually selectable. Plus a search field.
+- Token format: `sumi-` prefix (server generates `sumi-<random>`; app accepts any value).
+- Default port: 5031 ("SUMI" leetspeak); 7864 rejected. Both unassigned by IANA as far as checked; 5031 chosen.
+- Setting "Show translate button in reader" (default on). Manual translate stays available in the page long-press
+  menu regardless.
+- Test data: owner added 2 ExHentai manga to the default library category for E-Hentai checks.
+
 ## D22 Auto-translate filters (original, superseded where it conflicts with D22 REVISED) (owner, 2026-12-28)
 - Auto-translate only for **selected sources** (multi-select in Translation settings; default none).
 - **Skip when the content is already in the target language.** Use the source's advertised language
