@@ -17,7 +17,7 @@ Dependency direction (D23): `cli -> sumi-engine -> sumi-*`. Nothing under `crate
 - `cli/src/`: `main.rs` (clap), `engine.rs` (EngineHost over sumi-engine's GpuQueue), `models.rs`
   (catalog + need per setting over `sumi_engine::models::SPECS`), `config.rs`, `server.rs`.
 - `cli/src/tui/` mouse TUI (bare `sumi`) and `sumi config` editor; `cli/src/server.rs` = `sumi serve`.
-- `cli/src/config.rs` = `cli/sumi.toml` (no SUMI_* env vars; only HF_TOKEN, GEMINI_API_KEY/GOOGLE_API_KEY, CUDA_PATH).
+- `cli/src/config.rs` = `cli/sumi.toml` (no SUMI_* env vars; only HF_TOKEN, GEMINI_API_KEY/GOOGLE_API_KEY, CUDA_PATH, and HOST/PORT for `sumi serve`).
 - `cli/src/hardware.rs` cheap probe for defaults. Must never read config (it deadlocked once).
 - Gitignored: `cli/models/` (`sumi download-models`), `cli/runtime/` (ORT GPU + cuDNN DLLs), `cli/outputs/`, `cli/sumi.toml`.
 

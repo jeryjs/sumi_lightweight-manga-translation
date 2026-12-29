@@ -43,6 +43,7 @@ pub struct Config {
     pub translate: Translate,
     pub output: Output,
     pub ui: Ui,
+    pub serve: Serve,
 }
 
 /// TUI appearance.
@@ -62,6 +63,23 @@ impl Default for Ui {
 }
 
 pub const THEMES: &[&str] = &["system", "ai", "matcha", "sakura", "sumi"];
+
+/// `sumi serve` listen address; `--host` / `--port` and env `HOST` / `PORT` override.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Serve {
+    pub host: Option<String>,
+    pub port: Option<u16>,
+}
+
+impl Serve {
+    pub fn layer(&self) -> sumi_runtime::bind::Layer {
+        sumi_runtime::bind::Layer {
+            host: self.host.clone(),
+            port: self.port,
+        }
+    }
+}
 
 /// Extra files written next to each `<stem>-translated.png` (both off by default).
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -166,6 +184,11 @@ impl Config {
                 THEMES.join(", "),
                 cfg.ui.theme
             );
+        }
+        if let Some(h) = &cfg.serve.host
+            && let Err(e) = sumi_runtime::bind::check_host(h)
+        {
+            bail!("serve.host {h:?}: {e}");
         }
         if cfg.runtime.gpu_mem_mb < 0.0 || !cfg.runtime.gpu_mem_mb.is_finite() {
             bail!("runtime.gpu_mem_mb must be a non-negative number");
@@ -418,5 +441,16 @@ mod tests {
             "matcha"
         );
         assert!(Config::parse("[runtime]\nnot_a_field = true").is_err());
+        let s = Config::parse("[serve]\nhost = \"0.0.0.0\"\nport = 5031")
+            .unwrap()
+            .serve;
+        assert_eq!((s.host.as_deref(), s.port), (Some("0.0.0.0"), Some(5031)));
+        assert!(Config::parse("[serve]\nhost = \"0.0.0.0:80\"").is_err());
+        assert!(Config::parse("[serve]\nport = 70000").is_err());
+        assert!(Config::parse("[serve]\nbind = \"x\"").is_err());
+        assert_eq!(
+            Config::parse("").unwrap().serve.layer(),
+            sumi_runtime::bind::Layer::default()
+        );
     }
 }

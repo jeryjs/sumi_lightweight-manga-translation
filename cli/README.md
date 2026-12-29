@@ -69,7 +69,7 @@ sumi INPUT... [-o OUTDIR]          # files or folders (searched recursively)
      [--debug] [--meta] [--json] [--theme NAME] [--config FILE] [-v]
 sumi tui [INPUT...]                # TUI with pages pre-loaded
 sumi config                        # edit sumi.toml
-sumi serve [--host 127.0.0.1] [-p 7878]
+sumi serve [--host 127.0.0.1] [-p 7878]   # or env HOST / PORT, or [serve] in sumi.toml
 sumi download-models [KEY...]
 ```
 
@@ -91,6 +91,11 @@ Exit codes: `0` ok, `1` fatal error, `2` bad arguments, `3` some pages failed.
 ### HTTP API (`sumi serve`)
 
 Models load once; pages run one at a time.
+
+Listen address: host and port each come from `--host` / `--port`, else env `HOST` / `PORT`, else
+`[serve]` in `sumi.toml`, else `127.0.0.1:7878`; the result and its source are printed at start
+(`sumi serve bind: 127.0.0.1:7878 (host: default, port: env PORT)`). An invalid `HOST` / `PORT` is an
+error. The API has no auth, so bind beyond loopback only on a trusted network.
 
 - `GET /health`, `GET /v1/info`
 - `POST /v1/translate` with raw image bytes → translated PNG
@@ -129,9 +134,13 @@ meta = false
 
 [ui]
 theme = "system"          # system | ai | matcha | sakura | sumi
+
+[serve]
+# host = "127.0.0.1"      # sumi serve; --host and env HOST win
+# port = 7878             # --port and env PORT win
 ```
 
-Only standard env vars are read: `HF_TOKEN` and NVIDIA's `CUDA_PATH`.
+Only standard env vars are read: `HF_TOKEN`, NVIDIA's `CUDA_PATH`, and `HOST` / `PORT` for `sumi serve`.
 
 ## Models & runtime DLLs
 

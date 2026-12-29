@@ -2,11 +2,12 @@
 
 use std::path::PathBuf;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use sumi_engine::inpaint::{InpaintKind, InpaintMode};
 use sumi_engine::runtime::RuntimeConfig;
 use sumi_engine::{EngineConfig, MemCaps, TranslateConfig};
-use sumi_server::{ServerConfig, Settings, TestHooks};
+use sumi_runtime::bind::{self, Layer};
+use sumi_server::{ConfigFile, DEFAULT_HOST, DEFAULT_PORT, ServerConfig, Settings, TestHooks};
 
 /// The token in `DATA_DIR/token`, or a new `sumi-<32 hex>` one written there (D29).
 fn generated_token(data_dir: &std::path::Path) -> Result<String> {
@@ -35,8 +36,9 @@ USAGE:
   sumi-server [OPTIONS]
 
 Options:
-  --host HOST              bind address (default 127.0.0.1)
-  --port PORT              bind port (default 5031; 0 = free port)
+  --host HOST              bind address (default 0.0.0.0 = all interfaces; env HOST)
+  --port PORT              bind port (default 5031; 0 = free port; env PORT)
+  --config FILE            TOML file with host / port (below flags and env)
   --token TOKEN            bearer token (default: a generated sumi-<random> token, saved as
                            DATA_DIR/token and reused on later starts; printed at start)
   --token-file PATH        read the bearer token from a file (overrides --token)
@@ -73,12 +75,17 @@ Options:
     --fail-code CODE         error code for --fail-stage (default internal)
     --hold-stage STAGE       the first job reaching STAGE holds the GPU until restarted/cancelled
   --help                   show this help
+
+Bind address: host and port each come from --host / --port, else env HOST / PORT,
+else --config FILE, else 0.0.0.0:5031. The result and its source go to stderr at start.
 ";
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let mut settings = Settings::default();
     let mut token_file: Option<PathBuf> = None;
+    let (mut flag_host, mut flag_port, mut config_file) =
+        (None::<String>, None::<u16>, None::<PathBuf>);
     let (mut root, mut layout_dir, mut ocr_dir, mut inpaint, mut inpaint_fallback) = (
         None::<PathBuf>,
         None::<PathBuf>,
@@ -104,8 +111,12 @@ fn main() -> Result<()> {
                 .with_context(|| format!("missing value for {name}"))
         };
         match a.as_str() {
-            "--host" => settings.host = val("--host")?,
-            "--port" => settings.port = val("--port")?.parse()?,
+            "--host" => flag_host = Some(val("--host")?),
+            "--port" => {
+                let v = val("--port")?;
+                flag_port = Some(bind::parse_port(&v).map_err(|e| anyhow!("--port {v:?}: {e}"))?)
+            }
+            "--config" => config_file = Some(PathBuf::from(val("--config")?)),
             "--token" => settings.token = val("--token")?,
             "--token-file" => token_file = Some(PathBuf::from(val("--token-file")?)),
             "--data-dir" => settings.data_dir = PathBuf::from(val("--data-dir")?),
@@ -198,6 +209,25 @@ fn main() -> Result<()> {
             hook_flags.join(", ")
         );
     }
+    // S1: host and port each: flag > env HOST / PORT > --config FILE > 0.0.0.0:5031
+    let file = config_file
+        .as_ref()
+        .map(|p| ConfigFile::load(p).map(|c| (p.display().to_string(), c.layer())))
+        .transpose()?;
+    let listen = bind::resolve(
+        &Layer {
+            host: flag_host,
+            port: flag_port,
+        },
+        bind::process_env,
+        file.as_ref().map(|(p, l)| (p.as_str(), l)),
+        DEFAULT_HOST,
+        DEFAULT_PORT,
+    )?;
+    // stderr: stdout's first line stays `LISTENING ...` for harnesses
+    eprintln!("sumi-server bind: {listen}");
+    settings.host = listen.host;
+    settings.port = listen.port;
     if let Some(f) = token_file {
         settings.token = std::fs::read_to_string(&f)
             .with_context(|| format!("read token file {}", f.display()))?

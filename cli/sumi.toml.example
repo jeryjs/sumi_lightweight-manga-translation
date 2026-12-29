@@ -1,6 +1,6 @@
 # sumi configuration — copy to `sumi.toml` (gitignored) and uncomment what you need.
-# Everything is optional; CLI flags override these values. Only the standard HF_TOKEN and
-# CUDA_PATH environment variables are read (no sumi-specific ones).
+# Everything is optional; CLI flags override these values. Only standard environment variables
+# are read (HF_TOKEN, CUDA_PATH, and HOST / PORT for `sumi serve`; no sumi-specific ones).
 
 [paths]
 # Project root holding models/, assets/, runtime/. Default: the executable's directory
@@ -35,3 +35,8 @@ meta = false         # also write <stem>.json page metadata       (--meta overri
 
 [ui]
 theme = "system"     # system (terminal colours) | ai | matcha | sakura | sumi  (--theme, or `t` in the TUI)
+
+[serve]
+# `sumi serve` listen address. Order: --host / --port > env HOST / PORT > here > 127.0.0.1:7878.
+# host = "0.0.0.0"   # all interfaces; the API has no auth, trusted networks only
+# port = 7878

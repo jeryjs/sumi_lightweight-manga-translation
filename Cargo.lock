@@ -3468,8 +3468,10 @@ dependencies = [
  "serde_json",
  "sha2",
  "sumi-engine",
+ "sumi-runtime",
  "sumi-translate",
  "tokio",
+ "toml",
  "ureq",
  "webp-turbo",
 ]

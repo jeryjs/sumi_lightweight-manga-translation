@@ -25,6 +25,11 @@ const MAX_BODY: u64 = 64 * 1024 * 1024;
 
 type Resp = Response<Cursor<Vec<u8>>>;
 
+/// Default listen address: loopback, since this API has no auth (S1 keeps it; flags, env
+/// HOST / PORT and `[serve]` in sumi.toml override).
+pub const DEFAULT_HOST: &str = "127.0.0.1";
+pub const DEFAULT_PORT: u16 = 7878;
+
 /// Listener settings for [`serve`].
 #[derive(Debug, Clone)]
 pub struct ServeOptions {
@@ -41,7 +46,7 @@ struct State {
 
 /// Serve `host` until the process is stopped.
 pub fn serve(host: EngineHost, opts: PipelineOptions, so: &ServeOptions) -> Result<()> {
-    let addr = format!("{}:{}", so.host, so.port);
+    let addr = sumi_runtime::bind::host_port(&so.host, so.port);
     let server = Arc::new(Server::http(&addr).map_err(|e| anyhow!("binding {addr}: {e}"))?);
     let devices = host.device_summary();
     eprintln!("sumi serve: http://{addr}  ({devices})");

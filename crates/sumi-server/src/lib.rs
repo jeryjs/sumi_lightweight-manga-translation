@@ -17,14 +17,17 @@ mod state;
 
 use std::sync::Arc;
 
-pub use config::{ContextConfig, DEFAULT_PORT, Defaults, PROTOCOL, ServerConfig, Settings};
+pub use config::{
+    ConfigFile, ContextConfig, DEFAULT_HOST, DEFAULT_PORT, Defaults, PROTOCOL, ServerConfig,
+    Settings,
+};
 pub use hooks::TestHooks;
 pub use http::router;
 pub use identity::{BUILD, Identity};
 pub use state::State;
 
 /// Bind and serve until Ctrl-C. Prints `LISTENING http://host:port` (same line the mock prints,
-/// so harnesses can wait for it).
+/// so harnesses can wait for it). A wildcard bind prints the loopback URL (connectable on Windows).
 pub async fn serve(cfg: ServerConfig) -> anyhow::Result<()> {
     let host = cfg.settings.host.clone();
     let port = cfg.settings.port;
@@ -34,7 +37,7 @@ pub async fn serve(cfg: ServerConfig) -> anyhow::Result<()> {
     let app = router(state);
     let listener = tokio::net::TcpListener::bind((host.as_str(), port)).await?;
     let local = listener.local_addr()?;
-    println!("LISTENING http://{}:{}", local.ip(), local.port());
+    println!("LISTENING {}", sumi_runtime::bind::connect_url(local));
     if !quiet {
         eprintln!(
             "sumi-server {} (protocol v1) listening on {} — engine: {}",

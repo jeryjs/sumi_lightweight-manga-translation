@@ -94,13 +94,14 @@ enum Command {
 
 #[derive(Args, Debug)]
 struct ServeArgs {
-    /// address to bind (use 0.0.0.0 to expose on the network)
-    #[arg(long, default_value = "127.0.0.1")]
-    host: String,
+    /// address to bind, e.g. 0.0.0.0 to expose on the network (no auth: trusted networks only)
+    /// (default: env HOST, else `[serve].host` from sumi.toml, else 127.0.0.1)
+    #[arg(long)]
+    host: Option<String>,
 
-    /// port to listen on
-    #[arg(long, short = 'p', default_value_t = 7878)]
-    port: u16,
+    /// port to listen on (default: env PORT, else `[serve].port` from sumi.toml, else 7878)
+    #[arg(long, short = 'p')]
+    port: Option<u16>,
 
     /// HTTP worker threads (pages still run one at a time)
     #[arg(long, default_value_t = 4)]
@@ -222,11 +223,26 @@ fn run() -> Result<()> {
             return models::download_models(&keys, &opts);
         }
         Some(Command::Serve(s)) => {
+            // bind first, so a bad HOST / PORT fails before the models load
+            let label = config::config_path(cli.config.as_deref())
+                .display()
+                .to_string();
+            let listen = sumi_runtime::bind::resolve(
+                &sumi_runtime::bind::Layer {
+                    host: s.host,
+                    port: s.port,
+                },
+                sumi_runtime::bind::process_env,
+                Some((label.as_str(), &cfg.serve.layer())),
+                server::DEFAULT_HOST,
+                server::DEFAULT_PORT,
+            )?;
+            eprintln!("sumi serve bind: {listen}");
             let (opts, pref) = s.pipe.resolve(cfg)?;
             let pipeline = load(&opts, pref)?;
             let so = ServeOptions {
-                host: s.host,
-                port: s.port,
+                host: listen.host,
+                port: listen.port,
                 threads: s.threads,
             };
             return server::serve(pipeline, opts, &so);
