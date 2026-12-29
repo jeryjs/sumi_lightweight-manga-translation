@@ -38,6 +38,10 @@
 - Done: E2 (aa269d3, 0d83496): context walk-back skips OCR'd empty pages (cap depth+32); server zh OCR default dir;
   mask-head upscale parallelised (byte-identical); CUDA EP error_on_failure + warnings (no more silent CPU labelled cuda).
   Protocol 34/34 mock+real. Corpus 1.18 s/page (R3 1.13, single run) – A/B HEAD vs a93f652 x3 before calling a regression.
+- Done (partial): P7 (Tachi 2bbf7c7f22): queue tabs swipe + Library tab style; overlay under crop_borders via SSIV's own
+  crop arithmetic (pinned to SSIV 72a0537151 - re-check on bump; falls back to hidden); latency: no re-encode of lossy
+  q>=90 pages, per-page upload decision, cache write off the display path -> first page 2.9 s -> 1.27-1.42 s; prefetch
+  at background priority + settings (pages ahead 0-10 default 3, next chapter default off). Open -> P7b.
 - Queued after P7: P8 = D30 (cache dir + size/clear, .translation source-level tree with migration of existing
   translations, browse long-press toggle).
 - Queued after P8: P9 = D31 neutral naming pass in Tachi (classes, strings, pref keys with migration; markers stay // Sumi -->).
