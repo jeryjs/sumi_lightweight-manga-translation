@@ -11,7 +11,7 @@ Machine-checkable companion to `docs/PROTOCOL.md`. Stdlib-only Python 3.10+ (Pil
 | `tests/test_protocol.py` | Starts the mock, exercises every endpoint and rule of the spec, validates every vector (also against `jsonschema` when installed). |
 
 ```sh
-python protocol/mock/mock_server.py --port 8765 --token dev --delay 0.25   # prints LISTENING http://host:port
+python protocol/mock/mock_server.py --port 5031 --token dev --delay 0.25   # prints LISTENING http://host:port
 python protocol/tests/test_protocol.py -v                                   # 30 tests, ~20 s
 python protocol/tests/gen_vectors.py                                        # regenerate vectors/
 ```

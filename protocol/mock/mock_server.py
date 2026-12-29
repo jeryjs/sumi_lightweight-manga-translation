@@ -3,7 +3,7 @@
 
 Implements every endpoint of docs/PROTOCOL.md with a fake, timed pipeline:
 
-    python protocol/mock/mock_server.py --port 8765 --token dev --delay 0.25
+    python protocol/mock/mock_server.py --port 5031 --token dev --delay 0.25
 
 Prints `LISTENING http://HOST:PORT` once bound (port 0 = ephemeral).
 Mock-only behaviour (fake content, flags, error injection) is listed in protocol/README.md.
@@ -1050,7 +1050,7 @@ class Handler(BaseHTTPRequestHandler):
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--host", default="127.0.0.1")
-    p.add_argument("--port", type=int, default=8765, help="0 = pick a free port")
+    p.add_argument("--port", type=int, default=5031, help="0 = pick a free port")
     p.add_argument("--token", default="sumi-dev-token")
     p.add_argument("--device", default="mock")
     p.add_argument("--delay", type=float, default=0.25, help="seconds per pipeline stage")

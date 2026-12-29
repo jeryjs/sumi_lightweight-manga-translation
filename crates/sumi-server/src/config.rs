@@ -9,6 +9,9 @@ use crate::hooks::TestHooks;
 
 pub const PROTOCOL: u32 = 1;
 
+/// Default bind port (D29): 5031 = "SUMI" in leetspeak.
+pub const DEFAULT_PORT: u16 = 5031;
+
 #[derive(Debug, Clone)]
 pub struct ContextConfig {
     /// previous pages used (P1g default 1)
@@ -92,8 +95,9 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             host: "127.0.0.1".into(),
-            port: 8765,
-            token: "sumi-dev-token".into(),
+            port: DEFAULT_PORT,
+            // empty = `sumi-server` generates (and persists) a `sumi-<random>` token at start
+            token: String::new(),
             device: "cuda".into(),
             server_name: concat!("sumi-server ", env!("CARGO_PKG_VERSION")).into(),
             languages_source: vec!["ja".into(), "zh".into(), "ko".into(), "en".into()],

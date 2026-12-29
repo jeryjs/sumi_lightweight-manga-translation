@@ -17,7 +17,7 @@ mod state;
 
 use std::sync::Arc;
 
-pub use config::{ContextConfig, Defaults, PROTOCOL, ServerConfig, Settings};
+pub use config::{ContextConfig, DEFAULT_PORT, Defaults, PROTOCOL, ServerConfig, Settings};
 pub use hooks::TestHooks;
 pub use http::router;
 pub use identity::{BUILD, Identity};

@@ -8,6 +8,26 @@ use sumi_engine::runtime::RuntimeConfig;
 use sumi_engine::{EngineConfig, MemCaps, TranslateConfig};
 use sumi_server::{ServerConfig, Settings, TestHooks};
 
+/// The token in `DATA_DIR/token`, or a new `sumi-<32 hex>` one written there (D29).
+fn generated_token(data_dir: &std::path::Path) -> Result<String> {
+    let path = data_dir.join("token");
+    if let Ok(t) = std::fs::read_to_string(&path) {
+        let t = t.trim();
+        if !t.is_empty() {
+            return Ok(t.to_string());
+        }
+    }
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("generate token: {e}"))?;
+    let token = format!(
+        "sumi-{}",
+        bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    );
+    std::fs::create_dir_all(data_dir).with_context(|| format!("create {}", data_dir.display()))?;
+    std::fs::write(&path, &token).with_context(|| format!("write {}", path.display()))?;
+    Ok(token)
+}
+
 const USAGE: &str = "\
 sumi-server — Sumi protocol v1 HTTP server
 
@@ -16,8 +36,9 @@ USAGE:
 
 Options:
   --host HOST              bind address (default 127.0.0.1)
-  --port PORT              bind port (default 8765; 0 = free port)
-  --token TOKEN            bearer token (default sumi-dev-token)
+  --port PORT              bind port (default 5031; 0 = free port)
+  --token TOKEN            bearer token (default: a generated sumi-<random> token, saved as
+                           DATA_DIR/token and reused on later starts; printed at start)
   --token-file PATH        read the bearer token from a file (overrides --token)
   --data-dir DIR           spool/cache directory (default sumi-server-data)
   --root DIR               cli dir with models/, runtime/, assets/ (default cli)
@@ -182,6 +203,11 @@ fn main() -> Result<()> {
             .with_context(|| format!("read token file {}", f.display()))?
             .trim()
             .to_string();
+    }
+    if settings.token.is_empty() {
+        settings.token = generated_token(&settings.data_dir)?;
+        // stderr: stdout's first line stays `LISTENING ...` for harnesses
+        eprintln!("sumi-server token: {}", settings.token);
     }
     let root = root.unwrap_or_else(|| PathBuf::from("cli"));
     let layout = layout_dir.unwrap_or_else(|| root.join("models/layout-highres"));
