@@ -188,6 +188,11 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
   Our pure-Rust `processor.rs` replaces Koharu's torch pre/post (validated by P1d/P1f). imageproc is a git dep pinned to
   Koharu's fork rev (image-rs/imageproc#824) – removal task: switch to crates.io once released.
 
+## D32 Best model wins, licence is the user's call (owner, 2026-12-29)
+- Model selection ranks purely on quality and efficiency. Sumi supports the absolute best models found regardless of
+  licence; which model a user installs is up to them. Licences may be noted, never used to exclude or down-rank.
+  Supersedes licence-based rejections in D14/D20/RESEARCH (code reuse rules for GPL projects are unchanged).
+
 ## D31 REVISED (owner, 2026-12-29) - supersedes D31 below
 - "Sumi" is fine as an internal, feature-facing name in code (classes, files, internal identifiers, // Sumi --> markers).
 - Keep it out of anything persisted or user-visible that is hard to rename later: pref keys, on-disk folder names,
