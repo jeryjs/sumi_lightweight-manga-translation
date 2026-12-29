@@ -188,7 +188,13 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
   Our pure-Rust `processor.rs` replaces Koharu's torch pre/post (validated by P1d/P1f). imageproc is a git dep pinned to
   Koharu's fork rev (image-rs/imageproc#824) – removal task: switch to crates.io once released.
 
-## D31 No "Sumi" in Tachi outside the Sumi backend (owner, 2026-12-29)
+## D31 REVISED (owner, 2026-12-29) - supersedes D31 below
+- "Sumi" is fine as an internal, feature-facing name in code (classes, files, internal identifiers, // Sumi --> markers).
+- Keep it out of anything persisted or user-visible that is hard to rename later: pref keys, on-disk folder names,
+  notification channel ids, user-facing strings (use neutral "translation" there).
+- Nothing has shipped: no backward compatibility or migration for old pref keys or the old translations/ folder.
+
+## D31 No "Sumi" in Tachi outside the Sumi backend (original; superseded by D31 REVISED) (owner, 2026-12-29)
 - The connector is backend-agnostic (D3/D4). "Sumi" may appear only in the Sumi backend implementation (client,
   protocol models, job client). Everything else is neutral: reader/stream/overlay classes, prefs, string keys
   (translation_*), storage/cache folder names, notification channels. Exception: the upstream

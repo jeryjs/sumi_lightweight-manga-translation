@@ -42,9 +42,10 @@
   crop arithmetic (pinned to SSIV 72a0537151 - re-check on bump; falls back to hidden); latency: no re-encode of lossy
   q>=90 pages, per-page upload decision, cache write off the display path -> first page 2.9 s -> 1.27-1.42 s; prefetch
   at background priority + settings (pages ahead 0-10 default 3, next chapter default off). Open -> P7b.
-- Queued after P7: P8 = D30 (cache dir + size/clear, .translation source-level tree with migration of existing
-  translations, browse long-press toggle).
-- Queued after P8: P9 = D31 neutral naming pass in Tachi (classes, strings, pref keys with migration; markers stay // Sumi -->).
+- Queued after P7: P8 = D30 (cache dir + size/clear, .translation source-level tree (no migration of old translations/: unshipped), browse long-press toggle).
+- Queued after P8: P9 = D31 REVISED: neutral names only for pref keys, on-disk folders, notification channel ids, user-facing strings;
+  code names may keep Sumi; no migration (unshipped).
+- Running (side experiment, no implementation): X1 on-device Sumi feasibility for Android (Rust engine on-device).
 - Later (owner): Language sprint - test es, ko, ru, pt, fr (ExHentai non-H galleries + language filters) and implement proper
   support (OCR routing, fonts, prompts). Not started.
 - Done: P6 (Tachi sumi-translation e8e8ece3da, 86567e9341): background translation queue + worker, download hook via
