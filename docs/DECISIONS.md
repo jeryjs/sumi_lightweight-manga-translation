@@ -227,3 +227,9 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
 ## D15 No technical debt
 - Every shortcut gets a removal task in ROADMAP.md. Pin dependencies. Tests for protocol models, cache
   keys and blacklist logic come before UI.
+
+## D28 Bubble units (E3, 761ad7a)
+- One translation unit per bubble paragraph: Koharu Bubble::lettering columns that sit side by side (≥½ height overlap) merge; OCR per column, joined in reading order, translated once, union erased, one plate patch per unit.
+- Joined balloons (stacked/offset lobes) stay separate units, each lettered inside its own Koharu room.
+- Glyph-sized ink the layout missed inside a bubble is added to the erase mask of the nearest text being erased.
+- No artificial delays anywhere: patches stream as soon as each unit finishes; client fades (ImageSwap.SWAP_FADE_MS / PATCH_FADE_MS) only smooth the swap.

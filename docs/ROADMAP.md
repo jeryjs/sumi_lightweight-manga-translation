@@ -105,3 +105,5 @@
 - Same rule for P5 streaming: each bubble patch fades in on the overlay view (alpha on the patch, ~120 ms), never a page reload.
 - Respect system "remove animations" (ValueAnimator.areAnimatorsEnabled() → instant swap).
 - Gate: no dropped frames on a low-end device (adb shell dumpsys gfxinfo <pkg> framestats); if a fade janks, drop to instant swap.
+
+- Done: E3 (761ad7a) bubble grouping + per-room lettering; corpus 0.787 s/page median, protocol 34/34 mock+real. Follow-up: group the server inpaint-only path (runner.rs) the same way.
