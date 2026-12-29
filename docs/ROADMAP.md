@@ -83,6 +83,9 @@
     labelled, with the stage output overlaid in a distinct colour per column: detection boxes, text/glyph masks, erased
     plate, final lettered page; plus a zoomed row of the page's tagged edge-case regions. One sheet per stage per page,
     and an index (HTML or contact sheet) grouped by edge-case tag. The same sheets are what the LLM judge looks at.
+    Detection grid (owner sample 2): when comparing many models, a wrapping grid (e.g. 3 per row) of the same page, one
+    labelled cell per model, boxes coloured by class (bubble / text / free text / SFX / panel) with a fixed colour legend
+    shared by every sheet, so misses, merges, splits and false positives stand out across models at a glance.
     Philosophy: real-use, hand-curated, gritty benchmark - not one-shot leaderboard numbers.
   - Gate use: every model/engine change reports bench deltas per tag before it is accepted.
 - Later (owner): Language sprint - test es, ko, ru, pt, fr (ExHentai non-H galleries + language filters) and implement proper
