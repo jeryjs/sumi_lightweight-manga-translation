@@ -61,6 +61,25 @@
   (0) Android-portable deps (rustls or gate HTTP out of the engine), (1) benchmark a phone-sized layout model on M52,
   (2) only then crates/sumi-android loopback server + wire hayai-inpaint-nano.
 - Done: L1 mobile refs (RESEARCH.md). Running: X2 layout tier benchmark, HF-SCOUT fresh models.
+- Planned (after model selection lands and works end to end): B1 sumi bench.
+  - Command: `sumi bench [--suite <name>] [--models <set>] [--json] [--judge <openai-compatible endpoint>]`.
+    Runs every page of a suite through the engine with the chosen model set; records per-stage time, peak RAM/VRAM,
+    failures, and saves outputs + debug layers for review.
+  - Scores, cheapest first: (1) objective vs ground truth where it exists (block recall/IoU, OCR CER, mask IoU, residue
+    in erased areas, lettering overflow/micro-text from P1c); (2) LLM-as-judge: a vision model scores each output page
+    against the original on a fixed rubric (text fully erased, art preserved, translation correct and natural, lettering
+    fits/readable, SFX handled, reading order), with position-swapped pairwise A/B between model sets to cancel judge bias
+    (P1g showed strong first-position bias). Judge is optional, pluggable (local Qwen on the owner's PC by default).
+  - Agent mode: --json output so an agent can run bench, read scores, and compare runs.
+  - Corpus (the hard part, B1a): curated suite with one tag set per page covering every edge case:
+    colour pages, screentone, SFX over art, painted/rotated/huge SFX, unusual bubble shapes (thought clouds, jagged,
+    multi-lobe/joined), irregular text shapes (curved, diagonal, stacked), multi-column bubbles, free text over art,
+    tiny furigana/ruby, handwriting, dense pages, webtoon strips, double spreads, low-res/JPEG-damaged scans,
+    and ja/zh/ko (+ en->es/pt/fr/ru later). Target ~60-100 pages, each tagged, so scores can be sliced per edge case.
+    Selection: owner's local Qwen 4 (cheap) pre-screens candidate pages from the owner's library and tags them; a
+    stronger model or the owner confirms the final set. Pages stay out of git (manifest of hashes + tags in repo,
+    images in a local data dir).
+  - Gate use: every model/engine change reports bench deltas per tag before it is accepted.
 - Later (owner): Language sprint - test es, ko, ru, pt, fr (ExHentai non-H galleries + language filters) and implement proper
   support (OCR routing, fonts, prompts). Not started.
 - Done: P6 (Tachi sumi-translation e8e8ece3da, 86567e9341): background translation queue + worker, download hook via
