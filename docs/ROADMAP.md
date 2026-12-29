@@ -50,7 +50,7 @@
 - Queued after P8: P9 = D31 REVISED: neutral names only for pref keys, on-disk folders, notification channel ids, user-facing strings;
   code names may keep Sumi; no migration (unshipped).
 - Running (side experiment, no implementation): X1 on-device Sumi feasibility for Android (Rust engine on-device).
-- Queued (small, sumi repo): S1 server bind config - host/port from flags > env HOST/PORT > config file > default 0.0.0.0:5031.
+- Done: S1 (5698d6f) server bind config - host/port from flags > env HOST/PORT > config file > default 0.0.0.0:5031.
 - Later (owner): Language sprint - test es, ko, ru, pt, fr (ExHentai non-H galleries + language filters) and implement proper
   support (OCR routing, fonts, prompts). Not started.
 - Done: P6 (Tachi sumi-translation e8e8ece3da, 86567e9341): background translation queue + worker, download hook via
