@@ -27,6 +27,12 @@ for the **translation connector** in the owner's TachiyomiSY fork. Read in this 
 
 - Building Koharu crates: LLVM ≥22.1.8 + NASM + run cargo inside `vcvars64.bat`; copy Koharu's Cargo.lock and its [patch.crates-io] (see RESEARCH.md P0a).
 
+## Where research goes
+- ./.research/ (gitignored): scratch - clones, venvs, model downloads, temp runs. May be wiped.
+- ./.references/ (gitignored): durable agent corpus - final reports (reports/<run-id>.md), report files, evals, metrics,
+  sheets worth keeping (research/<task>/...). Every research subagent writes its final report and key artifacts here.
+  Not meant for humans; docs/ stays the human-facing summary.
+
 ## Working model
 - The main agent is the **orchestrator**: owns the specs, splits work, reviews results, keeps docs
   current. A subagent executes tests, research, experiments and implementation on request.

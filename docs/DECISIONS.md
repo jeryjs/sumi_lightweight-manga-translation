@@ -188,6 +188,18 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
   Our pure-Rust `processor.rs` replaces Koharu's torch pre/post (validated by P1d/P1f). imageproc is a git dep pinned to
   Koharu's fork rev (image-rs/imageproc#824) – removal task: switch to crates.io once released.
 
+## D33 Locked model tiers (owner, 2026-12-29; evidence RESEARCH X2/X2b/HF-SCOUT)
+- One supported model set per tier now; build and optimise only these. Alternate models (koharu-layout-3 + bubble
+  detector, moji/deimv2, letter-seg, Hayai variants, etc.) stay documented as future user-selectable options once the
+  pipeline matures (D20/D32 model menu). Tier auto-picked from free RAM/VRAM at load; user can override.
+  | Tier | Devices | Detection | Text masks |
+  | GPU >=8 GB | 5070 Ti | highres 1920 | full or chunked head |
+  | GPU 4-8 GB | RTX 3050 | highres 1920 | chunked head (~3.5 GB VRAM, same quality) |
+  | CPU/NPU 16 GB | X Elite, CPU-only PCs | own h1272 re-export | full head (chunking raises CPU RAM) |
+  | Phone quality | M52, S24 Ultra | own h1032 re-export | chunked head (~21 s/page M52) |
+  | Phone/4 GB fast | old phone, i5 server | ogkalu v4-s int8 + LGLayout | LGTextMask + box/ink fallback |
+- Every tier gets a written RAM/VRAM budget and must pass the 15-page corpus before shipping.
+
 ## D32 Best model wins, licence is the user's call (owner, 2026-12-29)
 - Model selection ranks purely on quality and efficiency. Sumi supports the absolute best models found regardless of
   licence; which model a user installs is up to them. Licences may be noted, never used to exclude or down-rank.
