@@ -249,5 +249,17 @@ Follow-ups: lock OCR policy (charspot-base default vs Hayai dialogue), drop font
   (just an "on-device" endpoint). First needs a phone-sized layout model (<~2 GB RSS), e.g. rfdetr-seg-1152 / fp16 variants.
 - Artifacts: %TEMP%/sumi-research/x1; device /data/local/tmp/x1.
 
+## L1 how LemonMTL / Yakuyomi run on phones (2026-12-29, code read; report %TEMP%/sumi-research/L1/REPORT.md)
+- Both: CPU-only, small mostly-quantized models, warm engine, page pipelining. Yakuyomi (GPL, ideas only): DBNet@1024 NCNN
+  fp16, 0.79 s detect + 1.25 s OCR/page on SD 8 Gen 3, 1.9-2.1 GB peak. LemonMTL (Apache): 37 MB default model set,
+  layout RF-DETR 528 TFLite tiled (whole page + <=6 tiles), AnimeText YOLO12N default.
+- Cheap-mask idea (key for RAM): no heavy seg head. Yakuyomi gets a per-pixel stroke mask from the same DBNet forward;
+  LemonMTL TextMask.kt = luma-vs-border ink test per box, stroke components, clip to bubble. Erase = mask ∩ translated boxes.
+- Inpaint: fixed 512 (LemonMTL) / 768 (Yakuyomi) tiles grouped per panel, write back masked pixels only.
+- Runtime: keep ORT (only mature Rust binding, widest EPs incl. QNN for X Elite/Android); NCNN/MNN Rust bindings immature.
+- Fresh: charspot-v2 nano/tiny/small are Apache-2.0 (7.8/21.5/41.8 MB, 2026-12-26). Rejected: koharu-layout-3
+  (DINOv3 licence, ~720 MB), meangrinch comic-layout (non-commercial), speech-bubble YOLO11n (CC-BY-NC).
+- Licence discrepancy: LemonMTL's layout model table says AGPL, HF tag says Apache - verify before use.
+
 ## Scratch clones
 `%TEMP%/sumi-research/`: `koharu`, `Yakuyomi` (with `mihon` remote), `yakuyomi-engine`.
