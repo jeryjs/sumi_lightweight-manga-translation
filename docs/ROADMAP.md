@@ -46,6 +46,12 @@
   the main thread (p99 81 -> 48 ms webtoon), SSIV pin test, fixed bindError hook placement. 89 tests.
   Open -> P7c: full 13-check device pass; webtoon missed vsyncs (~2.7x) + multi-run jank stats; attach waits on owner.
   Note: kill processes with PowerShell Stop-Process (taskkill/pkill fail silently in git-bash).
+- Done (partial): P7c (Tachi 77699fb10f): device pass 12/13 pass; fixed prefetch never running on fresh open, SSE/long-poll
+  reconnect with backoff + resubmit after server restart (~14 s recovery), attach fallback when owner stalls/cancels,
+  failure-ring tap no longer turns the page, queue row a11y actions. 91 tests.
+  Open: webtoon jank not proven fixed (before/after overlap); a11y actions verified in code only (needs TalkBack);
+  reconnect could recover faster (bound connect timeout). Device notes: screenrecord fails on M52 (err -38) -> screencap
+  loops; start sumi-server with the sumi repo as working dir (else no onnxruntime + fresh token).
 - Queued after P7: P8 = D30 (cache dir + size/clear, .translation source-level tree (no migration of old translations/: unshipped), browse long-press toggle).
 - Queued after P8: P9 = D31 REVISED: neutral names only for pref keys, on-disk folders, notification channel ids, user-facing strings;
   code names may keep Sumi; no migration (unshipped).
