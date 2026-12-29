@@ -38,6 +38,8 @@
 - Done: E2 (aa269d3, 0d83496): context walk-back skips OCR'd empty pages (cap depth+32); server zh OCR default dir;
   mask-head upscale parallelised (byte-identical); CUDA EP error_on_failure + warnings (no more silent CPU labelled cuda).
   Protocol 34/34 mock+real. Corpus 1.18 s/page (R3 1.13, single run) – A/B HEAD vs a93f652 x3 before calling a regression.
+- Later (owner): Language sprint - test es, ko, ru, pt, fr (ExHentai non-H galleries + language filters) and implement proper
+  support (OCR routing, fonts, prompts). Not started.
 - Done: P6 (Tachi sumi-translation e8e8ece3da, 86567e9341): background translation queue + worker, download hook via
   AutoTranslatePolicy, Translations tab, translated chapter icon + menu actions, keep/delete original (via
   DownloadManager.deleteChapters, guard keeps translation). 82 tests. M52: JA download auto-translated in background
