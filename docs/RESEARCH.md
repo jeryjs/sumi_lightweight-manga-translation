@@ -272,5 +272,18 @@ Follow-ups: lock OCR policy (charspot-base default vs Hayai dialogue), drop font
 - Translation: Fume int8 still the standout offline (1.07 s/page CPU, 811 MB). Untested: Hy-MT2-1.8B v5, Index-Translate-2B, Rikai-0.8B.
 - VLM: PaddleOCR-VL-1.8-manga GGUF, DT-OCR-1.0, Falcon-OCR (GPU class); tiny OCRia-nano / Caspian-OCR-Mini (unproven on manga).
 
+## X2 layout memory tiers (2026-12-29, run; 15 pages, 5070 Ti + CPU + M52)
+- The 1920 mask head is the memory hog: +3.8 GB VRAM / +4.3 GB commit over main-only. Chunking queries through the head
+  (8-16 at a time) is quality-neutral (+-1 px) and cuts 1920 to 3.5 GB VRAM. GPU only: on CPU chunking raises RAM.
+- Own re-export of highres (exact parity at 1920 via fp16 MultiHeadAttention rewrite, 199 ms main). Valid sides are
+  multiples of 24: h1272 (2.8 GB VRAM, OCR exact 91.6%), h1032 (1.9 GB, 89.9%) - visible inpaint residue on hard crops.
+  koharu-1152: OCR 80.7%, not worth it. M52: h1032 + chunked head runs (~21 s/page, swaps); h1272 and 1920 OOM.
+- koharu-layout-3-onnx (GPU only): 217 ms/page, ~1.5 GB VRAM; lettering-only (text+SFX, no bubbles/panels), over-segments
+  (precision 0.71) and misses 7 blocks -> a lettering-quality option only when paired with a bubble/panel detector.
+- CTD: light box-only tier (491 MiB VRAM, 13 ms GPU, 0.35 s CPU, 338 MB on M52 fp32): bubble recall 0.948, lettering 0.697,
+  no panels/masks. meangrinch: 7.8 GB VRAM, no dialogue lettering -> drop.
+- Not run (scratch moved mid-run): per-box mask models (LGTextMask 277 ms / BW 345 ms per 512 crop on M52) mask IoU;
+  cheap detectors' recall on the 15 pages.
+
 ## Scratch clones
 `./.research/`: `koharu`, `Yakuyomi` (with `mihon` remote), `yakuyomi-engine`.
