@@ -641,6 +641,38 @@ fn previous_of(
     Some((best, key, max_page))
 }
 
+/// A previous page as cross-page context sees it.
+enum Neighbour<T> {
+    /// contributes lines: fills one depth slot
+    Use(T),
+    /// OCR'd with no dialogue: skipped without spending a slot
+    Empty,
+    /// not indexed, not OCR'd yet, or nothing usable: spends a slot (never walk far back to stale pages)
+    Missing,
+}
+
+/// Extra pages the walk may step over beyond `depth` (bounds runs of empty pages).
+const CONTEXT_EMPTY_SKIP_MAX: u32 = 32;
+
+/// Walk back with `step` (None = no earlier page) until `depth` slots are spent.
+fn walk_context<T>(depth: u32, mut step: impl FnMut() -> Option<Neighbour<T>>) -> Vec<T> {
+    let mut out = Vec::new();
+    let (mut slots, mut budget) = (depth, depth.saturating_add(CONTEXT_EMPTY_SKIP_MAX));
+    while slots > 0 && budget > 0 {
+        budget -= 1;
+        match step() {
+            None => break,
+            Some(Neighbour::Use(t)) => {
+                out.push(t);
+                slots -= 1;
+            }
+            Some(Neighbour::Missing) => slots -= 1,
+            Some(Neighbour::Empty) => {}
+        }
+    }
+    out
+}
+
 /// Previous pages actually used as context, chronological (oldest first).
 fn context_pages(db: &Db, job_id: &str, st: &State) -> Vec<(f64, u64, &'static str, Vec<String>)> {
     let Some(j) = db.jobs.get(job_id) else {
@@ -653,43 +685,36 @@ fn context_pages(db: &Db, job_id: &str, st: &State) -> Vec<(f64, u64, &'static s
     if depth == 0 || st.settings.context.kinds.is_empty() {
         return Vec::new();
     }
-    let mut out: Vec<(f64, u64, &'static str, Vec<String>)> = Vec::new();
+    let kinds = &st.settings.context.kinds;
+    let want_translation = kinds.iter().any(|k| k == "translation");
+    let want_source = kinds.iter().any(|k| k == "source");
     let mut cur = (pos.chapter, pos.chapter_key.clone(), pos.page);
-    for _ in 0..depth {
-        let Some(next) = previous_of(db, &pos.series, cur.0, &cur.1, cur.2) else {
-            break;
-        };
-        cur = next;
-        let Some(other_id) = db
+    let mut out = walk_context(depth, || {
+        cur = previous_of(db, &pos.series, cur.0, &cur.1, cur.2)?;
+        let Some(other) = db
             .page_index
             .get(&(pos.series.clone(), cur.1.clone(), cur.2))
+            .filter(|id| id.as_str() != job_id)
+            .and_then(|id| db.jobs.get(id))
         else {
-            continue;
+            return Some(Neighbour::Missing);
         };
-        if other_id == job_id {
-            continue;
+        let source = page_blocks_source(other);
+        if other.ocr_done && source.is_empty() {
+            // OCR'd, no dialogue: costs no depth slot (PROTOCOL cross-page context)
+            return Some(Neighbour::Empty);
         }
-        let Some(other) = db.jobs.get(other_id) else {
-            continue;
-        };
-        let has_translation = other.blocks.iter().any(|b| b.get("translation").is_some());
-        let has_source = other.blocks.iter().any(|b| b.get("source").is_some());
-        let use_translation =
-            st.settings.context.kinds.iter().any(|k| k == "translation") && has_translation;
-        let kind = if use_translation {
-            "translation"
-        } else if st.settings.context.kinds.iter().any(|k| k == "source") && has_source {
-            "source"
-        } else {
-            continue;
-        };
-        let lines = if use_translation {
-            page_blocks_translation(other)
-        } else {
-            page_blocks_source(other)
-        };
-        out.push((cur.0, cur.2, kind, lines));
-    }
+        if want_translation {
+            let t = page_blocks_translation(other);
+            if !t.is_empty() {
+                return Some(Neighbour::Use((cur.0, cur.2, "translation", t)));
+            }
+        }
+        if want_source && !source.is_empty() {
+            return Some(Neighbour::Use((cur.0, cur.2, "source", source)));
+        }
+        Some(Neighbour::Missing)
+    });
     out.reverse();
     out
 }
@@ -2003,4 +2028,44 @@ pub fn info_json(st: &State) -> Value {
         "max_wait_s": s.max_wait_s,
         "max_inline_bytes": s.max_inline_bytes,
     })
+}
+
+#[cfg(test)]
+mod context_walk_tests {
+    use super::{CONTEXT_EMPTY_SKIP_MAX, Neighbour, Neighbour::*, walk_context};
+
+    fn run(depth: u32, pages: Vec<Neighbour<u32>>) -> (Vec<u32>, usize) {
+        let mut it = pages.into_iter();
+        let mut calls = 0;
+        let out = walk_context(depth, || {
+            calls += 1;
+            it.next()
+        });
+        (out, calls)
+    }
+
+    #[test]
+    fn empty_pages_do_not_consume_a_slot() {
+        assert_eq!(run(1, vec![Empty, Empty, Use(3), Use(4)]).0, vec![3]);
+        assert_eq!(run(2, vec![Use(1), Empty, Use(3), Use(4)]).0, vec![1, 3]);
+    }
+
+    #[test]
+    fn missing_pages_consume_a_slot() {
+        assert_eq!(run(1, vec![Missing, Use(2)]).0, Vec::<u32>::new());
+        assert_eq!(run(2, vec![Missing, Empty, Use(3), Use(4)]).0, vec![3]);
+    }
+
+    #[test]
+    fn depth_zero_and_series_start() {
+        assert_eq!(run(0, vec![Use(1)]), (vec![], 0));
+        assert_eq!(run(3, vec![Use(1)]).0, vec![1]);
+    }
+
+    #[test]
+    fn walk_over_empty_pages_is_bounded() {
+        let (out, calls) = run(1, (0..1000).map(|_| Empty).collect());
+        assert!(out.is_empty());
+        assert_eq!(calls as u32, 1 + CONTEXT_EMPTY_SKIP_MAX);
+    }
 }

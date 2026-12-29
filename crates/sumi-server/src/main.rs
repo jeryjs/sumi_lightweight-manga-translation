@@ -22,7 +22,8 @@ Options:
   --data-dir DIR           spool/cache directory (default sumi-server-data)
   --root DIR               cli dir with models/, runtime/, assets/ (default cli)
   --layout-dir DIR         layout model dir (default ROOT/models/layout-highres)
-  --ocr-dir DIR            charspot dir (default ROOT/models/ocr-charspot-base)
+  --ocr-dir DIR            OCR model dir (default by --source-lang: zh ROOT/models/ocr-paddle-zh,
+                           else ROOT/models/ocr-charspot-base, or -small if only it is installed)
   --inpaint FILE           LaMa ONNX (default ROOT/models/inpaint-lama/lama-manga-dynamic.onnx)
   --inpaint-fallback FILE  int8 Liiesl fallback (default ROOT/models/inpaint-lama-int8/*.onnx if present)
   --inpaint-mode MODE      auto|whole|buckets|windows (default auto)
@@ -184,7 +185,9 @@ fn main() -> Result<()> {
     }
     let root = root.unwrap_or_else(|| PathBuf::from("cli"));
     let layout = layout_dir.unwrap_or_else(|| root.join("models/layout-highres"));
-    let ocr = ocr_dir.unwrap_or_else(|| root.join("models/ocr-charspot-base"));
+    // D24 routing: zh -> Paddle, ja -> charspot (small tier if only it is installed)
+    let ocr =
+        ocr_dir.unwrap_or_else(|| sumi_engine::models::ocr_dir(&root.join("models"), &source_lang));
     let inpaint =
         inpaint.unwrap_or_else(|| root.join("models/inpaint-lama/lama-manga-dynamic.onnx"));
     let fallback = match inpaint_fallback {
