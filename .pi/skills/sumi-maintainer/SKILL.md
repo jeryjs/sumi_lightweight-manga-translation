@@ -5,22 +5,17 @@ description: Maintain the sumi manga translator (Rust): build, test, verify outp
 
 # sumi maintainer
 
-Local manga translation (JP->EN) in Rust. Package `manga-translate`, lib + binary `sumi`.
+Local manga translation (JA/ZH->EN) in Rust. Package `manga-translate`, lib + binary `sumi`.
 Repo: https://github.com/jeryjs/sumi_lightweight-manga-translation
 
 ## Workspace layout
-The repo root is a Cargo workspace. The CLI crate lives in `cli/` (package `manga-translate`, bin/lib `sumi`); `target/` and `.cargo/` stay at the root. Run cargo commands from the root. Project-level specs for the Sumi engine and the TachiyomiSY translation connector live in `docs/` at the root (start at `docs/README.md`). Model-free shared crates live under `crates/`: `sumi-letter` (typeset + shape + RGB image primitives), `sumi-sfx` (SFX lexicon, measurement, lettering), `sumi-text` (blocks/reading order, page/SFX prompts), `sumi-image` (PIL resize, `image_util`), `sumi-runtime` (ORT setup/sessions, hardware probe, http agent, HF downloader), `sumi-translate` (Fume, Opus-MT, OpenAI-compatible). `sumi-engine` builds on them. `cli/src/{typeset,shape,sfx,blocks,image_util,runtime,hardware,http,fume,opus,spm,translate}.rs` are thin re-exports; keep CLI output byte-identical when touching these crates.
+The repo root is a Cargo workspace. The CLI crate lives in `cli/` (package `manga-translate`, bin/lib `sumi`); `target/` and `.cargo/` stay at the root. Run cargo commands from the root. Project-level specs for the Sumi engine and the TachiyomiSY translation connector live in `docs/` at the root (start at `docs/README.md`). Shared crates live under `crates/`: `sumi-letter` (typeset + shape + RGB image), `sumi-sfx` (SFX lexicon, measurement, lettering), `sumi-text` (blocks/reading order, prompts), `sumi-image` (PIL resize), `sumi-runtime` (ORT setup, hardware probe, http agent, HF downloader), `sumi-translate` (Fume, Opus-MT, OpenAI-compatible), `sumi-engine` (the only pipeline: layout, OCR routed by language — charspot ja / Paddle zh — inpaint, translate, letter, SFX, GPU queue, and every model spec in `models.rs`), `sumi-server`. The CLI is a front-end to sumi-engine (`cli/src/engine.rs`) and has no model code of its own.
 
 Dependency direction (D23): `cli -> sumi-engine -> sumi-*`. Nothing under `crates/` may depend on `manga-translate` (`python scripts/check-deps.py`, run in CI). Library crates take explicit settings and never read `sumi.toml`: the CLI installs `config::runtime_settings` into sumi-runtime at the top of `main` and passes `config::translate_settings()` to `make_translator`.
 
 ## Layout
-- `cli/src/` one module per stage: detect, ocr, translate (fume/spm, http), layout_mask, mask,
-  detect_moji + ocr_baberu, inpaint, pipeline (wires it all). `typeset`, `shape`, `sfx` and `blocks`
-  are thin re-exports of the shared crates below.
-- `crates/sumi-letter/src/` lettering engine (`typeset.rs`), shape-aware fitting (`shape.rs`), minimal
-  `RgbImage` (`image.rs`). `crates/sumi-sfx/src/` SFX lexicon + look measurement + in-place lettering.
-  `crates/sumi-text/src/` block grouping/reading order (`blocks.rs`), `DetBox` + labels (`detect.rs`),
-  page/SFX prompts (`prompt.rs`).
+- `cli/src/`: `main.rs` (clap), `engine.rs` (EngineHost over sumi-engine's GpuQueue), `models.rs`
+  (catalog + need per setting over `sumi_engine::models::SPECS`), `config.rs`, `server.rs`.
 - `cli/src/tui/` mouse TUI (bare `sumi`) and `sumi config` editor; `cli/src/server.rs` = `sumi serve`.
 - `cli/src/config.rs` = `cli/sumi.toml` (no SUMI_* env vars; only HF_TOKEN, GEMINI_API_KEY/GOOGLE_API_KEY, CUDA_PATH).
 - `cli/src/hardware.rs` cheap probe for defaults. Must never read config (it deadlocked once).
@@ -29,9 +24,11 @@ Dependency direction (D23): `cli -> sumi-engine -> sumi-*`. Nothing under `crate
 ## Build and check
 ```bash
 cargo fmt
-cargo clippy --release --lib --bins -- -D warnings   # same flags as CI
-cargo test --release --lib
-cargo build --release
+cargo fmt --all -- --check
+cargo clippy --release --workspace --all-targets -- -D warnings   # same flags as CI
+cargo test --release --workspace
+cargo build --release --locked
+python scripts/check-deps.py
 ```
 - Toolchain is pinned in `rust-toolchain.toml`; bump it deliberately, never float on `stable`.
 - Windows can't overwrite a running `sumi.exe`: `taskkill //F //IM sumi.exe` before building.
@@ -45,8 +42,10 @@ cargo build --release
 - `sumi doctor` shows hardware, defaults, model and runtime status.
 
 ## Verifying changes
-- Performance or refactor work: outputs must be byte-identical. Run `cli/samples/` on the old and new
-  build and `cmp` the `*-translated.png` files.
+- Engine corpus gate (any pipeline, performance or refactor change): the 15-page ja corpus
+  (`cli/samples/` 3 pages + 12 `p0b2/samples/final/device` pages, `sumi --json --meta --lang ja --backend local`)
+  must have 0 failures and a median s/page not worse than R2's 1.64 s (R3: 1.13 s), timed only
+  when `nvidia-smi` shows an idle GPU. zh changes: the 8 r3-pre pages, 0 failures, OCR text unchanged.
 - Lettering or visual work: write small JPEG previews (PIL, about 520 px wide) and look at them.
   Never open full-size PNGs. Check every sample page, not just the one you changed for.
 - `--meta` writes per-block JSON (font_size, lines, shape traced/oval) for quick diagnosis.

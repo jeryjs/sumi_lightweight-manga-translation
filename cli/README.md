@@ -13,18 +13,16 @@ RTX 5070 Ti Laptop with SFX + glyph masks on (≈1.4 s without them).
 | executable | `sumi` |
 | library crate | `sumi` |
 | Cargo package | `manga-translate` (descriptive project name: local manga translation pipeline) |
-| pipeline | detect → OCR → translate → glyph masks → SFX → inpaint → letter |
+| pipeline | sumi-engine: layout → OCR → translate → inpaint → letter → SFX |
 
 ## What it does
 
-- **Dialogue** — RT-DETR text/bubble detector, manga-ocr (batched int8), Fume page-context
-  translator (local ONNX) or any OpenAI-compatible LLM, word-level lettering that never breaks
-  words, binary-search font fit, ink colour picked from the cleaned background.
-- **Painted SFX (the moat)** — Moji RF-DETR `sfx` class → Koharu text/bubble filter → Baberu
-  OCR → curated 235-entry SFX lexicon (or LLM) → Bangers lettering with outline, balanced
-  2-line layout and 90° rotation for vertical SFX.
-- **Detail-preserving text removal** — Koharu glyph masks erase only text pixels inside each
-  translated block; LaMa-manga inpaints; artwork behind free text survives.
+- **Dialogue** — sumi-engine: Koharu layout-highres (text, bubbles, SFX, glyph masks), OCR routed
+  by language (charspot-v2 for Japanese, PaddleOCR PP-OCRv4 for Chinese), Fume page-context translator
+  (local ONNX; Opus-MT for Chinese) or any OpenAI-compatible LLM, word-level lettering.
+- **Painted SFX** — layout `sfx` blocks → curated SFX lexicon / romaji fallback (or LLM) → Bangers
+  lettering with measured angle, size and colour.
+- **Detail-preserving text removal** — glyph masks + LaMa-manga (whole page, or int8 when VRAM is tight).
 - **Reading order** — top-to-bottom, right-to-left with row detection.
 - **Swappable translator** — `--backend openai` uses any OpenAI-compatible `/chat/completions`
   endpoint configured under `[translate]` in `sumi.toml`; `local` (default) is fully offline.
@@ -137,8 +135,9 @@ Only standard env vars are read: `HF_TOKEN` and NVIDIA's `CUDA_PATH`.
 
 ## Models & runtime DLLs
 
-Models are free public ONNX exports from Hugging Face — see the table in `src/models.rs`
-(`detector`, `ocr`, `inpaint`, `translate`, `moji-detect`, `baberu-ocr`, `koharu-layout`).
+Models are free public ONNX exports from Hugging Face — specs in `crates/sumi-engine/src/models.rs`
+(`layout-highres`, `ocr-charspot-base`, `ocr-charspot-small`, `inpaint-lama`, `inpaint-lama-int8`,
+`translate`, `zh-ocr`, `zh-translate`).
 `sumi download-models` lists each repo, skips files already present with the right size and
 streams the rest.
 
@@ -192,8 +191,9 @@ overflow, low-resolution OCR, CN/KR OCR models, …).
 
 ## Credits
 
-- Models: ogkalu (detector, manga-ocr, LaMa), fumetodev (Fume), adambarbato (Moji Detect),
-  genshiai-daichi (Baberu OCR), erdeneetemp (Koharu layout) — repos listed in `src/models.rs`.
+- Models: perennialtech (Koharu layout-highres ONNX), muscgab (charspot-v2), ogkalu / Liiesl (LaMa manga),
+  fumetodev (Fume), RapidOCR (PaddleOCR v4), Helsinki-NLP via Xenova (Opus-MT) — repos in
+  `crates/sumi-engine/src/models.rs`.
 - Fonts: Anime Ace (`assets/fonts/anime_ace.ttf`) for dialogue; Bangers (SIL OFL,
   `assets/fonts/Bangers-OFL.txt`) for SFX.
 - Code: MIT (`LICENSE`).

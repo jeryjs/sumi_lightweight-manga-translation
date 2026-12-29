@@ -10,6 +10,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - `sumi doctor`, the Models dialog and `sumi download-models` list the engine's models (layout-highres, ocr-charspot-base/small, inpaint-lama, inpaint-lama-int8) plus translate, zh-ocr and zh-translate, with what each is needed for.
 
 ### Removed
+- The old 0.6 pipeline and its models (RT-DETR detector, manga-ocr, Moji Detect, Baberu OCR, old Koharu layout): about 520 MB of models no longer used; delete `models/{detector,ocr-manga,moji-detect,baberu-ocr,koharu-layout}` to reclaim the space. Chinese OCR (PaddleOCR) now loads inside sumi-engine.
 - `--conf`, `--min-ocr-conf`, `--sfx-conf`, `--no-layout-mask` and the TUI threshold / glyph-mask controls: the engine's models have no such knobs.
 
 ### Known issues
