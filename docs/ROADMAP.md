@@ -79,6 +79,11 @@
     Selection: owner's local Qwen 4 (cheap) pre-screens candidate pages from the owner's library and tags them; a
     stronger model or the owner confirms the final set. Pages stay out of git (manifest of hashes + tags in repo,
     images in a local data dir).
+  - Comparison sheets (owner, primary human-review output): per page, one column per model/variant on the same page,
+    labelled, with the stage output overlaid in a distinct colour per column: detection boxes, text/glyph masks, erased
+    plate, final lettered page; plus a zoomed row of the page's tagged edge-case regions. One sheet per stage per page,
+    and an index (HTML or contact sheet) grouped by edge-case tag. The same sheets are what the LLM judge looks at.
+    Philosophy: real-use, hand-curated, gritty benchmark - not one-shot leaderboard numbers.
   - Gate use: every model/engine change reports bench deltas per tag before it is accepted.
 - Later (owner): Language sprint - test es, ko, ru, pt, fr (ExHentai non-H galleries + language filters) and implement proper
   support (OCR routing, fonts, prompts). Not started.
