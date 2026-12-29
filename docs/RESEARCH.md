@@ -238,5 +238,16 @@ Follow-ups: lock OCR policy (charspot-base default vs Hayai dialogue), drop font
 - SFX now fires (8/9 corpus SFX), via kana→romaji fallback when the lexicon misses; quality of that fallback is weak.
 - Artifacts: %TEMP%/sumi-research/i3b/.
 
+## X1 on-device Android feasibility (2026-12-29, run on M52 = SD778G, 7.5 GB; CPU EP, 3 low-res sample pages)
+- sumi-engine + sumi-server cross-compile for aarch64-linux-android (NDK 29, vcvars64 for host build scripts) after
+  dropping ureq native-tls (openssl-sys fails) - needs rustls or feature-gating. CLI refuted on Android (rfd, TUI).
+- Official ORT AAR 1.31.1 (arm64 .so 34.2 MB) loads via ort load-dynamic, api-31 match. CPU EP works; XNNPACK breaks
+  charspot/mask-head fp16; NNAPI rejects layout, no speedup; QNN not in AAR.
+- BLOCKER: koharu-layout-highres (fixed 1920 fp32) OOM-killed every run (>3.7 GB anon RSS; mask head alone 2.0 GB, 8 s).
+- Works: charspot-v2-small 0.1-0.25 s/crop; inpaint Liiesl int8 8-13 s/page, ogkalu 13.5 s, hayai-inpaint-nano 0.9 s/512 window.
+- Best path if pursued: sumi-server in-process on loopback via a small crates/sumi-android shim; connector unchanged
+  (just an "on-device" endpoint). First needs a phone-sized layout model (<~2 GB RSS), e.g. rfdetr-seg-1152 / fp16 variants.
+- Artifacts: %TEMP%/sumi-research/x1; device /data/local/tmp/x1.
+
 ## Scratch clones
 `%TEMP%/sumi-research/`: `koharu`, `Yakuyomi` (with `mihon` remote), `yakuyomi-engine`.

@@ -51,6 +51,9 @@
   code names may keep Sumi; no migration (unshipped).
 - Running (side experiment, no implementation): X1 on-device Sumi feasibility for Android (Rust engine on-device).
 - Done: S1 (5698d6f) server bind config - host/port from flags > env HOST/PORT > config file > default 0.0.0.0:5031.
+- Done: X1 on-device feasibility (RESEARCH.md). Not a product path yet: layout model OOMs on phone. Next if pursued:
+  (0) Android-portable deps (rustls or gate HTTP out of the engine), (1) benchmark a phone-sized layout model on M52,
+  (2) only then crates/sumi-android loopback server + wire hayai-inpaint-nano.
 - Later (owner): Language sprint - test es, ko, ru, pt, fr (ExHentai non-H galleries + language filters) and implement proper
   support (OCR routing, fonts, prompts). Not started.
 - Done: P6 (Tachi sumi-translation e8e8ece3da, 86567e9341): background translation queue + worker, download hook via
