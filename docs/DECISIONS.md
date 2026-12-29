@@ -191,8 +191,10 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
 ## D31 No "Sumi" in Tachi outside the Sumi backend (owner, 2026-12-29)
 - The connector is backend-agnostic (D3/D4). "Sumi" may appear only in the Sumi backend implementation (client,
   protocol models, job client). Everything else is neutral: reader/stream/overlay classes, prefs, string keys
-  (translation_*), storage/cache folder names, notification channels, and upstream markers (// Translation -->).
+  (translation_*), storage/cache folder names, notification channels. Exception: the upstream
+  edit markers stay // Sumi --> (internal, owner-approved).
 - Renaming pass queued as P9 (after P7/P8, which touch the same files); keep pref keys migrated so settings survive.
+  Markers are not renamed.
 
 ## D30 Translation storage + browse toggle (owner, 2026-12-29) - P8
 - Online translations: app cache dir (cacheDir/translations), own size setting + "Clear translation cache" button in
