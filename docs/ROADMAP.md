@@ -40,6 +40,7 @@
   Protocol 34/34 mock+real. Corpus 1.18 s/page (R3 1.13, single run) – A/B HEAD vs a93f652 x3 before calling a regression.
 - Queued after P7: P8 = D30 (cache dir + size/clear, .translation source-level tree with migration of existing
   translations, browse long-press toggle).
+- Queued after P8: P9 = D31 neutral naming pass in Tachi (classes, strings, pref keys with migration, markers).
 - Later (owner): Language sprint - test es, ko, ru, pt, fr (ExHentai non-H galleries + language filters) and implement proper
   support (OCR routing, fonts, prompts). Not started.
 - Done: P6 (Tachi sumi-translation e8e8ece3da, 86567e9341): background translation queue + worker, download hook via

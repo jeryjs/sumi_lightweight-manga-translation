@@ -188,8 +188,14 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
   Our pure-Rust `processor.rs` replaces Koharu's torch pre/post (validated by P1d/P1f). imageproc is a git dep pinned to
   Koharu's fork rev (image-rs/imageproc#824) – removal task: switch to crates.io once released.
 
+## D31 No "Sumi" in Tachi outside the Sumi backend (owner, 2026-12-29)
+- The connector is backend-agnostic (D3/D4). "Sumi" may appear only in the Sumi backend implementation (client,
+  protocol models, job client). Everything else is neutral: reader/stream/overlay classes, prefs, string keys
+  (translation_*), storage/cache folder names, notification channels, and upstream markers (// Translation -->).
+- Renaming pass queued as P9 (after P7/P8, which touch the same files); keep pref keys migrated so settings survive.
+
 ## D30 Translation storage + browse toggle (owner, 2026-12-29) - P8
-- Online translations: app cache dir (cacheDir/sumi_translations), own size setting + "Clear translation cache" button in
+- Online translations: app cache dir (cacheDir/translations), own size setting + "Clear translation cache" button in
   Translation settings; no upstream code.
 - Downloaded translations mirror the download tree with a source-level suffix:
   downloads/<Source>.translation/<Manga>/<Chapter>/ (+ index.json with job ids, result hashes, chapter/manga ids).
