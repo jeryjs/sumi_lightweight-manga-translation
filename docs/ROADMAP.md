@@ -35,6 +35,11 @@
 - Done: I4 sumi-server (f018cfd, 720eae1, e9f5275): axum/tokio, protocol v1, webp-turbo (pure Rust, 2x faster than libwebp).
   Warm latency from POST: first event ~20 ms, early blocks ~345 ms, done ~840 ms. Mock 30/30; real server 20/5 fail/5 skip
   (blank-page fixtures + force timing).
+- Done: E2 (aa269d3, 0d83496): context walk-back skips OCR'd empty pages (cap depth+32); server zh OCR default dir;
+  mask-head upscale parallelised (byte-identical); CUDA EP error_on_failure + warnings (no more silent CPU labelled cuda).
+  Protocol 34/34 mock+real. Corpus 1.18 s/page (R3 1.13, single run) – A/B HEAD vs a93f652 x3 before calling a regression.
+- P4-device test FAILED on 2 bugs: client sends null JSON fields (server rejects); cached pages read via raw File → EACCES
+  on SD card. Fix running as P4b.
 - P4 code done (Tachi feat/sumi 07c2c1709e..cfae7c6812; 53 unit tests, assembleDebug green). DEVICE GATE OPEN: blocked by
   an owner Windows Firewall Block rule on sumi-server.exe. Reader hook lives in Pager/WebtoonPageHolder, not ChapterLoader
   (a wrapping loader breaks upstream `is HttpPageLoader` checks). Removal tasks: cleanupChapters unmatched-dir sweep;
