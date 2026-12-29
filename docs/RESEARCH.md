@@ -261,5 +261,16 @@ Follow-ups: lock OCR policy (charspot-base default vs Hayai dialogue), drop font
   (DINOv3 licence, ~720 MB), meangrinch comic-layout (non-commercial), speech-bubble YOLO11n (CC-BY-NC).
 - Licence discrepancy: LemonMTL's layout model table says AGPL, HF tag says Apache - verify before use.
 
+## HF-SCOUT fresh models (2026-12-29, CPU smoke tests on 3 samples; report %TEMP%/sumi-research/hf-scout/)
+- Layout: perennialtech/koharu-layout-3-onnx (fp16 ~760 MB, GPU only; claims text recall 98.1%, SFX 91.1%) = likely quality
+  leap, unmeasured -> X2. moji-detect-deimv2 (most SFX, 612 ms CPU, 728 MB RSS), moji-detect-rfdetr (354 ms, 608 MB),
+  LGLayout (42 MB, 67 ms, 206 MB; no text-in-bubble boxes), ogkalu v4-s int8 (11 MB, 115 ms, 271 MB).
+- Pixel text masks (replacement for the heavy highres mask head): neavo/LGTextMask (30 MB, ~3 ms/block, 141 MB RSS, clean);
+  bubblewright/manga-letter-segmentation (20 MB, claims IoU 0.918 text / 0.806 SFX, 70-85 ms/block).
+- OCR: nothing beats Hayai 2.7 (folded CER 0.86%); Kellenok/PP-OCRv6_manga = tiny full-page option (12 MB, ~1.1 s/page CPU).
+- Inpaint: no phone winner; perennialtech/lama-halo cleans SFX halos but 25-34 s/page CPU (GPU untested).
+- Translation: Fume int8 still the standout offline (1.07 s/page CPU, 811 MB). Untested: Hy-MT2-1.8B v5, Index-Translate-2B, Rikai-0.8B.
+- VLM: PaddleOCR-VL-1.8-manga GGUF, DT-OCR-1.0, Falcon-OCR (GPU class); tiny OCRia-nano / Caspian-OCR-Mini (unproven on manga).
+
 ## Scratch clones
 `%TEMP%/sumi-research/`: `koharu`, `Yakuyomi` (with `mihon` remote), `yakuyomi-engine`.
