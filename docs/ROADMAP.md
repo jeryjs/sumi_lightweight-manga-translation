@@ -42,6 +42,10 @@
   crop arithmetic (pinned to SSIV 72a0537151 - re-check on bump; falls back to hidden); latency: no re-encode of lossy
   q>=90 pages, per-page upload decision, cache write off the display path -> first page 2.9 s -> 1.27-1.42 s; prefetch
   at background priority + settings (pages ahead 0-10 default 3, next chapter default off). Open -> P7b.
+- Done (partial): P7b (Tachi 3006e9c578): prefetch/stream dedupe (one job, one upload/download), SAF cache lookups off
+  the main thread (p99 81 -> 48 ms webtoon), SSIV pin test, fixed bindError hook placement. 89 tests.
+  Open -> P7c: full 13-check device pass; webtoon missed vsyncs (~2.7x) + multi-run jank stats; attach waits on owner.
+  Note: kill processes with PowerShell Stop-Process (taskkill/pkill fail silently in git-bash).
 - Queued after P7: P8 = D30 (cache dir + size/clear, .translation source-level tree (no migration of old translations/: unshipped), browse long-press toggle).
 - Queued after P8: P9 = D31 REVISED: neutral names only for pref keys, on-disk folders, notification channel ids, user-facing strings;
   code names may keep Sumi; no migration (unshipped).
