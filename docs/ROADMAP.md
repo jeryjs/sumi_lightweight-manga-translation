@@ -38,6 +38,11 @@
 - Done: E2 (aa269d3, 0d83496): context walk-back skips OCR'd empty pages (cap depth+32); server zh OCR default dir;
   mask-head upscale parallelised (byte-identical); CUDA EP error_on_failure + warnings (no more silent CPU labelled cuda).
   Protocol 34/34 mock+real. Corpus 1.18 s/page (R3 1.13, single run) – A/B HEAD vs a93f652 x3 before calling a regression.
+- Done (partial): P5 live overlay (Tachi 20a93988b3): SSE patches render on arrival (no batching), debug boxes, status ring
+  (wavy = upload/download bytes, solid segments = server stages, shimmer only when total unknown), 6 positions, cancel on
+  leave. 71 tests. First patch 1.0-1.8 s, done 1.2-2.0 s (single page, GPU).
+  Open: overlay hidden when crop_borders is on (SSIV crop offset private); prefetch stays one-shot; webtoon streaming jank
+  (17.6% vs 2.8%); device tests for reconnect, failure ring, non-default positions; one-shot vs stream TTFB.
 - Queued after P5 (same reader files): P3e – D22 revised (empty selection = all sources, selection = only those,
   reading + downloads; per-manga Default/On/Off switch in reader bottom sheet, also used by downloads if reliable).
 - Done: P4c (Tachi e1d5adfc9a): no black frame on toggle, 150 ms hardware-layer crossfade (ImageSwap), instant when animations
