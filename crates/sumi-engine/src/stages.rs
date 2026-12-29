@@ -25,6 +25,9 @@ impl Detect for LayoutModel {
     fn detect(&mut self, page: &RgbImage, pre: Vec<f32>) -> Result<Layout> {
         self.detect_with(page, pre)
     }
+    fn input_side(&self) -> usize {
+        self.res
+    }
     fn split(&self) -> Vec<(&'static str, f64)> {
         let s = self.split;
         vec![
@@ -322,6 +325,7 @@ impl Engine {
             &rt,
             &cfg.layout_main,
             &cfg.layout_head,
+            crate::layout::RES,
             cfg.gpu,
             cfg.mem.layout,
         )
@@ -396,7 +400,8 @@ impl Engine {
                 page.put_pixel(x, y, image::Rgb([0, 0, 0]));
             }
         }
-        self.detect.detect(&page, Engine::prepare(&page))?;
+        let side = self.detect.input_side();
+        self.detect.detect(&page, Engine::prepare(&page, side))?;
         self.ocr
             .read(&image::imageops::crop_imm(&page, 480, 380, 100, 160).to_image())?;
         self.inpaint.warm(&page)?;

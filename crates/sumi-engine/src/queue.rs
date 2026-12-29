@@ -47,8 +47,12 @@ pub trait Runner {
     type Pre: Send + 'static;
     type Mid: Send + 'static;
     type Fin: Finish<Self::Mid> + Send + 'static;
+    /// What preparation needs from the loaded runner (D33: the layout input side); taken once
+    /// after load and handed to the prep thread.
+    type PrepCfg: Clone + Send + 'static;
+    fn prep_cfg(&self) -> Self::PrepCfg;
     /// CPU-only preparation; runs on the prep thread (or inline).
-    fn prepare(input: &JobInput) -> Self::Pre;
+    fn prepare(cfg: &Self::PrepCfg, input: &JobInput) -> Self::Pre;
     /// GPU phase. Should return early once `input.cancel` is set (check at stage boundaries);
     /// events emitted after cancellation are dropped by the queue either way.
     fn gpu(
@@ -71,8 +75,12 @@ impl Runner for Engine {
     type Pre = Vec<f32>;
     type Mid = Mid;
     type Fin = Finisher;
-    fn prepare(input: &JobInput) -> Vec<f32> {
-        Engine::prepare(&input.image)
+    type PrepCfg = usize;
+    fn prep_cfg(&self) -> usize {
+        self.detect.input_side()
+    }
+    fn prepare(side: &usize, input: &JobInput) -> Vec<f32> {
+        Engine::prepare(&input.image, *side)
     }
     fn gpu(&mut self, input: &JobInput, pre: Vec<f32>, emit: &mut dyn FnMut(Event)) -> Result<Mid> {
         Engine::gpu(self, &input.image, pre, &input.options, &input.cancel, emit)
@@ -189,7 +197,7 @@ impl GpuQueue {
         F: FnOnce() -> Result<R> + Send + 'static,
     {
         let shared: Shared = Arc::default();
-        let (ready_tx, ready_rx) = sync_channel::<Result<()>>(1);
+        let (ready_tx, ready_rx) = sync_channel::<Result<R::PrepCfg>>(1);
         let s = shared.clone();
         let worker = std::thread::Builder::new()
             .name("sumi-gpu".into())
@@ -214,18 +222,18 @@ impl GpuQueue {
                         return;
                     }
                 };
-                let _ = ready_tx.send(Ok(()));
+                let _ = ready_tx.send(Ok(runner.prep_cfg()));
                 work(&s, &mut runner, &post_tx);
                 drop(post_tx);
                 let _ = post.join();
             })?;
-        ready_rx
+        let pcfg = ready_rx
             .recv()
             .map_err(|_| anyhow::anyhow!("GPU worker died while loading"))??;
         let s = shared.clone();
         let prep = std::thread::Builder::new()
             .name("sumi-prep".into())
-            .spawn(move || prep_loop(&s, |i| Box::new(R::prepare(i)) as AnyPre))?;
+            .spawn(move || prep_loop(&s, move |i| Box::new(R::prepare(&pcfg, i)) as AnyPre))?;
         Ok(Self {
             shared,
             capacity,
@@ -434,7 +442,7 @@ fn work<R: Runner>(shared: &Shared, runner: &mut R, post: &SyncSender<PostItem<R
                     Prep::Ready(b) => *b
                         .downcast::<R::Pre>()
                         .map_err(|_| anyhow::anyhow!("prepared input has the wrong type"))?,
-                    _ => R::prepare(&input),
+                    _ => R::prepare(&runner.prep_cfg(), &input),
                 };
                 runner.gpu(&input, pre, &mut emit)
             }))
@@ -544,7 +552,9 @@ mod tests {
         type Pre = u64;
         type Mid = u64;
         type Fin = FakeFin;
-        fn prepare(input: &JobInput) -> u64 {
+        type PrepCfg = ();
+        fn prep_cfg(&self) {}
+        fn prepare(_: &(), input: &JobInput) -> u64 {
             input.id * 10
         }
         fn gpu(&mut self, input: &JobInput, pre: u64, emit: &mut dyn FnMut(Event)) -> Result<u64> {
@@ -680,7 +690,9 @@ mod tests {
         type Pre = ();
         type Mid = u64;
         type Fin = GatedFin;
-        fn prepare(_: &JobInput) {}
+        type PrepCfg = ();
+        fn prep_cfg(&self) {}
+        fn prepare(_: &(), _: &JobInput) {}
         fn gpu(&mut self, input: &JobInput, _: (), emit: &mut dyn FnMut(Event)) -> Result<u64> {
             let _ = self.seen.send(('g', input.id));
             emit(Event::Stage(Stage::Detect));

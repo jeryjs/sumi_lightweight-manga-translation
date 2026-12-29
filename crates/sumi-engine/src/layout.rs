@@ -13,6 +13,7 @@ use sumi_koharu::koharu_layout_highres::{self as klh, Layout, Thresholds};
 
 use crate::runtime::{Device, Runtime, oe};
 
+/// Native highres input side (D20); the D33 re-exports take 1272 / 1032.
 pub const RES: usize = 1920;
 const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
 const STD: [f32; 3] = [0.229, 0.224, 0.225];
@@ -39,11 +40,11 @@ fn area_weights(input: usize, output: usize) -> Vec<f32> {
     weights
 }
 
-/// Page -> normalised CHW [3,1920,1920].
-pub fn preprocess(img: &RgbImage) -> Vec<f32> {
+/// Page -> normalised CHW [3,res,res] (long side scaled to `res`, white padding).
+pub fn preprocess(img: &RgbImage, res: usize) -> Vec<f32> {
     let (h, w) = (img.height() as usize, img.width() as usize);
     let raw = img.as_raw();
-    let scale = RES as f64 / h.max(w) as f64;
+    let scale = res as f64 / h.max(w) as f64;
     let side = |len: usize| ((len as f64 * scale).round_ties_even() as i64).max(1) as usize;
     let (nh, nw) = (side(h), side(w));
     let resized: Vec<f32> = if (nh, nw) == (h, w) {
@@ -111,14 +112,14 @@ pub fn preprocess(img: &RgbImage) -> Vec<f32> {
         }
         out
     };
-    let plane = RES * RES;
+    let plane = res * res;
     let mut chw = vec![0f32; 3 * plane];
     for c in 0..3 {
         chw[c * plane..(c + 1) * plane].fill((1.0 - MEAN[c]) / STD[c]);
         for y in 0..nh {
             for x in 0..nw {
                 let v = resized[(c * nh + y) * nw + x];
-                chw[c * plane + y * RES + x] = (v / 255.0 - MEAN[c]) / STD[c];
+                chw[c * plane + y * res + x] = (v / 255.0 - MEAN[c]) / STD[c];
             }
         }
     }
@@ -128,15 +129,15 @@ pub fn preprocess(img: &RgbImage) -> Vec<f32> {
 /// Mask-head planes (k x 480x480) upscaled to page space. E2: `mask_at` was the serial part of
 /// `detect_post` on the GPU thread; planes are independent, so they run on scoped threads.
 /// Same output, in order, as calling `klh::mask_at` per plane.
-pub fn masks_at(planes: &[f32], k: usize, w: u32, h: u32) -> Vec<klh::Mask> {
-    const N: usize = 480 * 480;
+pub fn masks_at(planes: &[f32], side: usize, k: usize, w: u32, h: u32) -> Vec<klh::Mask> {
+    let n = side * side;
     let threads = std::thread::available_parallelism()
         .map_or(1, |n| n.get())
         .clamp(1, 8)
         .min(k.max(1));
     if threads <= 1 {
         return (0..k)
-            .map(|i| klh::mask_at(&planes[i * N..(i + 1) * N], w, h))
+            .map(|i| klh::mask_at_side(&planes[i * n..(i + 1) * n], side, w, h))
             .collect();
     }
     let per = k.div_ceil(threads);
@@ -147,7 +148,7 @@ pub fn masks_at(planes: &[f32], k: usize, w: u32, h: u32) -> Vec<klh::Mask> {
                 let b = (a + per).min(k);
                 s.spawn(move || {
                     (a..b)
-                        .map(|i| klh::mask_at(&planes[i * N..(i + 1) * N], w, h))
+                        .map(|i| klh::mask_at_side(&planes[i * n..(i + 1) * n], side, w, h))
                         .collect::<Vec<_>>()
                 })
             })
@@ -162,27 +163,41 @@ pub struct LayoutModel {
     main: Session,
     head: Session,
     pub device: Device,
+    /// input side the main graph was exported for (D33)
+    pub res: usize,
     pub thresholds: Thresholds,
+    /// Queries per mask-head call (D33): 0 = all in one call (CPU tiers; chunking raises CPU
+    /// RAM), 8-16 on GPU tiers (X2: +-1 px, 1920 head 3.8 GB -> ~3.5 GB total VRAM).
+    pub chunk: usize,
     /// last detect: (pre, main, head, post) ms
     pub split: [f64; 4],
 }
 
 impl LayoutModel {
-    pub fn load(rt: &Runtime, main: &Path, head: &Path, gpu: bool, mem_mb: usize) -> Result<Self> {
+    pub fn load(
+        rt: &Runtime,
+        main: &Path,
+        head: &Path,
+        res: usize,
+        gpu: bool,
+        mem_mb: usize,
+    ) -> Result<Self> {
         let (main, device) = rt.session(main, gpu, mem_mb)?;
         let (head, _) = rt.session(head, gpu, mem_mb)?;
         Ok(Self {
             main,
             head,
             device,
+            res,
             thresholds: Thresholds::default(),
+            chunk: 0,
             split: [0.0; 4],
         })
     }
 
     pub fn detect(&mut self, img: &RgbImage) -> Result<Layout> {
         let t = std::time::Instant::now();
-        let chw = preprocess(img);
+        let chw = preprocess(img, self.res);
         let pre = t.elapsed().as_secs_f64() * 1000.0;
         let l = self.detect_with(img, chw)?;
         self.split[0] = pre;
@@ -194,7 +209,7 @@ impl LayoutModel {
         let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1000.0;
         self.split[0] = 0.0;
         let t = std::time::Instant::now();
-        let input = Tensor::from_array((vec![1usize, 3, RES, RES], chw)).map_err(oe)?;
+        let input = Tensor::from_array((vec![1usize, 3, self.res, self.res], chw)).map_err(oe)?;
         let outs = self
             .main
             .run(ort::inputs!["pixel_values" => input])
@@ -211,20 +226,31 @@ impl LayoutModel {
         let mut masks = Vec::with_capacity(sels.len());
         if !sels.is_empty() {
             let k = sels.len();
-            let mut qf = vec![0f32; k * 256];
-            for (i, s) in sels.iter().enumerate() {
-                qf[i * 256..(i + 1) * 256]
-                    .copy_from_slice(&query[s.query * 256..s.query * 256 + 256]);
+            let chunk = if self.chunk == 0 {
+                k
+            } else {
+                self.chunk.min(k)
+            };
+            let side = (spatial.len() / 256).isqrt();
+            for part in sels.chunks(chunk) {
+                let c = part.len();
+                let mut qf = vec![0f32; c * 256];
+                for (i, s) in part.iter().enumerate() {
+                    qf[i * 256..(i + 1) * 256]
+                        .copy_from_slice(&query[s.query * 256..s.query * 256 + 256]);
+                }
+                let qt = Tensor::from_array((vec![1usize, c, 256], qf)).map_err(oe)?;
+                let st = Tensor::from_array((vec![1usize, 256, side, side], spatial.clone()))
+                    .map_err(oe)?;
+                let ho = self
+                    .head
+                    .run(ort::inputs!["spatial_features" => st, "query_features" => qt])
+                    .map_err(oe)?;
+                let (shape, ml) = ho[0].try_extract_tensor::<f32>().map_err(oe)?;
+                let mside = shape[2] as usize;
+                masks.extend(masks_at(ml, mside, c, w, h));
             }
-            let qt = Tensor::from_array((vec![1usize, k, 256], qf)).map_err(oe)?;
-            let st = Tensor::from_array((vec![1usize, 256, 160, 160], spatial)).map_err(oe)?;
-            let ho = self
-                .head
-                .run(ort::inputs!["spatial_features" => st, "query_features" => qt])
-                .map_err(oe)?;
-            let (_, ml) = ho[0].try_extract_tensor::<f32>().map_err(oe)?;
             self.split[2] = ms(t);
-            masks = masks_at(ml, k, w, h);
         }
         let l = klh::layout_from(sels, masks, img);
         self.split[3] = ms(t) - self.split[2];
@@ -238,13 +264,14 @@ mod masks_at_tests {
 
     #[test]
     fn parallel_masks_match_serial() {
-        const N: usize = 480 * 480;
+        const S: usize = 480;
+        const N: usize = S * S;
         let k = 13;
         let planes: Vec<f32> = (0..k * N)
             .map(|i| (((i * 7919) % 1000) as f32 / 500.0) - 1.0)
             .collect();
         let (w, h) = (1110, 1600);
-        let par = masks_at(&planes, k, w, h);
+        let par = masks_at(&planes, S, k, w, h);
         assert_eq!(par.len(), k);
         for (i, m) in par.iter().enumerate() {
             let s = klh::mask_at(&planes[i * N..(i + 1) * N], w, h);
@@ -255,6 +282,6 @@ mod masks_at_tests {
             );
             assert!(m.pixels == s.pixels, "mask {i} pixels differ");
         }
-        assert!(masks_at(&planes, 0, w, h).is_empty());
+        assert!(masks_at(&planes, S, 0, w, h).is_empty());
     }
 }

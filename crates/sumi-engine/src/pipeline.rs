@@ -208,6 +208,11 @@ impl PageOptions {
 pub trait Detect {
     /// `pre` = [`Engine::prepare`]`(page)` (run ahead on the queue's prep thread).
     fn detect(&mut self, page: &RgbImage, pre: Vec<f32>) -> Result<Layout>;
+    /// Square side of the [`Engine::prepare`] tensor this detector takes (1920/1272/1032, D33);
+    /// 0 = nothing is prepared ahead (`pre` is empty).
+    fn input_side(&self) -> usize {
+        0
+    }
     /// sub-timings of the last call (name, ms)
     fn split(&self) -> Vec<(&'static str, f64)> {
         Vec::new()
@@ -557,7 +562,8 @@ impl Engine {
         emit: &mut dyn FnMut(Event),
     ) -> Result<()> {
         let cancel = Cancel::default();
-        let mid = self.gpu(page, Self::prepare(page), opts, &cancel, emit)?;
+        let side = self.detect.input_side();
+        let mid = self.gpu(page, Self::prepare(page, side), opts, &cancel, emit)?;
         let f = self
             .finish
             .as_mut()
@@ -566,8 +572,11 @@ impl Engine {
     }
 
     /// CPU layout preprocess; the queue runs it on its prep thread while the GPU is busy.
-    pub fn prepare(page: &RgbImage) -> Vec<f32> {
-        crate::layout::preprocess(page)
+    pub fn prepare(page: &RgbImage, side: usize) -> Vec<f32> {
+        if side == 0 {
+            return Vec::new();
+        }
+        crate::layout::preprocess(page, side)
     }
 
     /// GPU phase of one page (detect, OCR, translate ∥ inpaint); `pre` = [`Engine::prepare`].

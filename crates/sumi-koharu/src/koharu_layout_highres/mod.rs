@@ -85,7 +85,12 @@ pub fn select(dets: &[f32], labels: &[f32], width: u32, height: u32, t: Threshol
 }
 
 pub fn mask_at(plane: &[f32], width: u32, height: u32) -> Mask {
-    processor::mask_at(plane, width, height)
+    processor::mask_at(plane, 480, width, height)
+}
+
+/// [`mask_at`] for a `side` x `side` plane (re-exports at other input sizes, E4/D33).
+pub fn mask_at_side(plane: &[f32], side: usize, width: u32, height: u32) -> Mask {
+    processor::mask_at(plane, side, width, height)
 }
 
 /// Build the layout from postprocessed selections + page-space masks.

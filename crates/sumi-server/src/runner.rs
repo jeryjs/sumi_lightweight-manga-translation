@@ -65,8 +65,12 @@ impl Runner for ServerRunner {
     type Mid = ServerMid;
     type Fin = ServerFinisher;
 
-    fn prepare(input: &JobInput) -> Vec<f32> {
-        Engine::prepare(&input.image)
+    type PrepCfg = usize;
+    fn prep_cfg(&self) -> usize {
+        self.engine.detect.input_side()
+    }
+    fn prepare(side: &usize, input: &JobInput) -> Vec<f32> {
+        Engine::prepare(&input.image, *side)
     }
 
     fn gpu(

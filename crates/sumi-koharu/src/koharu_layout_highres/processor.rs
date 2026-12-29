@@ -6,7 +6,6 @@
 const NUM_SELECT: usize = 160;
 const NQ: usize = 300;
 const NCLS: usize = 5;
-const MASK_SIDE: usize = 480;
 const TEXT: usize = 0;
 
 pub(super) const CLASS_NAMES: [&str; NCLS] =
@@ -140,13 +139,13 @@ pub(super) fn select(
     out
 }
 
-/// Bilinear upsample of one 480x480 mask logit plane to the page's long-side
+/// Bilinear upsample of one `side` x `side` (480 at 1920 input) mask logit plane to the page's long-side
 /// square, cropped to the page, `> 0`; returns the page-space mask cropped to
 /// its non-zero bounding box.
-pub(super) fn mask_at(plane: &[f32], width: u32, height: u32) -> Mask {
+pub(super) fn mask_at(plane: &[f32], side: usize, width: u32, height: u32) -> Mask {
     let (w, h) = (width as usize, height as usize);
     let square = w.max(h);
-    let scale = MASK_SIDE as f64 / square as f64;
+    let scale = side as f64 / square as f64;
 
     let sample = |dst: usize, len: usize| -> (usize, usize, f64) {
         let real = (scale * (dst as f64 + 0.5) - 0.5).max(0.0);
@@ -166,19 +165,19 @@ pub(super) fn mask_at(plane: &[f32], width: u32, height: u32) -> Mask {
         height: 0,
         pixels: Vec::new(),
     };
-    if plane.len() < MASK_SIDE * MASK_SIDE {
+    if plane.len() < side * side {
         return empty;
     }
     let (mut area, mut minx, mut miny, mut maxx, mut maxy) =
         (0u32, usize::MAX, usize::MAX, 0usize, 0usize);
     for y in 0..h {
-        let (y0, y1, wy) = sample(y, MASK_SIDE);
+        let (y0, y1, wy) = sample(y, side);
         for x in 0..w {
-            let (x0, x1, wx) = sample(x, MASK_SIDE);
-            let v00 = plane[y0 * MASK_SIDE + x0] as f64;
-            let v01 = plane[y0 * MASK_SIDE + x1] as f64;
-            let v10 = plane[y1 * MASK_SIDE + x0] as f64;
-            let v11 = plane[y1 * MASK_SIDE + x1] as f64;
+            let (x0, x1, wx) = sample(x, side);
+            let v00 = plane[y0 * side + x0] as f64;
+            let v01 = plane[y0 * side + x1] as f64;
+            let v10 = plane[y1 * side + x0] as f64;
+            let v11 = plane[y1 * side + x1] as f64;
             let top = v00 + (v01 - v00) * wx;
             let bot = v10 + (v11 - v10) * wx;
             let v = top + (bot - top) * wy;
@@ -199,13 +198,13 @@ pub(super) fn mask_at(plane: &[f32], width: u32, height: u32) -> Mask {
     let bh = bottom - y;
     let mut pixels = vec![0u8; (bw * bh) as usize];
     for yy in y..bottom {
-        let (y0, y1, wy) = sample(yy as usize, MASK_SIDE);
+        let (y0, y1, wy) = sample(yy as usize, side);
         for xx in x..right {
-            let (x0, x1, wx) = sample(xx as usize, MASK_SIDE);
-            let v00 = plane[y0 * MASK_SIDE + x0] as f64;
-            let v01 = plane[y0 * MASK_SIDE + x1] as f64;
-            let v10 = plane[y1 * MASK_SIDE + x0] as f64;
-            let v11 = plane[y1 * MASK_SIDE + x1] as f64;
+            let (x0, x1, wx) = sample(xx as usize, side);
+            let v00 = plane[y0 * side + x0] as f64;
+            let v01 = plane[y0 * side + x1] as f64;
+            let v10 = plane[y1 * side + x0] as f64;
+            let v11 = plane[y1 * side + x1] as f64;
             let top = v00 + (v01 - v00) * wx;
             let bot = v10 + (v11 - v10) * wx;
             let v = top + (bot - top) * wy;
