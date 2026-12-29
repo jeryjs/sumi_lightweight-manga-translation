@@ -9,11 +9,11 @@ use anyhow::{Context, Result, bail};
 use image::{GrayImage, Luma, RgbImage, imageops};
 use imageproc::contours::{BorderType, find_contours_with_threshold};
 use imageproc::distance_transform::Norm;
-use imageproc::morphology::dilate;
+use imageproc::morphology::{dilate, erode};
 use ort::session::Session;
 use ort::value::Tensor;
 use sumi_image::{PilKernel, pil_resize};
-use sumi_koharu::koharu_layout_highres::Layout;
+use sumi_koharu::koharu_layout_highres::{Kind, Layout};
 use sumi_koharu::{Rect, Region, plan};
 
 use crate::runtime::{Device, Runtime, oe};
@@ -99,6 +99,192 @@ pub fn holes(layout: &Layout, keep: &[usize]) -> Vec<Hole> {
             })
         })
         .collect()
+}
+
+/// E3: glyphs inside a speech bubble that no lettering mask covers (the layout model missed them,
+/// e.g. the middle お of a stacked おおうん) join the hole of the nearest text of that bubble being
+/// erased, so the plate never keeps part of the source. A candidate is a dark 8-connected
+/// component of the bubble interior (mask eroded 4 px past the outline) that no hole covers, lies
+/// within one glyph of the bubble's text, does not touch the interior edge, and is glyph-sized.
+/// Returns the number of components added.
+pub fn cover_bubble_ink(holes: &mut [Hole], layout: &Layout, page: &RgbImage) -> usize {
+    let (pw, ph) = page.dimensions();
+    let mut added = 0;
+    for bub in &layout.bubbles {
+        let text: Vec<usize> = bub
+            .lettering
+            .iter()
+            .copied()
+            .filter(|&i| {
+                layout
+                    .lettering
+                    .get(i)
+                    .is_some_and(|l| l.kind == Kind::Text)
+            })
+            .collect();
+        // (hole index, bbox) of this bubble's texts that are being erased
+        let leads: Vec<(usize, [f32; 4])> = text
+            .iter()
+            .filter_map(|&i| {
+                let k = holes.iter().position(|h| h.lettering == i)?;
+                Some((k, layout.lettering[i].bbox))
+            })
+            .collect();
+        if leads.is_empty() {
+            continue;
+        }
+        let m = &bub.mask;
+        let (w, h) = (m.width, m.height);
+        if w < 16 || h < 16 || m.x + w > pw || m.y + h > ph {
+            continue;
+        }
+        // the bubble's text area (grown by one glyph) and glyph size (column width / line height)
+        let (mut near, mut g) = ([i32::MAX, i32::MAX, i32::MIN, i32::MIN], 0i32);
+        for &i in &text {
+            let b = layout.lettering[i].bbox;
+            let b = [
+                b[0] as i32,
+                b[1] as i32,
+                b[2].ceil() as i32,
+                b[3].ceil() as i32,
+            ];
+            near = [
+                near[0].min(b[0]),
+                near[1].min(b[1]),
+                near[2].max(b[2]),
+                near[3].max(b[3]),
+            ];
+            g = g.max((b[2] - b[0]).min(b[3] - b[1]));
+        }
+        if g < 4 {
+            continue;
+        }
+        let near = [near[0] - g, near[1] - g, near[2] + g, near[3] + g];
+        let mut inside = GrayImage::new(w, h);
+        for (k, &p) in m.pixels.iter().enumerate() {
+            if p != 0 {
+                inside.put_pixel(k as u32 % w, k as u32 / w, Luma([255]));
+            }
+        }
+        let inside = erode(&inside, Norm::LInf, 4);
+        let luma = |x: u32, y: u32| {
+            let p = page.get_pixel(m.x + x, m.y + y).0;
+            (p[0] as u32 * 299 + p[1] as u32 * 587 + p[2] as u32 * 114) / 1000
+        };
+        let mut ls: Vec<u32> = (0..h)
+            .flat_map(|y| (0..w).map(move |x| (x, y)))
+            .filter(|&(x, y)| inside.get_pixel(x, y).0[0] != 0)
+            .map(|(x, y)| luma(x, y))
+            .collect();
+        if ls.len() < 64 {
+            continue;
+        }
+        let mid = ls.len() / 2;
+        let bg = *ls.select_nth_unstable(mid).1;
+        if bg < 160 {
+            continue; // dark or inverted bubble: no "dark ink on a light balloon" rule
+        }
+        let cand = |x: u32, y: u32| {
+            let (px, py) = (m.x + x, m.y + y);
+            inside.get_pixel(x, y).0[0] != 0
+                && luma(x, y) + 60 < bg
+                && (near[0]..near[2]).contains(&(px as i32))
+                && (near[1]..near[3]).contains(&(py as i32))
+                && !holes.iter().any(|hh| hh.mask.get_pixel(px, py).0[0] != 0)
+        };
+        let mut seen = vec![false; (w * h) as usize];
+        let mut adds: Vec<(usize, Vec<(u32, u32)>)> = Vec::new();
+        for y0 in 0..h {
+            for x0 in 0..w {
+                let k0 = (y0 * w + x0) as usize;
+                if seen[k0] || !cand(x0, y0) {
+                    continue;
+                }
+                seen[k0] = true;
+                let (mut stack, mut comp, mut edge) = (vec![(x0, y0)], Vec::new(), false);
+                let mut bb = [x0, y0, x0, y0];
+                while let Some((x, y)) = stack.pop() {
+                    comp.push((x, y));
+                    bb = [bb[0].min(x), bb[1].min(y), bb[2].max(x), bb[3].max(y)];
+                    for (dx, dy) in [
+                        (-1, -1),
+                        (0, -1),
+                        (1, -1),
+                        (-1, 0),
+                        (1, 0),
+                        (-1, 1),
+                        (0, 1),
+                        (1, 1),
+                    ] {
+                        let (nx, ny) = (x as i32 + dx, y as i32 + dy);
+                        if nx < 0 || ny < 0 || nx >= w as i32 || ny >= h as i32 {
+                            edge = true;
+                            continue;
+                        }
+                        let (nx, ny) = (nx as u32, ny as u32);
+                        if inside.get_pixel(nx, ny).0[0] == 0 {
+                            edge = true;
+                            continue;
+                        }
+                        let k = (ny * w + nx) as usize;
+                        if !seen[k] && cand(nx, ny) {
+                            seen[k] = true;
+                            stack.push((nx, ny));
+                        }
+                    }
+                }
+                let side = ((bb[2] - bb[0]).max(bb[3] - bb[1]) + 1) as i32;
+                if edge || comp.len() < 15 || side * 4 < g || side * 5 > g * 8 {
+                    continue;
+                }
+                // nearest erased text of the bubble (distance from the component centre to its box)
+                let (cx, cy) = (
+                    (m.x + (bb[0] + bb[2]) / 2) as f32,
+                    (m.y + (bb[1] + bb[3]) / 2) as f32,
+                );
+                let dist = |b: &[f32; 4]| {
+                    let dx = (b[0] - cx).max(cx - b[2]).max(0.0);
+                    let dy = (b[1] - cy).max(cy - b[3]).max(0.0);
+                    dx * dx + dy * dy
+                };
+                let lead = leads
+                    .iter()
+                    .min_by(|a, b| dist(&a.1).total_cmp(&dist(&b.1)))
+                    .map_or(leads[0].0, |l| l.0);
+                adds.push((lead, comp));
+                added += 1;
+            }
+        }
+        for (k, comp) in adds {
+            let hole = &mut holes[k];
+            let r = hole.rect;
+            let mut u = [
+                r.x as u32,
+                r.y as u32,
+                r.x as u32 + r.width,
+                r.y as u32 + r.height,
+            ];
+            for (x, y) in comp {
+                let (px, py) = (m.x + x, m.y + y);
+                // 5 px: a glyph's anti-aliased edge; 3 px left a grey ghost (p5)
+                let (x1, y1) = (px.saturating_sub(5), py.saturating_sub(5));
+                let (x2, y2) = ((px + 6).min(pw), (py + 6).min(ph));
+                for yy in y1..y2 {
+                    for xx in x1..x2 {
+                        hole.mask.put_pixel(xx, yy, Luma([255]));
+                    }
+                }
+                u = [u[0].min(x1), u[1].min(y1), u[2].max(x2), u[3].max(y2)];
+            }
+            hole.rect = Rect {
+                x: u[0] as i32,
+                y: u[1] as i32,
+                width: u[2] - u[0],
+                height: u[3] - u[1],
+            };
+        }
+    }
+    added
 }
 
 fn boxes_from_mask(mask: &GrayImage) -> Vec<[u32; 4]> {

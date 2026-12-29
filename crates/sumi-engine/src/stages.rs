@@ -124,13 +124,30 @@ impl Letter for SumiLetter {
         let fit = match b.bubble {
             Some(bub) => {
                 let seed = ((x1 + x2) / 2, (y1 + y2) / 2);
+                // E3: a paragraph/lobe of a split balloon letters inside its own room
+                let room = b
+                    .room
+                    .as_ref()
+                    .map(|r| {
+                        let rb = r.bbox();
+                        let m = ((rb[2] - rb[0]).min(rb[3] - rb[1]) as f32 * 0.05).round();
+                        r.inset(m.max(2.0) as i32)
+                    })
+                    .filter(|r| r.rows.iter().any(Option::is_some));
+                let clip = |s: Shape| match &room {
+                    Some(r) => s.intersect(r),
+                    None => Some(s),
+                };
                 let traced = Shape::from_bubble(clean, bub, seed)
+                    .and_then(clip)
                     .and_then(|s| typeset_shape(page, &s, "traced", text, &self.font, &style));
                 match traced.or_else(|| {
-                    typeset_shape(page, &Shape::ellipse(bub), "oval", text, &self.font, &style)
+                    clip(Shape::ellipse(bub))
+                        .and_then(|s| typeset_shape(page, &s, "oval", text, &self.font, &style))
                 }) {
                     Some(v) => v,
                     None => {
+                        let bub = room.as_ref().map_or(bub, Shape::bbox);
                         let (bw, bh) = ((bub[2] - bub[0]) as f32, (bub[3] - bub[1]) as f32);
                         let inset = [
                             bub[0] + (0.05 * bw) as i32,

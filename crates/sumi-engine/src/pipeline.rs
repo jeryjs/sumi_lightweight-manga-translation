@@ -4,7 +4,7 @@
 //! (`plate` erases, `text`/`sfx` letters; compose in `seq` order), then `done`.
 //! The engine renders everything (D5); patches carry pixels, the server encodes them.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
@@ -15,9 +15,10 @@ use image::{RgbImage, imageops};
 use serde::Serialize;
 use sumi_koharu::koharu_layout_highres::{Kind as LKind, Layout};
 use sumi_letter::RgbImage as LImage;
+use sumi_letter::shape::Shape;
 use sumi_text::blocks::has_japanese;
 
-use crate::inpaint::{Hole, holes};
+use crate::inpaint::{Hole, cover_bubble_ink, holes};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -75,9 +76,17 @@ pub struct Block {
     pub bbox: [i32; 4],
     #[serde(skip)]
     pub bubble: Option<[i32; 4]>,
-    /// index into the layout's lettering
+    /// index into the layout's lettering (the first of `parts`)
     #[serde(skip)]
     pub lettering: usize,
+    /// (lettering index, bbox) of every lettering this block covers, in reading order: one for
+    /// free text and SFX, all of a bubble's text letterings for a grouped bubble (E3)
+    #[serde(skip)]
+    pub parts: Vec<(usize, [i32; 4])>,
+    /// E3: this unit's room in a balloon split into several units (Koharu `rooms`, as row spans);
+    /// None = letter into the whole bubble
+    #[serde(skip)]
+    pub room: Option<Shape>,
     /// SFX text came from the romaji fallback (no lexicon/LLM meaning)
     #[serde(skip)]
     pub sfx_fallback: bool,
@@ -369,10 +378,107 @@ pub fn blocks_from(layout: &Layout) -> Vec<Block> {
                 bbox,
                 bubble,
                 lettering: i,
+                parts: vec![(i, bbox)],
+                room: bubble
+                    .and(l.room.as_ref())
+                    .and_then(sumi_koharu::raster::row_spans)
+                    .map(|(y0, rows)| Shape { y0, rows }),
                 sfx_fallback: false,
             }
         })
         .collect()
+}
+
+fn union4(a: [i32; 4], b: [i32; 4]) -> [i32; 4] {
+    [
+        a[0].min(b[0]),
+        a[1].min(b[1]),
+        a[2].max(b[2]),
+        a[3].max(b[3]),
+    ]
+}
+
+/// Text letterings of one balloon are columns of one paragraph when they share at least half
+/// the shorter one's height (side by side); stacked or offset texts are separate lines or lobes.
+fn same_paragraph(a: [i32; 4], b: [i32; 4]) -> bool {
+    let overlap = a[3].min(b[3]) - a[1].max(b[1]);
+    overlap * 2 >= (a[3] - a[1]).min(b[3] - b[1])
+}
+
+/// E3: one unit per paragraph of a speech bubble. `bubbles` = each bubble's lettering indices in
+/// reading order (Koharu's `Bubble::lettering`). Consecutive text letterings that are columns of
+/// one paragraph become one block (OCR'd per part, translated once, erased and lettered as a
+/// unit). A balloon holding several units (conjoined lobes, stacked remarks) keeps each unit's
+/// room so it is lettered there, not across the whole balloon; a balloon with one unit letters
+/// into the whole bubble as before. Free text and SFX stay one block per lettering. `blocks` =
+/// [`blocks_from`] output; a merged block takes its first member's slot, ids are renumbered.
+pub fn group_bubbles(blocks: Vec<Block>, bubbles: &[Vec<usize>]) -> Vec<Block> {
+    // lettering -> (bubble, unit, rank in reading order)
+    let mut owner: Vec<Option<(usize, usize, usize)>> = vec![None; blocks.len()];
+    let mut units_in = vec![0usize; bubbles.len()];
+    for (bi, members) in bubbles.iter().enumerate() {
+        let mut units: Vec<Vec<usize>> = Vec::new();
+        for &i in members {
+            if !blocks
+                .get(i)
+                .is_some_and(|b| b.kind != BlockKind::Sfx && b.bubble.is_some())
+            {
+                continue;
+            }
+            match units.last_mut() {
+                Some(u)
+                    if u.iter()
+                        .any(|&j| same_paragraph(blocks[j].bbox, blocks[i].bbox)) =>
+                {
+                    u.push(i)
+                }
+                _ => units.push(vec![i]),
+            }
+        }
+        units_in[bi] = units.len();
+        for (ui, u) in units.iter().enumerate() {
+            for (rank, &i) in u.iter().enumerate() {
+                owner[i] = Some((bi, ui, rank));
+            }
+        }
+    }
+    let rank = |l: usize| owner.get(l).copied().flatten().map_or(0, |o| o.2);
+    let mut out: Vec<Block> = Vec::with_capacity(blocks.len());
+    let mut keep_room = Vec::with_capacity(blocks.len());
+    let mut slot: HashMap<(usize, usize), usize> = HashMap::new();
+    for b in blocks {
+        let Some((bi, ui, _)) = owner.get(b.lettering).copied().flatten() else {
+            keep_room.push(false);
+            out.push(b);
+            continue;
+        };
+        match slot.get(&(bi, ui)) {
+            Some(&k) => {
+                let g = &mut out[k];
+                g.parts.extend(b.parts);
+                g.bbox = union4(g.bbox, b.bbox);
+                g.room = match (g.room.take(), b.room) {
+                    (Some(x), Some(y)) => Some(x.union(&y)),
+                    _ => None,
+                };
+            }
+            None => {
+                slot.insert((bi, ui), out.len());
+                keep_room.push(units_in[bi] > 1);
+                out.push(b);
+            }
+        }
+    }
+    for ((id, b), keep) in out.iter_mut().enumerate().zip(keep_room) {
+        b.id = id;
+        b.parts.sort_by_key(|p| rank(p.0));
+        b.lettering = b.parts[0].0;
+        b.rect = xywh(b.bbox);
+        if !keep {
+            b.room = None;
+        }
+    }
+    out
 }
 
 /// Dialogue + SFX translations as (block index, text); runs on the translate thread.
@@ -485,7 +591,8 @@ impl Engine {
         for (k, v) in self.detect.split() {
             timings.insert(k, v);
         }
-        let mut blocks = blocks_from(&layout);
+        let bubbles: Vec<Vec<usize>> = layout.bubbles.iter().map(|b| b.lettering.clone()).collect();
+        let mut blocks = group_bubbles(blocks_from(&layout), &bubbles);
         emit(Event::Blocks(blocks.clone()));
 
         cancel.check()?;
@@ -494,10 +601,23 @@ impl Engine {
             let t = Instant::now();
             let margin = self.ocr.margin();
             let (pw, ph) = (page.width() as usize, page.height() as usize);
+            // a grouped bubble is read per part (one column/line each) and joined in reading order
+            let sep = if matches!(opts.source_lang.as_str(), "ja" | "zh") {
+                ""
+            } else {
+                " "
+            };
             for b in &mut blocks {
-                cancel.check()?;
-                let c = crop(page, grow(b.bbox, margin, pw, ph));
-                b.source = Some(self.ocr.read(&c)?.trim().to_string());
+                let mut texts = Vec::with_capacity(b.parts.len());
+                for &(_, bb) in &b.parts {
+                    cancel.check()?;
+                    let c = crop(page, grow(bb, margin, pw, ph));
+                    let t = self.ocr.read(&c)?.trim().to_string();
+                    if b.parts.len() == 1 || wanted(&opts.source_lang, &t) {
+                        texts.push(t);
+                    }
+                }
+                b.source = Some(texts.join(sep));
             }
             timings.insert("ocr", ms(t));
             emit(Event::Blocks(blocks.clone()));
@@ -524,7 +644,7 @@ impl Engine {
         let cand: Vec<usize> = dialogue
             .iter()
             .chain(&sfx_idx)
-            .map(|&i| blocks[i].lettering)
+            .flat_map(|&i| blocks[i].parts.iter().map(|p| p.0))
             .collect();
         let do_inp = do_tr && opts.has(Stage::Inpaint) && !cand.is_empty();
         let mut inpainted = None;
@@ -551,7 +671,8 @@ impl Engine {
                 });
                 let ires = do_inp.then(|| {
                     let t = Instant::now();
-                    let hs = holes(&layout, &cand);
+                    let mut hs = holes(&layout, &cand);
+                    cover_bubble_ink(&mut hs, &layout, page);
                     let r = inp.inpaint(page, &hs).map(|c| (c, hs));
                     (r, ms(t))
                 });
@@ -635,31 +756,37 @@ impl Finisher {
         let mut plate = page.clone();
         if let Some((clean, hs)) = inpainted {
             self.stage = Some(Stage::Inpaint);
-            let keep: HashSet<usize> = blocks
-                .iter()
-                .filter(|b| {
-                    b.translation.is_some() && (b.kind != BlockKind::Sfx || opts.has(Stage::Sfx))
-                })
-                .map(|b| b.lettering)
-                .collect();
-            let kept: Vec<&Hole> = hs.iter().filter(|h| keep.contains(&h.lettering)).collect();
-            for hole in &kept {
-                let r = hole.rect;
-                let (x0, y0) = (r.x as u32, r.y as u32);
-                for y in y0..y0 + r.height {
-                    for x in x0..x0 + r.width {
-                        if hole.mask.get_pixel(x, y).0[0] != 0 {
-                            plate.put_pixel(x, y, *clean.get_pixel(x, y));
+            // one plate patch per kept block: a grouped bubble's holes share one patch (E3)
+            let by_l: HashMap<usize, &Hole> = hs.iter().map(|h| (h.lettering, h)).collect();
+            let mut rects = Vec::new();
+            for b in blocks.iter().filter(|b| {
+                b.translation.is_some() && (b.kind != BlockKind::Sfx || opts.has(Stage::Sfx))
+            }) {
+                let mut u: Option<[i32; 4]> = None;
+                for hole in b.parts.iter().filter_map(|p| by_l.get(&p.0)) {
+                    let r = hole.rect;
+                    let (x0, y0) = (r.x as u32, r.y as u32);
+                    for y in y0..y0 + r.height {
+                        for x in x0..x0 + r.width {
+                            if hole.mask.get_pixel(x, y).0[0] != 0 {
+                                plate.put_pixel(x, y, *clean.get_pixel(x, y));
+                            }
                         }
                     }
+                    let hb = [r.x, r.y, r.x + r.width as i32, r.y + r.height as i32];
+                    u = Some(u.map_or(hb, |a| union4(a, hb)));
                 }
+                rects.extend(u);
             }
-            for hole in kept {
-                let r = hole.rect;
-                let b = [r.x, r.y, r.x + r.width as i32, r.y + r.height as i32];
+            for b in rects {
                 emit(Event::Patch(Patch {
                     seq,
-                    rect: [r.x as u32, r.y as u32, r.width, r.height],
+                    rect: [
+                        b[0] as u32,
+                        b[1] as u32,
+                        (b[2] - b[0]) as u32,
+                        (b[3] - b[1]) as u32,
+                    ],
                     layer: Layer::Plate,
                     image: crop(&plate, b),
                 }));
@@ -789,6 +916,59 @@ mod tests {
         let snap = before.crop(win[0], win[1], win[2], win[3]);
         assert_eq!(changed(&snap, &after, win), Some([4, 3, 8, 7]));
         assert_eq!(changed(&snap, &before, win), None);
+    }
+
+    fn blk(i: usize, kind: BlockKind, bbox: [i32; 4], bubble: Option<[i32; 4]>) -> Block {
+        Block {
+            id: i,
+            kind,
+            rect: xywh(bbox),
+            source: None,
+            translation: None,
+            bbox,
+            bubble,
+            lettering: i,
+            parts: vec![(i, bbox)],
+            room: bubble.map(|_| Shape::rect(bbox)),
+            sfx_fallback: false,
+        }
+    }
+
+    #[test]
+    fn bubble_columns_merge_and_lobes_keep_their_rooms() {
+        let a = Some([100, 0, 400, 600]);
+        let b = Some([500, 0, 600, 100]);
+        let blocks = vec![
+            blk(0, BlockKind::Dialogue, [300, 10, 350, 200], a), // right column
+            blk(1, BlockKind::Dialogue, [150, 20, 200, 250], a), // left column, same paragraph
+            blk(2, BlockKind::Caption, [0, 400, 50, 500], None), // free text
+            blk(3, BlockKind::Sfx, [220, 100, 260, 140], a),     // SFX inside the bubble
+            blk(4, BlockKind::Dialogue, [520, 10, 560, 90], b),  // single-text bubble
+            blk(5, BlockKind::Dialogue, [200, 400, 260, 550], a), // lower lobe of bubble A
+        ];
+        // bubble A reads left column first: parts follow the bubble's reading order
+        let g = group_bubbles(blocks, &[vec![1, 0, 3, 5], vec![4]]);
+        assert_eq!(g.iter().map(|b| b.id).collect::<Vec<_>>(), [0, 1, 2, 3, 4]);
+        let parts: Vec<Vec<usize>> = g
+            .iter()
+            .map(|b| b.parts.iter().map(|p| p.0).collect())
+            .collect();
+        assert_eq!(parts, [vec![1, 0], vec![2], vec![3], vec![4], vec![5]]);
+        assert_eq!(g[0].lettering, 1);
+        assert_eq!(g[0].bbox, [150, 10, 350, 250]);
+        assert_eq!(g[0].rect, [150, 10, 200, 240]);
+        // bubble A has two units: each keeps its room (the columns' rooms joined)
+        assert_eq!(
+            g[0].room.as_ref().map(Shape::bbox),
+            Some([150, 10, 350, 250])
+        );
+        assert_eq!(
+            g[4].room.as_ref().map(Shape::bbox),
+            Some([200, 400, 260, 550])
+        );
+        // one-unit bubble, free text and SFX letter as before
+        assert!(g[1].room.is_none() && g[2].room.is_none() && g[3].room.is_none());
+        assert_eq!(g[2].kind, BlockKind::Sfx);
     }
 
     #[test]

@@ -168,6 +168,61 @@ impl Shape {
         b
     }
 
+    /// Rows usable in both shapes, each the overlap of the two spans; `None` when nothing is left.
+    pub fn intersect(&self, o: &Self) -> Option<Self> {
+        let y0 = self.y0.max(o.y0);
+        let y1 = (self.y0 + self.rows.len() as i32).min(o.y0 + o.rows.len() as i32);
+        let rows: Vec<_> = (y0..y1)
+            .map(|y| {
+                let a = self.rows[(y - self.y0) as usize]?;
+                let b = o.rows[(y - o.y0) as usize]?;
+                let (l, r) = (a.0.max(b.0), a.1.min(b.1));
+                (r > l).then_some((l, r))
+            })
+            .collect();
+        rows.iter()
+            .any(Option::is_some)
+            .then_some(Self { y0, rows })
+    }
+
+    /// Per row, the span covering both shapes' spans (adjacent rooms of one balloon).
+    pub fn union(&self, o: &Self) -> Self {
+        let y0 = self.y0.min(o.y0);
+        let y1 = (self.y0 + self.rows.len() as i32).max(o.y0 + o.rows.len() as i32);
+        let at = |s: &Self, y: i32| {
+            usize::try_from(y - s.y0)
+                .ok()
+                .and_then(|i| s.rows.get(i).copied().flatten())
+        };
+        let rows = (y0..y1)
+            .map(|y| match (at(self, y), at(o, y)) {
+                (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.max(b.1))),
+                (a, b) => a.or(b),
+            })
+            .collect();
+        Self { y0, rows }
+    }
+
+    /// Eroded by a square of radius `r` (the traced interior's edge-margin rule).
+    pub fn inset(&self, r: i32) -> Self {
+        let h = self.rows.len() as i32;
+        let rows = (0..h)
+            .map(|i| {
+                if i < r || i >= h - r {
+                    return None;
+                }
+                let (mut l, mut rr) = (i32::MIN, i32::MAX);
+                for j in (i - r)..=(i + r) {
+                    let (a, b) = self.rows[j as usize]?;
+                    l = l.max(a);
+                    rr = rr.min(b);
+                }
+                (rr - l > 2 * r).then_some((l + r, rr - r))
+            })
+            .collect();
+        Self { y0: self.y0, rows }
+    }
+
     /// Horizontal span shared by every row in `[top, top + lh)`.
     fn band(&self, top: f32, lh: f32) -> Option<(i32, i32)> {
         let a = top.floor() as i32 - self.y0;
@@ -275,7 +330,16 @@ fn layout(
     let max_n = (((last - first + 1) as f32) / lh).floor() as usize;
     let cap = if hyph { max_n } else { max_n.min(words.len()) };
     for n in 1..=cap {
-        for shift in [0.0, -0.5, 0.5, -1.0, 1.0] {
+        // centre first; further shifts only when no near-centre position fits, so lines can
+        // sit in one lobe of a multi-lobed balloon instead of shrinking onto its neck (E3)
+        let slack = ((last - first + 1) as f32 / lh - n as f32) / 2.0;
+        let mut shifts = vec![0.0, -0.5, 0.5, -1.0, 1.0];
+        let mut s = 1.5;
+        while s <= slack {
+            shifts.extend([-s, s]);
+            s += 0.5;
+        }
+        for shift in shifts {
             let top = cy - n as f32 * lh / 2.0 + shift * lh;
             let Some(bands) = (0..n)
                 .map(|i| shape.band(top + i as f32 * lh, lh))
@@ -428,6 +492,39 @@ mod tests {
         // short words and apostrophe words never break
         assert!(split_word("CAN'T", &font, 8.0, (0, 5)).is_none());
         assert!(split_word("THEN.", &font, 8.0, (0, 5)).is_none());
+    }
+
+    #[test]
+    fn room_ops_union_intersect_inset() {
+        let a = Shape {
+            y0: 0,
+            rows: vec![Some((0, 10)); 4],
+        };
+        let b = Shape {
+            y0: 2,
+            rows: vec![Some((5, 20)); 4],
+        };
+        let u = a.union(&b);
+        assert_eq!((u.y0, u.rows.len()), (0, 6));
+        assert_eq!(u.rows[0], Some((0, 10)));
+        assert_eq!(u.rows[2], Some((0, 20)));
+        assert_eq!(u.rows[5], Some((5, 20)));
+        let i = a.intersect(&b).unwrap();
+        assert_eq!((i.y0, i.rows.clone()), (2, vec![Some((5, 10)); 2]));
+        assert!(
+            a.intersect(&Shape {
+                y0: 9,
+                rows: vec![Some((0, 9))]
+            })
+            .is_none()
+        );
+        let s = Shape {
+            y0: 0,
+            rows: vec![Some((0, 20)); 9],
+        }
+        .inset(2);
+        assert_eq!(s.rows[1], None);
+        assert_eq!(s.rows[4], Some((2, 18)));
     }
 
     #[test]

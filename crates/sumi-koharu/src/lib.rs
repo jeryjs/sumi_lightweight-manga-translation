@@ -10,6 +10,7 @@
 
 pub mod koharu_layout_highres;
 pub mod koharu_leptonica;
+pub mod raster;
 mod rect;
 mod stages;
 
