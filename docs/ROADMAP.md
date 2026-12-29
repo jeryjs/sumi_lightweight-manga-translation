@@ -90,3 +90,12 @@
 - R3 Reliable proactive signal that a source's images can't be server-fetched.
 - R4 Streaming patch granularity vs mobile bandwidth.
 - ~~R5 Yakuyomi license~~ – resolved: GPL-3.0, ideas only (P0d).
+
+## P4c Graceful transitions (owner request 2026-12-29; queued after P4b)
+- Problem: toggling translate/original re-runs setImage → view reload → brief black frame.
+- Fix (keep it simple, no per-frame work): keep the old image visible as a snapshot ImageView over the holder, set the new
+  image underneath, then fade the snapshot out (alpha 1→0, ~150 ms, ViewPropertyAnimator + withLayer() so it runs on the
+  RenderThread as one GPU-composited layer). No bitmap blending in code, no Compose in the reader.
+- Same rule for P5 streaming: each bubble patch fades in on the overlay view (alpha on the patch, ~120 ms), never a page reload.
+- Respect system "remove animations" (ValueAnimator.areAnimatorsEnabled() → instant swap).
+- Gate: no dropped frames on a low-end device (adb shell dumpsys gfxinfo <pkg> framestats); if a fade janks, drop to instant swap.
