@@ -11,3 +11,4 @@
 # os cruft
 .DS_Store
 Thumbs.db
+/sumi-server-data/
