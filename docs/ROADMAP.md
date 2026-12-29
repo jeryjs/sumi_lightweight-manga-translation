@@ -88,6 +88,10 @@
     shared by every sheet, so misses, merges, splits and false positives stand out across models at a glance.
     Philosophy: real-use, hand-curated, gritty benchmark - not one-shot leaderboard numbers.
   - Gate use: every model/engine change reports bench deltas per tag before it is accepted.
+- Planned (low priority): C1 custom translation instructions - free-text user instructions (e.g. "keep -chan/-san
+  honorifics") in Translation settings (global + per series), sent as an optional protocol field; applied only by
+  backends/models that support prompting (LLM/GGUF translators); /v1/info advertises support so the UI hides it elsewhere.
+  Fume and Opus ignore it.
 - Later (owner): Language sprint - test es, ko, ru, pt, fr (ExHentai non-H galleries + language filters) and implement proper
   support (OCR routing, fonts, prompts). Not started.
 - Done: P6 (Tachi sumi-translation e8e8ece3da, 86567e9341): background translation queue + worker, download hook via

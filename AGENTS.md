@@ -17,7 +17,7 @@ for the **translation connector** in the owner's TachiyomiSY fork. Read in this 
   decision looks like wasted effort – that is explicitly requested.
 - **No technical debt.** No "temporary" hack without a removal task in `docs/ROADMAP.md`.
 - **Never claim something is verified unless it was run.** Mark unverified items as such.
-- Scratch work (clones, spikes, temp scripts) goes in `%TEMP%/sumi-research/`, never in the repos.
+- Scratch work (clones, spikes, temp scripts) goes in `./.research/`, never in the repos.
 - The CLI (`cli/`) is a working, published tool. Its maintainer skill is
   `.pi/skills/sumi-maintainer/SKILL.md`; refactors must keep outputs byte-identical.
 - Shell quirk on this machine: commands run through an `eval` wrapper – avoid `${PIPESTATUS[..]}` and

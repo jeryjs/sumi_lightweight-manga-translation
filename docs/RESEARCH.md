@@ -33,7 +33,7 @@
 - No page-processing plugin API in Komikku, Kotatsu (archived), Suwayomi, Aidoku, Paperback, Mangayomi.
 - Transport notes: okhttp-sse is experimental, no auto-reconnect → implement backoff + Last-Event-ID ourselves.
   nginx needs proxy_buffering off + long read timeout; Cloudflare needs no-transform + keepalive; Tailscale fine.
-- Scratch copies: %TEMP%/sumi-research/p0d/.
+- Scratch copies: ./.research/p0d/.
 
 ## P0b compression vs OCR (2026-12-28, run; 3 low-res samples, 45 regions – weak statistics)
 - Pipeline is deterministic (same bytes → identical boxes/text), so differences are real.
@@ -48,7 +48,7 @@
 - Download (rendered output, not re-OCR'd): WebP q80 = 12.4% of PNG (PSNR 38.8), q90 = 16.7% (43.7).
 - Not yet checked: full-res real pages (ExHentai), Android encoder behaviour, visual check of outputs.
 - Side finding: transient LaMa OOM at 902x1280 under parallel GPU load → engine needs GPU admission control.
-- Artifacts: %TEMP%/sumi-research/p0b-compression/.
+- Artifacts: ./.research/p0b-compression/.
 
 ## P0a Koharu as a library (2026-12-28, run on RTX 5070 Ti Laptop, CUDA, Koharu @3983cf81)
 - **Gate passed.** Library crates build + run headless outside Koharu's workspace. No Tauri/CEF in the library graph
@@ -73,7 +73,7 @@
 - Licenses: crates MIT/Apache (pipeline + BSD-3 Telea, leptonica + BSD-2). Models used: layout apache-2.0, Hayai OCR
   apache-2.0, lama-manga MIT, yuzumarker MIT. Avoid Qwen-Image (research-only), Ideogram (non-commercial).
   **Fonts dataset mayocream/fonts has no license metadata** and defaults include commercial/freeware faces → risk.
-- Artifacts: %TEMP%/sumi-research/p0a-koharu-lib/spike (bins `direct`, `pipeline_run`).
+- Artifacts: ./.research/p0a-koharu-lib/spike (bins `direct`, `pipeline_run`).
 
 ## P1a Koharu reuse mechanics (2026-12-28, prototype run)
 - Only the `Pipeline` facade is public; all stage fns are private/pub(super)/pub(crate) (0 pub fns in stages).
@@ -81,7 +81,7 @@
   redraw, simplify, free; ENTANGLED (Session/Task/Renderer::get) – stage entry points, read/write, placement mod/size,
   translate/*. room.rs and kernel.rs need `&Project`, which can only come from a SQLite-backed Session.
 - Prototype: visibility-only patch (7 files, +31/−22) on a copy made the inpaint quality stack callable with images/rects;
-  all 7 checks passed. Artifacts: %TEMP%/sumi-research/p1a-koharu-entangle/ (koharu-pipeline-algorithms.patch, proto/).
+  all 7 checks passed. Artifacts: ./.research/p1a-koharu-entangle/ (koharu-pipeline-algorithms.patch, proto/).
 - Upstream: #904/#1476 (headless/server) closed "not planned" 2026-12-03. Focused pipeline PRs merge fast (#1651, #1929).
   CONTRIBUTING: a human must author/own PRs (no autonomous PRs) → Jery submits.
   Runtime PR (store root + skip llama/diffusion; store/mod.rs:20-29, packages/mod.rs:50-88, lib.rs:32-63, ~60-100 LOC) = plausible.
@@ -100,12 +100,12 @@
 - One process can't comfortably hold ORT + libtorch: Sumi's ORT arena hit 11.4/12 GB and OOM'd LaMa at 1110x1600.
 - Unique Sumi value: painted-SFX lettering + lexicon (sfx.rs), bubble-shape lettering (typeset.rs/shape.rs),
   reading order (blocks.rs), Fume offline JP→EN (ORT-only), page-context prompts.
-- Artifacts: %TEMP%/sumi-research/p1b-cli-map/ (sheets/, analysis*.txt).
+- Artifacts: ./.research/p1b-cli-map/ (sheets/, analysis*.txt).
 
 ## P0b2 full-res compression (2026-12-28, run; Yotsuba to! from m52 + labelled substitutes)
 - WebP 95 recommended as the single shared value. WebP 80: lost SFX (Sailor Moon 4/6 kept), matched CER 0.0152 (2.3x q95),
   softer lettering edges, and with passthrough-if-larger only ~6% (device pages 2.8%) more upload savings than q95.
-- Full report: %TEMP%/sumi-research/p0b2/REPORT.md.
+- Full report: ./.research/p0b2/REPORT.md.
 
 ## P1e model scout (2026-12-28; smoke tests CPU only, vs Koharu pseudo-GT, weak statistics)
 - Keep as baseline: koharu-layout-highres (ONNX port erdeneetemp, 175 MB), Hayai v2.7 (ONNX export: int8 268 MB),
@@ -118,7 +118,7 @@
 - Watch: hayai-ocr-v2.8 (bad-rc), koharu-layout-3-rc (DINOv3 licence, text+SFX only).
 - Avoid (licence): Sugoi, NLLB-distilled, Sakura/GalTransl, PLaMo (conditions), AGPL YOLO layout models.
 - Licence metadata missing (bases MIT/Apache): Fume, Hayai ONNX export.
-- Report: %TEMP%/sumi-research/p1e-model-scout/REPORT.md.
+- Report: ./.research/p1e-model-scout/REPORT.md.
 
 ## P1d ORT vs libtorch (2026-12-28, run, 15 pages, GPU idle checked)
 - ORT CUDA (Rust ort rc.15) matches Koharu: layout 98.3% recall / IoU 0.92; Hayai v2.7 ONNX **FP32** 97.4% exact, CER 0.007
@@ -131,7 +131,7 @@
   cli's erdeneetemp export is ~4x slower (launch-bound). conv search = heuristic; CUDA EP memory limit ~1500 MB.
 - koharu-ml layout types compile torch-free (7 files + koharu-leptonica); feature-split patch possible.
 - Hayai ONNX export has no licence tag → prefer re-exporting from the Apache-2.0 safetensors.
-- Artifacts: %TEMP%/sumi-research/p1d-ort/.
+- Artifacts: ./.research/p1d-ort/.
 
 ## P1c lettering placement, Koharu vs Sumi (2026-12-28, run, same English text both sides)
 ### Verdict
@@ -210,7 +210,7 @@ Follow-ups: lock OCR policy (charspot-base default vs Hayai dialogue), drop font
 - **Fume (offline) clearly benefits:** previous-page source fits its 256-token encoder window (180/180 lines, max 119
   tokens); checks 55.9% → 63.2% (+7.4pp, deterministic) for +0.08 s/page. fume.rs needs a context parameter.
 - Chapter boundary not really exercised (boundary pages were empty) – unverified.
-- Report: %TEMP%/sumi-research/p1g-context/ (REPORT.md, results/).
+- Report: ./.research/p1g-context/ (REPORT.md, results/).
 
 ## I3 engine corpus (2026-12-28, run, 15 pages, --backend local)
 - 0 failures; median 1585 ms/page; peak VRAM 7135 MiB (caps total 5.6 GB; Fume uncapped). Stage medians: detect 412,
@@ -225,7 +225,7 @@ Follow-ups: lock OCR policy (charspot-base default vs Hayai dialogue), drop font
   charspot base/small ~23–24% / 0% (vocab lacks 17% of zh chars) → charspot is ja-only.
 - Crops need the CLI's 4 px margin (0 px changed 11–22 of 58 strings).
 - Opus zh→en: frequent name/idiom errors, no context → offline fallback only; LLM default when configured.
-- Report: %TEMP%/sumi-research/r3-pre/REPORT.md.
+- Report: ./.research/r3-pre/REPORT.md.
 
 ## I3b engine latency (2026-12-28, run, 15 pages, GPU idle)
 | Run | Median ms | p90 | First page | Pages/s | Inpaint med | Peak VRAM MiB |
@@ -236,7 +236,7 @@ Follow-ups: lock OCR policy (charspot-base default vs Hayai dialogue), drop font
 | **final: whole-page 4 GiB + translate∥inpaint + warm-up** | **866** | **1077** | **1199** | **1.14** | 345 | 9679 |
 - Whole-page below a 2560 MiB arena OOMs (int8 fallback catches it). Fume cap (1024 MiB) showed no effect – unverified.
 - SFX now fires (8/9 corpus SFX), via kana→romaji fallback when the lexicon misses; quality of that fallback is weak.
-- Artifacts: %TEMP%/sumi-research/i3b/.
+- Artifacts: ./.research/i3b/.
 
 ## X1 on-device Android feasibility (2026-12-29, run on M52 = SD778G, 7.5 GB; CPU EP, 3 low-res sample pages)
 - sumi-engine + sumi-server cross-compile for aarch64-linux-android (NDK 29, vcvars64 for host build scripts) after
@@ -247,9 +247,9 @@ Follow-ups: lock OCR policy (charspot-base default vs Hayai dialogue), drop font
 - Works: charspot-v2-small 0.1-0.25 s/crop; inpaint Liiesl int8 8-13 s/page, ogkalu 13.5 s, hayai-inpaint-nano 0.9 s/512 window.
 - Best path if pursued: sumi-server in-process on loopback via a small crates/sumi-android shim; connector unchanged
   (just an "on-device" endpoint). First needs a phone-sized layout model (<~2 GB RSS), e.g. rfdetr-seg-1152 / fp16 variants.
-- Artifacts: %TEMP%/sumi-research/x1; device /data/local/tmp/x1.
+- Artifacts: ./.research/x1; device /data/local/tmp/x1.
 
-## L1 how LemonMTL / Yakuyomi run on phones (2026-12-29, code read; report %TEMP%/sumi-research/L1/REPORT.md)
+## L1 how LemonMTL / Yakuyomi run on phones (2026-12-29, code read; report ./.research/L1/REPORT.md)
 - Both: CPU-only, small mostly-quantized models, warm engine, page pipelining. Yakuyomi (GPL, ideas only): DBNet@1024 NCNN
   fp16, 0.79 s detect + 1.25 s OCR/page on SD 8 Gen 3, 1.9-2.1 GB peak. LemonMTL (Apache): 37 MB default model set,
   layout RF-DETR 528 TFLite tiled (whole page + <=6 tiles), AnimeText YOLO12N default.
@@ -261,7 +261,7 @@ Follow-ups: lock OCR policy (charspot-base default vs Hayai dialogue), drop font
   (DINOv3 licence, ~720 MB), meangrinch comic-layout (non-commercial), speech-bubble YOLO11n (CC-BY-NC).
 - Licence discrepancy: LemonMTL's layout model table says AGPL, HF tag says Apache - verify before use.
 
-## HF-SCOUT fresh models (2026-12-29, CPU smoke tests on 3 samples; report %TEMP%/sumi-research/hf-scout/)
+## HF-SCOUT fresh models (2026-12-29, CPU smoke tests on 3 samples; report ./.research/hf-scout/)
 - Layout: perennialtech/koharu-layout-3-onnx (fp16 ~760 MB, GPU only; claims text recall 98.1%, SFX 91.1%) = likely quality
   leap, unmeasured -> X2. moji-detect-deimv2 (most SFX, 612 ms CPU, 728 MB RSS), moji-detect-rfdetr (354 ms, 608 MB),
   LGLayout (42 MB, 67 ms, 206 MB; no text-in-bubble boxes), ogkalu v4-s int8 (11 MB, 115 ms, 271 MB).
@@ -273,4 +273,4 @@ Follow-ups: lock OCR policy (charspot-base default vs Hayai dialogue), drop font
 - VLM: PaddleOCR-VL-1.8-manga GGUF, DT-OCR-1.0, Falcon-OCR (GPU class); tiny OCRia-nano / Caspian-OCR-Mini (unproven on manga).
 
 ## Scratch clones
-`%TEMP%/sumi-research/`: `koharu`, `Yakuyomi` (with `mihon` remote), `yakuyomi-engine`.
+`./.research/`: `koharu`, `Yakuyomi` (with `mihon` remote), `yakuyomi-engine`.
