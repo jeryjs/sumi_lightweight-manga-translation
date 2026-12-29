@@ -21,8 +21,8 @@ use clap::{Args, Parser, Subcommand};
 use sumi::config::{self, Config};
 use sumi::engine::{BatchEvent, EngineHost, PageInfo, PipelineOptions, default_out_dir};
 use sumi::models;
-use sumi::runtime::{DevicePref, project_root};
 use sumi::server::{self, ServeOptions};
+use sumi_runtime::runtime::{DevicePref, project_root};
 
 mod tui;
 
@@ -136,7 +136,7 @@ struct PipelineArgs {
     #[arg(long)]
     no_uppercase: bool,
 
-    /// also write debug images: detector boxes, inpaint mask, clean plate
+    /// also write the clean plate (`<stem>-03-clean.png`)
     /// (default: `[output].debug` from sumi.toml, else off)
     #[arg(long)]
     debug: bool,
@@ -188,7 +188,7 @@ fn main() -> ExitCode {
 
 fn load(opts: &PipelineOptions, pref: DevicePref) -> Result<EngineHost> {
     anyhow::ensure!(
-        sumi::runtime::ort_dll_path().is_some(),
+        sumi_runtime::runtime::ort_dll_path().is_some(),
         "ONNX Runtime not found: put onnxruntime.dll next to sumi.exe (or in runtime/ort/)"
     );
     let miss = models::missing_required(opts);
@@ -341,7 +341,7 @@ fn print_page(name: &str, info: &PageInfo, dt: f64) -> Result<()> {
 }
 
 fn doctor(cfg: &Config) -> Result<()> {
-    let p = sumi::hardware::profile();
+    let p = sumi_runtime::hardware::profile();
     let root = project_root();
     let ok = |b: bool| if b { "ok" } else { "MISSING" };
     println!("sumi {}", env!("CARGO_PKG_VERSION"));
@@ -385,6 +385,9 @@ fn doctor(cfg: &Config) -> Result<()> {
             m.need.label()
         );
     }
-    println!("ort        {}", ok(sumi::runtime::ort_dll_path().is_some()));
+    println!(
+        "ort        {}",
+        ok(sumi_runtime::runtime::ort_dll_path().is_some())
+    );
     Ok(())
 }

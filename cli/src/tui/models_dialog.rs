@@ -110,8 +110,8 @@ pub fn tail(s: &str, max: usize) -> String {
 impl App {
     pub fn refresh_models(&mut self) {
         self.models = models::status(&self.opts);
-        self.ort = sumi::runtime::ort_dll_path();
-        self.cuda = sumi::runtime::cuda_runtime_present();
+        self.ort = sumi_runtime::runtime::ort_dll_path();
+        self.cuda = sumi_runtime::runtime::cuda_runtime_present();
     }
 
     /// Why translation can't start right now (missing runtime / needed models), if anything.
@@ -452,7 +452,7 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect) {
             )
         } else {
             Span::styled(
-                "○ CUDA/cuDNN not found: running on CPU (glyph masks off by default) · see README → GPU",
+                "○ CUDA/cuDNN not found: running on CPU (slow: ~16 s/page) · see README → GPU",
                 Style::default().fg(t::warn()),
             )
         };

@@ -12,7 +12,7 @@ use ratatui::layout::{Position, Rect};
 
 use sumi::config::Config;
 use sumi::engine::{PipelineOptions, default_out_dir};
-use sumi::runtime::DevicePref;
+use sumi_runtime::runtime::DevicePref;
 
 use super::inputs::{InputSet, parse_dropped};
 use super::models_dialog::{Download, MHit};

@@ -8,7 +8,7 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use sumi::engine::{BatchEvent, EngineHost, PipelineOptions};
-use sumi::runtime::DevicePref;
+use sumi_runtime::runtime::DevicePref;
 
 #[derive(Debug)]
 pub enum Event {

@@ -1,8 +1,12 @@
-//! Model download specs for the engine's default set (D20), in cli/src/models.rs style;
-//! fetched with the CLI's Hugging Face downloader (`sumi_runtime::models::fetch`).
-//! Repos/files were used in P1d/P1f; download through these specs is not yet verified.
+//! Model download specs for every model the engine can load: the D20 vision set, the D24
+//! Chinese OCR and the offline translators (sumi-translate). Fetched with
+//! `sumi_runtime::models::fetch`. Repos/files were used in P1d/P1f/R2.
 
-use sumi_runtime::models::{ModelInfo, ModelSpec};
+use std::path::{Path, PathBuf};
+
+use sumi_runtime::models::{ModelInfo, ModelSpec, installed};
+
+use crate::OcrRoute;
 
 pub const LAYOUT: ModelSpec = ModelSpec {
     key: "layout-highres",
@@ -73,8 +77,81 @@ pub const INPAINT_INT8: ModelSpec = ModelSpec {
     },
 };
 
-/// The engine's default quality set.
-pub const SPECS: &[&ModelSpec] = &[&LAYOUT, &OCR_BASE, &OCR_SMALL, &INPAINT, &INPAINT_INT8];
+/// Chinese dialogue OCR (PaddleOCR PP-OCRv4 recogniser, D24).
+pub const ZH_OCR: ModelSpec = ModelSpec {
+    key: "zh-ocr",
+    repo: "SWHL/RapidOCR",
+    local: "ocr-paddle-zh",
+    allow: &["PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx"],
+    info: ModelInfo {
+        mb: 11,
+        about: "Chinese OCR (PaddleOCR v4)",
+        required: &["PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx"],
+    },
+};
+
+/// Offline JP->EN translator (Fume, sumi-translate).
+pub const TRANSLATE: ModelSpec = ModelSpec {
+    key: "translate",
+    repo: "fumetodev/fumetotranslate-manga-ja-translator",
+    local: "fume-translate",
+    allow: &["int8/*", "run.py", "config.json"],
+    info: ModelInfo {
+        mb: 439,
+        about: "offline JP->EN translator (Fume, int8)",
+        required: &[
+            "int8/encoder.int8.onnx",
+            "int8/decoder.int8.onnx",
+            "int8/meta.json",
+        ],
+    },
+};
+
+/// Offline ZH->EN translator (Opus-MT, sumi-translate; D24 fallback).
+pub const ZH_TRANSLATE: ModelSpec = ModelSpec {
+    key: "zh-translate",
+    repo: "Xenova/opus-mt-zh-en",
+    local: "opus-zh-en",
+    allow: &[
+        "config.json",
+        "tokenizer.json",
+        "onnx/encoder_model_quantized.onnx",
+        "onnx/decoder_model_merged_quantized.onnx",
+    ],
+    info: ModelInfo {
+        mb: 113,
+        about: "offline ZH->EN translator (Opus-MT)",
+        required: &[
+            "tokenizer.json",
+            "onnx/encoder_model_quantized.onnx",
+            "onnx/decoder_model_merged_quantized.onnx",
+        ],
+    },
+};
+
+/// Every model the engine can load: the D20 vision set first, then zh OCR and translators.
+pub const SPECS: &[&ModelSpec] = &[
+    &LAYOUT,
+    &OCR_BASE,
+    &OCR_SMALL,
+    &INPAINT,
+    &INPAINT_INT8,
+    &TRANSLATE,
+    &ZH_OCR,
+    &ZH_TRANSLATE,
+];
+
+/// OCR model folder for source language `lang` (D24): Paddle for zh; charspot for ja, using
+/// the small tier when only it is installed.
+pub fn ocr_dir(models: &Path, lang: &str) -> PathBuf {
+    match OcrRoute::for_lang(lang) {
+        OcrRoute::Paddle => models.join(ZH_OCR.local),
+        OcrRoute::Charspot if !installed(&OCR_BASE, models) && installed(&OCR_SMALL, models) => {
+            models.join(OCR_SMALL.local)
+        }
+        OcrRoute::Charspot => models.join(OCR_BASE.local),
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -88,11 +165,12 @@ mod tests {
         assert_eq!(keys.len(), SPECS.len());
         for s in SPECS {
             for r in s.info.required {
-                assert!(
-                    s.allow.contains(r),
-                    "{} requires {r} but does not download it",
-                    s.key
-                );
+                // same rule as sumi_runtime::models: exact path, or `dir/*` prefix
+                let allowed = s.allow.iter().any(|p| match p.strip_suffix('*') {
+                    Some(prefix) => r.starts_with(prefix),
+                    None => p == r,
+                });
+                assert!(allowed, "{} requires {r} but does not download it", s.key);
             }
         }
     }

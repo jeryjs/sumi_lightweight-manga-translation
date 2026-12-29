@@ -1,58 +1,59 @@
-//! Chinese dialogue OCR: PaddleOCR PP-OCRv4 recogniser (CTC over a 48 px high line).
+//! Chinese dialogue OCR (D24): PaddleOCR PP-OCRv4 recogniser, CTC over a 48 px high line.
 //! Vertical columns are cut into character tiles (right to left) and laid out as one
-//! horizontal strip, the input the recogniser was trained on.
+//! horizontal strip, the input the recogniser was trained on. Moved from the CLI in R3;
+//! preprocessing and decoding are unchanged (R2 zh output is the reference).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use ort::session::Session;
 use ort::value::Tensor;
+use sumi_image::{PilKernel, RgbImage, pil_resize};
 
-use crate::image_util::{PilKernel, RgbImage, pil_resize};
-use crate::ocr::{MangaOcr, OcrOut};
-use crate::runtime::{self, Device, DevicePref, Stage, oe};
+use crate::runtime::{Device, Runtime, oe};
 
 const H: usize = 48;
 
-pub fn model_path() -> PathBuf {
-    crate::config::models_dir()
-        .join("ocr-paddle-zh")
-        .join("PP-OCRv4")
-        .join("ch_PP-OCRv4_rec_infer.onnx")
+/// Recogniser file inside the `zh-ocr` model folder.
+pub fn model_file(dir: &Path) -> PathBuf {
+    dir.join("PP-OCRv4").join("ch_PP-OCRv4_rec_infer.onnx")
 }
 
-pub struct PaddleOcr {
+pub struct Paddle {
     session: Session,
     pub device: Device,
     /// class index -> text (0 = CTC blank, last = space)
     chars: Vec<String>,
 }
 
-impl PaddleOcr {
-    pub fn new(pref: DevicePref) -> Result<Self> {
-        let p = model_path();
+impl Paddle {
+    /// `dir` = the `zh-ocr` model folder. `gpu` = wanted on CUDA (D24 default: CPU; the
+    /// recogniser is small and CPU kept R2's text).
+    pub fn load(rt: &Runtime, dir: &Path, gpu: bool, mem_mb: usize) -> Result<Self> {
+        let p = model_file(dir);
         anyhow::ensure!(
             p.is_file(),
-            "Chinese OCR model missing ({}); run: sumi download-models zh-ocr",
+            "Chinese OCR model missing ({}); download model key zh-ocr",
             p.display()
         );
-        let loaded = runtime::make_session(&p, Stage::Ocr, pref, 8)?;
-        let dict: String = {
-            let m = loaded.session.metadata().map_err(oe)?;
-            m.custom("character").unwrap_or_default()
-        };
-        anyhow::ensure!(!dict.is_empty(), "OCR model has no character list");
+        let (session, device) = rt.session(&p, gpu, mem_mb)?;
+        let dict: String = session
+            .metadata()
+            .map_err(oe)?
+            .custom("character")
+            .unwrap_or_default();
+        anyhow::ensure!(!dict.is_empty(), "Paddle OCR model has no character list");
         let mut chars = vec![String::new()];
         chars.extend(dict.lines().map(str::to_string));
         chars.push(" ".to_string());
         Ok(Self {
-            session: loaded.session,
-            device: loaded.device,
+            session,
+            device,
             chars,
         })
     }
 
-    fn run(&mut self, strip: &RgbImage) -> Result<(String, f32)> {
+    fn run(&mut self, strip: &RgbImage) -> Result<String> {
         let w =
             ((H as f32 * strip.w as f32 / strip.h.max(1) as f32).ceil() as usize).clamp(8, 3200);
         let r = pil_resize(strip, w, H, PilKernel::Bilinear);
@@ -70,10 +71,10 @@ impl PaddleOcr {
         let out = self.session.run(ort::inputs!["x" => t]).map_err(oe)?;
         let (shape, data) = out[0].try_extract_tensor::<f32>().map_err(oe)?;
         let (steps, n) = (shape[1] as usize, shape[2] as usize);
-        let (mut text, mut sum, mut k, mut prev) = (String::new(), 0f32, 0usize, 0usize);
+        let (mut text, mut prev) = (String::new(), 0usize);
         for s in 0..steps {
             let row = &data[s * n..(s + 1) * n];
-            let (i, p) =
+            let (i, _) =
                 row.iter().enumerate().fold(
                     (0usize, f32::MIN),
                     |a, (i, &v)| if v > a.1 { (i, v) } else { a },
@@ -83,50 +84,13 @@ impl PaddleOcr {
                 && let Some(c) = self.chars.get(i)
             {
                 text.push_str(c);
-                sum += p;
-                k += 1;
             }
             prev = i;
         }
-        Ok((
-            text.trim().to_string(),
-            if k == 0 { 0.0 } else { sum / k as f32 },
-        ))
+        Ok(text.trim().to_string())
     }
 
-    pub fn recognize_batch(&mut self, crops: &[RgbImage]) -> Result<Vec<OcrOut>> {
-        let mut out = Vec::with_capacity(crops.len());
-        for c in crops {
-            let (mut text, mut conf, mut n) = (String::new(), 0f32, 0usize);
-            for s in strips(c) {
-                let (t, p) = self.run(&s)?;
-                if !t.is_empty() {
-                    text.push_str(&t);
-                    conf += p;
-                    n += 1;
-                }
-            }
-            out.push(OcrOut {
-                text,
-                conf: if n == 0 { 0.0 } else { conf / n as f32 },
-            });
-        }
-        Ok(out)
-    }
-}
-
-/// Adapter from [`PaddleOcr`] to the engine's OCR stage (D24: zh dialogue OCR). The engine
-/// supplies a 4 px margin around each block (see `Ocr::margin`), as the zh check required.
-pub struct EnginePaddle(pub PaddleOcr);
-
-impl EnginePaddle {
-    pub fn new(pref: DevicePref) -> Result<Self> {
-        Ok(Self(PaddleOcr::new(pref)?))
-    }
-}
-
-impl sumi_engine::pipeline::Ocr for EnginePaddle {
-    fn read(&mut self, crop: &image::RgbImage) -> Result<String> {
+    pub fn read(&mut self, crop: &image::RgbImage) -> Result<String> {
         if crop.width() == 0 || crop.height() == 0 {
             return Ok(String::new());
         }
@@ -135,45 +99,11 @@ impl sumi_engine::pipeline::Ocr for EnginePaddle {
             crop.height() as usize,
             crop.as_raw().clone(),
         );
-        let mut out = self.0.recognize_batch(&[img])?;
-        Ok(out.pop().map(|o| o.text).unwrap_or_default())
-    }
-
-    fn device(&self) -> &'static str {
-        self.0.device.as_str()
-    }
-
-    fn margin(&self) -> i32 {
-        4
-    }
-}
-
-/// Dialogue OCR for the configured source language.
-pub enum DialogueOcr {
-    Manga(MangaOcr),
-    Paddle(PaddleOcr),
-}
-
-impl DialogueOcr {
-    pub fn new(lang: &str, pref: DevicePref) -> Result<Self> {
-        Ok(match lang {
-            "zh" => Self::Paddle(PaddleOcr::new(pref).context("loading Chinese OCR")?),
-            _ => Self::Manga(MangaOcr::new(pref).context("loading OCR")?),
-        })
-    }
-
-    pub fn device(&self) -> Device {
-        match self {
-            Self::Manga(o) => o.device,
-            Self::Paddle(o) => o.device,
+        let mut text = String::new();
+        for s in strips(&img) {
+            text.push_str(&self.run(&s).context("paddle recogniser")?);
         }
-    }
-
-    pub fn recognize_batch(&mut self, crops: &[RgbImage]) -> Result<Vec<OcrOut>> {
-        match self {
-            Self::Manga(o) => o.recognize_batch(crops),
-            Self::Paddle(o) => o.recognize_batch(crops),
-        }
+        Ok(text)
     }
 }
 
@@ -319,11 +249,6 @@ mod tests {
         }
         let s = strips(&img);
         assert_eq!(s.len(), 1);
-        assert!(
-            s[0].w > s[0].h,
-            "strip should be horizontal: {}x{}",
-            s[0].w,
-            s[0].h
-        );
+        assert!(s[0].w > s[0].h, "strip should be horizontal");
     }
 }

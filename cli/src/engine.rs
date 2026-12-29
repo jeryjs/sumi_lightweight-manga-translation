@@ -25,7 +25,7 @@ use sumi_engine::{
 
 use crate::config;
 use crate::models;
-use crate::runtime::DevicePref;
+use sumi_runtime::runtime::DevicePref;
 
 const DIALOGUE_FONT: &str = "assets/fonts/anime_ace.ttf";
 const SFX_FONT: &str = "assets/fonts/Bangers-Regular.ttf";
@@ -236,22 +236,16 @@ impl EngineHost {
     /// Start the engine's threads and load every stage (blocks until loaded).
     pub fn load(opts: &PipelineOptions, pref: DevicePref) -> Result<Self> {
         anyhow::ensure!(
-            crate::runtime::ort_dll_path().is_some(),
+            sumi_runtime::runtime::ort_dll_path().is_some(),
             "ONNX Runtime not found: put onnxruntime.dll next to sumi.exe (or in runtime/ort/)"
         );
         let cfg = engine_config(opts, pref)?;
-        let zh = opts.lang == "zh";
         let t = Instant::now();
         let devices = Arc::new(Mutex::new(Vec::new()));
         let d2 = devices.clone();
         let queue = GpuQueue::start(16, move || {
-            let engine = if zh {
-                Engine::load_with_ocr(&cfg, move |_rt, _cfg| {
-                    Ok(Box::new(crate::ocr_paddle::EnginePaddle::new(pref)?))
-                })?
-            } else {
-                Engine::load(&cfg)?
-            };
+            // OCR is routed by cfg.translate.lang inside the engine (D24)
+            let engine = Engine::load(&cfg)?;
             *d2.lock().unwrap() = engine.devices.clone();
             Ok(engine)
         })

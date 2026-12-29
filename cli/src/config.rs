@@ -24,7 +24,7 @@
 //! model = "gemini-3.5-flash-lite"
 //!
 //! [output]
-//! debug = false              # also write detect/mask/clean debug images
+//! debug = false              # also write the clean plate image
 //! meta = false               # also write <stem>.json page metadata
 //! ```
 
@@ -67,7 +67,7 @@ pub const THEMES: &[&str] = &["system", "ai", "matcha", "sakura", "sumi"];
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Output {
-    /// debug images: detector boxes, inpaint mask, clean plate (`--debug` overrides)
+    /// also write the clean plate (`--debug` overrides)
     pub debug: bool,
     /// per-page JSON metadata (`--meta` overrides)
     pub meta: bool,

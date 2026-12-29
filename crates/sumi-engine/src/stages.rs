@@ -1,6 +1,6 @@
 //! Stage implementations behind the traits and `Engine::load`.
-//! Layout = Koharu layout-highres split ONNX; OCR = charspot-v2 (Hayai FP32 is a planned
-//! second `Ocr` impl, not ported in I3); inpaint = ogkalu LaMa windowed with Liiesl int8
+//! Layout = Koharu layout-highres split ONNX; OCR routed by source language (D24): ja =
+//! charspot-v2, zh = PaddleOCR PP-OCRv4 (4 px crop margin); inpaint = ogkalu LaMa windowed with Liiesl int8
 //! fallback; translate = sumi-translate (Fume / Opus / OpenAI-compatible) with depth-1
 //! context; letter = sumi-letter; SFX = sumi-sfx.
 
@@ -17,6 +17,7 @@ use sumi_runtime::runtime::DevicePref;
 use crate::inpaint::{Hole, InpaintKind, InpaintMode, Inpainter};
 use crate::layout::LayoutModel;
 use crate::ocr::Charspot;
+use crate::ocr_paddle::Paddle;
 use crate::pipeline::{Block, Detect, Engine, Finisher, Inpaint, Letter, Ocr, Sfx, Translate};
 use crate::runtime::{Runtime, RuntimeConfig};
 
@@ -41,6 +42,35 @@ impl Ocr for Charspot {
     }
     fn device(&self) -> &'static str {
         self.device.as_str()
+    }
+}
+
+impl Ocr for Paddle {
+    fn read(&mut self, crop: &RgbImage) -> Result<String> {
+        Paddle::read(self, crop)
+    }
+    fn device(&self) -> &'static str {
+        self.device.as_str()
+    }
+    /// D24/R3-pre: Paddle needs 4 px of page context around the block bbox.
+    fn margin(&self) -> i32 {
+        4
+    }
+}
+
+/// OCR model family for a source language (D24). ko/en (Hayai) are not implemented yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OcrRoute {
+    Charspot,
+    Paddle,
+}
+
+impl OcrRoute {
+    pub fn for_lang(lang: &str) -> Self {
+        match lang {
+            "zh" => Self::Paddle,
+            _ => Self::Charspot,
+        }
     }
 }
 
@@ -214,7 +244,8 @@ pub struct EngineConfig {
     pub mem: MemCaps,
     pub layout_main: PathBuf,
     pub layout_head: PathBuf,
-    /// charspot dir (model.onnx, config.json, vocab.json)
+    /// OCR model dir for the source language (`translate.lang`, default ja; D24): charspot
+    /// (model.onnx, config.json, vocab.json) for ja, the `zh-ocr` folder for zh
     pub ocr_dir: PathBuf,
     pub inpaint: PathBuf,
     pub inpaint_kind: InpaintKind,
@@ -254,20 +285,8 @@ pub fn pick_inpaint(free: Option<u64>, has_fallback: bool) -> (InpaintKind, Inpa
 
 impl Engine {
     /// Load every stage. Call on the thread that will own the engine (the GPU queue worker).
+    /// OCR is routed by `cfg.translate.lang` (D24; ja when no translator is configured).
     pub fn load(cfg: &EngineConfig) -> Result<Self> {
-        Self::load_with_ocr(cfg, |rt, cfg| {
-            let ocr =
-                Charspot::load(rt, &cfg.ocr_dir, cfg.gpu, cfg.mem.ocr).context("loading OCR")?;
-            Ok(Box::new(ocr))
-        })
-    }
-
-    /// Like [`Engine::load`], but `make_ocr` builds the OCR stage after the runtime is
-    /// initialised, so a host can route OCR by language (D24: charspot for ja, Paddle for zh).
-    pub fn load_with_ocr(
-        cfg: &EngineConfig,
-        make_ocr: impl FnOnce(&Runtime, &EngineConfig) -> Result<Box<dyn Ocr>>,
-    ) -> Result<Self> {
         let (mut inp_path, mut inp_kind, mut inp_mode) =
             (cfg.inpaint.clone(), cfg.inpaint_kind, cfg.inpaint_mode);
         if inp_mode == InpaintMode::Auto {
@@ -290,7 +309,17 @@ impl Engine {
             cfg.mem.layout,
         )
         .context("loading layout")?;
-        let ocr = make_ocr(&rt, cfg)?;
+        let lang = cfg.translate.as_ref().map_or("ja", |t| t.lang.as_str());
+        let ocr: Box<dyn Ocr> = match OcrRoute::for_lang(lang) {
+            OcrRoute::Charspot => Box::new(
+                Charspot::load(&rt, &cfg.ocr_dir, cfg.gpu, cfg.mem.ocr).context("loading OCR")?,
+            ),
+            // CPU like R2 (sumi-runtime auto put OCR on CPU): R2's zh text is the reference
+            OcrRoute::Paddle => Box::new(
+                Paddle::load(&rt, &cfg.ocr_dir, false, cfg.mem.ocr)
+                    .context("loading Chinese OCR")?,
+            ),
+        };
         let mut inp = Inpainter::load(
             &rt,
             &inp_path,

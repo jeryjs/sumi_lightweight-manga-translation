@@ -1,14 +1,12 @@
-//! Model catalog for the CLI's engine pipeline (`sumi doctor`, the TUI models dialog,
-//! `sumi download-models`). The vision models are the engine's default set (D20,
-//! [`sumi_engine::models::SPECS`]); the CLI adds the translators (Fume / Opus-MT) and the
-//! Chinese OCR model that the engine loads through its zh route (D24).
+//! Model catalog for the CLI (`sumi doctor`, the TUI models dialog, `sumi download-models`):
+//! the engine's specs ([`sumi_engine::models::SPECS`]) plus what each is needed for under the
+//! current settings.
 //!
 //! Everything comes from public Hugging Face ONNX repos; files already present with the
 //! expected name are skipped, so re-running is cheap.
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
@@ -18,82 +16,12 @@ pub use sumi_runtime::models::{DlEvent, ModelInfo, ModelSpec, fetch, human, inst
 
 use crate::engine::PipelineOptions;
 
-/// Offline JP->EN translator (Fume, sumi-translate).
-pub const TRANSLATE: ModelSpec = ModelSpec {
-    key: "translate",
-    repo: "fumetodev/fumetotranslate-manga-ja-translator",
-    local: "fume-translate",
-    info: ModelInfo {
-        mb: 439,
-        about: "offline JP->EN translator (Fume, int8)",
-        required: &[
-            "int8/encoder.int8.onnx",
-            "int8/decoder.int8.onnx",
-            "int8/meta.json",
-        ],
-    },
-    allow: &["int8/*", "run.py", "config.json"],
-};
-
-/// Chinese dialogue OCR (PaddleOCR PP-OCRv4 recogniser, D24).
-pub const ZH_OCR: ModelSpec = ModelSpec {
-    key: "zh-ocr",
-    repo: "SWHL/RapidOCR",
-    local: "ocr-paddle-zh",
-    info: ModelInfo {
-        mb: 11,
-        about: "Chinese OCR (PaddleOCR v4)",
-        required: &["PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx"],
-    },
-    allow: &["PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx"],
-};
-
-/// Offline ZH->EN translator (Opus-MT, sumi-translate; D24 fallback).
-pub const ZH_TRANSLATE: ModelSpec = ModelSpec {
-    key: "zh-translate",
-    repo: "Xenova/opus-mt-zh-en",
-    local: "opus-zh-en",
-    info: ModelInfo {
-        mb: 113,
-        about: "offline ZH->EN translator (Opus-MT)",
-        required: &[
-            "tokenizer.json",
-            "onnx/encoder_model_quantized.onnx",
-            "onnx/decoder_model_merged_quantized.onnx",
-        ],
-    },
-    allow: &[
-        "config.json",
-        "tokenizer.json",
-        "onnx/encoder_model_quantized.onnx",
-        "onnx/decoder_model_merged_quantized.onnx",
-    ],
-};
-
-static SPECS: OnceLock<Vec<&'static ModelSpec>> = OnceLock::new();
-
-/// Every model the CLI knows: the engine's defaults first (D20), then the CLI extras.
+/// Every model the CLI knows (the engine's list: D20 vision set, zh OCR, translators).
 pub fn specs() -> &'static [&'static ModelSpec] {
-    SPECS.get_or_init(|| {
-        eng::SPECS
-            .iter()
-            .copied()
-            .chain([&TRANSLATE, &ZH_OCR, &ZH_TRANSLATE])
-            .collect()
-    })
+    eng::SPECS
 }
 
-/// Folder holding the OCR model for `lang` (charspot for ja, Paddle for zh). For ja the small
-/// charspot tier is used when the base model is missing.
-pub fn ocr_dir(models: &Path, lang: &str) -> PathBuf {
-    if lang == "zh" {
-        return models.join(ZH_OCR.local);
-    }
-    if !installed(&eng::OCR_BASE, models) && installed(&eng::OCR_SMALL, models) {
-        return models.join(eng::OCR_SMALL.local);
-    }
-    models.join(eng::OCR_BASE.local)
-}
+pub use eng::ocr_dir;
 
 /// Hugging Face token: `[paths].hf_token` in sumi.toml, else the standard `HF_TOKEN` env var.
 pub fn hf_token() -> Option<String> {

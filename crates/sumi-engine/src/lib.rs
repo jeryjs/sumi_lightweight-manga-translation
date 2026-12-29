@@ -5,6 +5,7 @@ pub mod inpaint;
 pub mod layout;
 pub mod models;
 pub mod ocr;
+pub mod ocr_paddle;
 pub mod pipeline;
 pub mod queue;
 pub mod romaji;
@@ -16,4 +17,4 @@ pub use pipeline::{
     PageResult, Patch, Stage,
 };
 pub use queue::{Busy, CancelOutcome, Finish, GpuQueue};
-pub use stages::{EngineConfig, MemCaps, TranslateConfig};
+pub use stages::{EngineConfig, MemCaps, OcrRoute, TranslateConfig};
