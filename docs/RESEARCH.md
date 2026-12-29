@@ -282,8 +282,12 @@ Follow-ups: lock OCR policy (charspot-base default vs Hayai dialogue), drop font
   (precision 0.71) and misses 7 blocks -> a lettering-quality option only when paired with a bubble/panel detector.
 - CTD: light box-only tier (491 MiB VRAM, 13 ms GPU, 0.35 s CPU, 338 MB on M52 fp32): bubble recall 0.948, lettering 0.697,
   no panels/masks. meangrinch: 7.8 GB VRAM, no dialogue lettering -> drop.
-- Not run (scratch moved mid-run): per-box mask models (LGTextMask 277 ms / BW 345 ms per 512 crop on M52) mask IoU;
-  cheap detectors' recall on the 15 pages.
+- X2b (rerun): per-box masks vs highres masks (119 blocks): LGTextMask IoU 0.72, recall 0.80, 5 ms/block, 261 MB -
+  best cheap option but misses barcodes/logos/thick glyphs and over-erases art when the box overlaps it; letter-seg (BW)
+  IoU 0.41, recall 0.42, 85 ms/block -> drop. Neither replaces the head alone: LG + box/ink fallback for low tiers.
+- Cheap detectors vs GT (117 blocks): ogkalu v4-s int8 = best cheap lettering (11 MB; recall 0.78, IoU 0.69; bubbles 0.92;
+  104 ms CPU, 304 ms / 239 MB M52; no panels). LGLayout = panels 71/71 + bubbles 0.94 (1.1 s / 363 MB M52) but no in-bubble
+  text boxes. moji-rfdetr/deimv2 are bubble detectors (lettering recall <0.19). Low-tier pair: ogkalu + LGLayout ~1.4 s / ~600 MB M52.
 
 ## Scratch clones
 `./.research/`: `koharu`, `Yakuyomi` (with `mihon` remote), `yakuyomi-engine`.
