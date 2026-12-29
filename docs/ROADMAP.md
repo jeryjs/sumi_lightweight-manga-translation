@@ -38,6 +38,11 @@
 - Done: E2 (aa269d3, 0d83496): context walk-back skips OCR'd empty pages (cap depth+32); server zh OCR default dir;
   mask-head upscale parallelised (byte-identical); CUDA EP error_on_failure + warnings (no more silent CPU labelled cuda).
   Protocol 34/34 mock+real. Corpus 1.18 s/page (R3 1.13, single run) – A/B HEAD vs a93f652 x3 before calling a regression.
+- Done: P3e (sumi 7820ced, Tachi 5bdc8b4fc3): D22 revised + D29 shipped. Rules: master → per-manga Default/On/Off →
+  source list (empty = all) → skip when content lang = target; auto-translate default on. Grouped source picker with
+  search; reader button toggle; server port 5031 + persisted sumi-<random> token (DATA_DIR/token). Device-verified on M52
+  (JA translates, EN skipped, per-manga On forces, EH gallery language honoured). Untested: page long-press Translate
+  (owner's reader_long_tap is off). P6 download hook must call AutoTranslatePolicy.decide(manga).
 - Done (partial): P5 live overlay (Tachi 20a93988b3): SSE patches render on arrival (no batching), debug boxes, status ring
   (wavy = upload/download bytes, solid segments = server stages, shimmer only when total unknown), 6 positions, cancel on
   leave. 71 tests. First patch 1.0-1.8 s, done 1.2-2.0 s (single page, GPU).

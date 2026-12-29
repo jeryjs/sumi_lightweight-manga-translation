@@ -21,7 +21,7 @@ Repo `Y:/AndroidStudioProjects/TachiyomiSY`, branch `feat/sumi`. Facts verified 
 ## Test device (state this in EVERY device brief)
 - Gate phone "M52" = 192.168.137.176:5555, UN1CA custom ROM (reports SM-S901E), ROOTED: adb shell su -c is allowed
   for inspection (SAF storage, logs, job state). Debug app only (eu.kanade.tachiyomi.sy.debug); never touch the owner's main app.
-- PC server bound to 192.168.137.1; firewall allows the server port from 192.168.137.0/24. Never use adb reverse.
+- PC server bound to 192.168.137.1:5031 (token from DATA_DIR/token); firewall allows the server port from 192.168.137.0/24. Never use adb reverse.
 
 ## Sumi connection settings
 - Lesson (P3b): LAN/loopback endpoints bypass the system proxy (Proxy.NO_PROXY); /v1/info calls run off the main thread.
