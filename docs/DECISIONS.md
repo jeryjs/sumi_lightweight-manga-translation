@@ -188,6 +188,18 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
   Our pure-Rust `processor.rs` replaces Koharu's torch pre/post (validated by P1d/P1f). imageproc is a git dep pinned to
   Koharu's fork rev (image-rs/imageproc#824) – removal task: switch to crates.io once released.
 
+## D30 Translation storage + browse toggle (owner, 2026-12-29) - P8
+- Online translations: app cache dir (cacheDir/sumi_translations), own size setting + "Clear translation cache" button in
+  Translation settings; no upstream code.
+- Downloaded translations mirror the download tree with a source-level suffix:
+  downloads/<Source>.translation/<Manga>/<Chapter>/ (+ index.json with job ids, result hashes, chapter/manga ids).
+  Names come from DownloadProvider's own naming functions; rename hooks keep trees in sync; ids are the fallback lookup.
+  Rejected: manga-level suffix (sits among manga dirs scanned by Tachi); chapter-level (cleanupChapters deletes unmatched
+  dirs). Must verify DownloadCache ignores unknown source dirs. Translated chapters stay folders even if downloads are CBZ.
+- Prefetch-translate: pages ahead (number) + next chapter toggle (P7).
+- Browse source long-press: "Add to / Remove from Auto-Translate" for that exact source+language. "Remove" only when
+  explicitly ticked. "Add" while the list is empty narrows auto-translate to that source -> show a one-time note.
+
 ## D22 REVISED (owner, 2026-12-29) – supersedes the source rules below
 - Auto-translate applies to BOTH reading and downloads. Setting title: "Sources to auto-translate".
 - No source selected (default) → every source auto-translates, unless its content language already equals the target.
