@@ -99,6 +99,12 @@ class MockProc:
         if exe:
             self.tmp = tempfile.mkdtemp(prefix="sumi-proto-")
             extra = os.environ.get("SUMI_PROTOCOL_TARGET_ARGS", "").split()
+            if extra[:1] == ["serve"]:
+                # a defined setup: the developer's sumi.toml (model picks, [serve]) must not
+                # change results, so sumi gets an empty config of its own
+                cfg = os.path.join(self.tmp, "sumi.toml")
+                open(cfg, "w").close()
+                extra = ["--config", cfg, *extra]
             args = [exe, *extra, "--port", "0", "--token", token, "--quiet", "--data-dir", self.tmp,
                     *target_flags(flags)]
             if hold:

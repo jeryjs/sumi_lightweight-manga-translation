@@ -103,6 +103,14 @@ fn serve_first_stdout_line_is_listening() {
         .spawn()
         .unwrap();
     let mut stdout = child.stdout.take().unwrap();
+    // drain stderr while waiting: at trace level start-up writes far more than a pipe buffer,
+    // and an unread pipe would block the server before LISTENING
+    let mut err_pipe = child.stderr.take().unwrap();
+    let err = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = err_pipe.read_to_string(&mut s);
+        s
+    });
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut r = BufReader::new(&mut stdout);
@@ -110,12 +118,11 @@ fn serve_first_stdout_line_is_listening() {
         let _ = r.read_line(&mut first);
         let _ = tx.send(first);
     });
-    let first = rx.recv_timeout(Duration::from_secs(900));
+    let first = rx.recv_timeout(Duration::from_secs(300));
     let _ = child.kill();
     let _ = child.wait();
-    let mut stderr = String::new();
-    let _ = child.stderr.take().unwrap().read_to_string(&mut stderr);
-    let first = first.expect("sumi serve neither printed a line nor exited in 900 s");
+    let stderr = err.join().unwrap_or_default();
+    let first = first.expect("sumi serve neither printed a line nor exited in 300 s");
     if first.is_empty() {
         let missing = stderr.contains("ONNX Runtime") || stderr.contains("model");
         assert!(missing, "serve exited before LISTENING:\n{stderr}");

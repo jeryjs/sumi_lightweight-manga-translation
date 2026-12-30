@@ -176,16 +176,25 @@ fn need_for(m: &Model, r: Option<&Resolved>, opts: &PipelineOptions) -> (Need, S
 
 /// Every catalogue model with its need under `opts` and whether it is installed.
 pub fn status(opts: &PipelineOptions) -> Vec<ModelStatus> {
-    let models = crate::config::models_dir();
     let (cat, _) = catalog();
-    let r = resolved(&cat, opts).ok();
+    status_in(&cat, &crate::config::models_dir(), &overrides(), opts)
+}
+
+/// [status] for an explicit catalogue, models folder and per-stage overrides (no config read).
+pub fn status_in(
+    cat: &Catalog,
+    models: &std::path::Path,
+    ov: &Overrides,
+    opts: &PipelineOptions,
+) -> Vec<ModelStatus> {
+    let r = catalog::resolve(cat, preset(opts).0, ov, &opts.lang).ok();
     cat.models
         .iter()
         .map(|m| {
             let (need, why) = need_for(m, r.as_ref(), opts);
             ModelStatus {
-                present: m.installed(&models),
-                dir: m.path(&models),
+                present: m.installed(models),
+                dir: m.path(models),
                 model: m.clone(),
                 need,
                 why,
@@ -341,8 +350,15 @@ pub fn install_catalog(text: &str, models: &Path) -> Result<usize> {
 mod tests {
     use super::*;
 
+    /// The built-in catalogue, no overrides, nothing installed: independent of the machine's
+    /// sumi.toml and models folder.
+    fn st(opts: &PipelineOptions) -> Vec<ModelStatus> {
+        let none = std::env::temp_dir().join("sumi-no-models");
+        status_in(&Catalog::embedded(), &none, &Overrides::new(), opts)
+    }
+
     fn need_of(opts: &PipelineOptions, id: &str) -> Need {
-        status(opts)
+        st(opts)
             .into_iter()
             .find(|m| m.model.id == id)
             .unwrap()
@@ -376,7 +392,7 @@ mod tests {
             ..Default::default()
         };
         let req = |o: &PipelineOptions| -> Vec<String> {
-            status(o)
+            st(o)
                 .into_iter()
                 .filter(|m| m.need == Need::Required)
                 .map(|m| m.model.id)
