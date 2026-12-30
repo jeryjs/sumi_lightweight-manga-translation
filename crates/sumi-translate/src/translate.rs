@@ -6,6 +6,7 @@
 //! Settings are passed in explicitly ([`TranslateSettings`]); this crate reads no config file.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -119,6 +120,90 @@ pub struct OpenAiCompat {
     api_key: String,
     model: String,
     agent: ureq::Agent,
+    /// strictest `response_format` the endpoint accepted so far (see [`response_format`])
+    format: AtomicU8,
+}
+
+/// `response_format` by level, strictest first: a JSON-schema array of strings, JSON mode, none.
+/// An endpoint that rejects one (HTTP 400/422) gets the next level from then on.
+fn response_format(level: u8) -> Option<Value> {
+    match level {
+        0 => Some(json!({
+            "type": "json_schema",
+            "json_schema": {
+                "name": "lines",
+                "strict": true,
+                "schema": {"type": "array", "items": {"type": "string"}},
+            },
+        })),
+        1 => Some(json!({"type": "json_object"})),
+        _ => None,
+    }
+}
+
+const PLAIN: u8 = 2;
+
+/// At most 160 chars of `s`, for error messages.
+fn snip(s: &str) -> String {
+    let mut out: String = s.chars().take(160).collect();
+    if out.len() < s.len() {
+        out.push('…');
+    }
+    out
+}
+
+fn item_text(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+/// The array in a parsed value: the value itself, or the array field of a JSON-mode object.
+fn array_of(v: &Value) -> Option<&Vec<Value>> {
+    match v {
+        Value::Array(a) => Some(a),
+        Value::Object(o) => o.values().find_map(Value::as_array),
+        _ => None,
+    }
+}
+
+/// The first JSON array of `n` items in a model reply. Tolerates prose, code fences, tags such as
+/// `[json]` and a JSON-mode object around the array; `null` items become empty strings.
+fn parse_lines(content: &str, n: usize) -> Result<Vec<String>> {
+    let mut other_len = None;
+    for (i, _) in content
+        .char_indices()
+        .filter(|&(_, c)| c == '[' || c == '{')
+    {
+        let Some(Ok(v)) = serde_json::Deserializer::from_str(&content[i..])
+            .into_iter::<Value>()
+            .next()
+        else {
+            continue;
+        };
+        if let Some(items) = array_of(&v) {
+            if items.len() == n {
+                return Ok(items.iter().map(item_text).collect());
+            }
+            other_len = Some(items.len());
+        }
+    }
+    match other_len {
+        Some(k) => bail!("{k} items for {n} lines: {}", snip(content)),
+        None => bail!("no JSON array: {}", snip(content)),
+    }
+}
+
+/// Lines from a chat completions response body.
+fn reply_lines(body: &str, n: usize) -> Result<Vec<String>> {
+    let data: Value = serde_json::from_str(body)
+        .with_context(|| format!("response is not JSON: {}", snip(body)))?;
+    let content = data["choices"][0]["message"]["content"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("no message content: {}", snip(body)))?;
+    parse_lines(content, n)
 }
 
 impl OpenAiCompat {
@@ -150,63 +235,62 @@ impl OpenAiCompat {
             api_key: api_key.unwrap_or_default(),
             model: model.unwrap_or_else(|| "gemini-3.5-flash-lite".to_string()),
             agent,
+            format: AtomicU8::new(0),
         }
     }
 
-    fn chat(&self, prompt: &Prompt, lines: &[String]) -> Result<Vec<String>> {
-        let payload = json!({
-            "model": self.model,
-            "messages": [
-                {"role": "system", "content": prompt.system},
-                {"role": "user", "content": prompt.user},
-            ],
-            "temperature": 0.2,
-        });
-        let body = serde_json::to_string(&payload)?;
+    /// POST one chat request at the strictest `response_format` the endpoint accepts; a 400/422
+    /// rejection steps the format down for this and later requests.
+    fn request(&self, prompt: &Prompt) -> Result<String> {
         let url = format!("{}/chat/completions", self.base_url);
-        let mut resp = self
-            .agent
-            .post(&url)
-            .header("Content-Type", "application/json")
-            .header("Authorization", &format!("Bearer {}", self.api_key))
-            .send(body.as_bytes())
-            .map_err(oe)
-            .with_context(|| format!("POST {url}"))?;
-        let text = resp.body_mut().read_to_string().map_err(oe)?;
-        let data: Value = serde_json::from_str(&text).context("parsing chat completions JSON")?;
-        let content = data["choices"][0]["message"]["content"]
-            .as_str()
-            .ok_or_else(|| anyhow::anyhow!("unexpected chat completions response: {text}"))?;
+        loop {
+            let level = self.format.load(Ordering::Relaxed);
+            let mut payload = json!({
+                "model": self.model,
+                "messages": [
+                    {"role": "system", "content": prompt.system},
+                    {"role": "user", "content": prompt.user},
+                ],
+                "temperature": 0.2,
+            });
+            if let Some(f) = response_format(level) {
+                payload["response_format"] = f;
+            }
+            let mut resp = self
+                .agent
+                .post(&url)
+                .config()
+                .http_status_as_error(false)
+                .build()
+                .header("Content-Type", "application/json")
+                .header("Authorization", &format!("Bearer {}", self.api_key))
+                .send(serde_json::to_string(&payload)?.as_bytes())
+                .map_err(oe)
+                .with_context(|| format!("POST {url}"))?;
+            let status = resp.status().as_u16();
+            let body = resp.body_mut().read_to_string().map_err(oe)?;
+            match status {
+                200..=299 => return Ok(body),
+                400 | 422 if level < PLAIN => {
+                    eprintln!(
+                        "warning: {url} rejected response_format level {level} (HTTP {status}), using the next"
+                    );
+                    self.format.fetch_max(level + 1, Ordering::Relaxed);
+                }
+                _ => bail!("POST {url}: HTTP {status}: {}", snip(&body)),
+            }
+        }
+    }
 
-        // first '[' .. last ']' (greedy, like re.search(r"\[.*\]", text, re.S))
-        let start = content.find('[').ok_or_else(|| {
-            anyhow::anyhow!("translator did not return a JSON array: {content:?}")
-        })?;
-        let end = content.rfind(']').ok_or_else(|| {
-            anyhow::anyhow!("translator did not return a JSON array: {content:?}")
-        })?;
-        if end < start {
-            bail!("translator did not return a JSON array: {content:?}");
+    /// Translations of `lines`; a reply that does not parse is requested once more.
+    fn chat(&self, prompt: &Prompt, lines: &[String]) -> Result<Vec<String>> {
+        match reply_lines(&self.request(prompt)?, lines.len()) {
+            Ok(v) => Ok(v),
+            Err(e) => {
+                eprintln!("warning: unusable translator reply, retrying once: {e:#}");
+                reply_lines(&self.request(prompt)?, lines.len())
+            }
         }
-        let arr: Value = serde_json::from_str(&content[start..=end])
-            .with_context(|| format!("parsing translator JSON array: {content:?}"))?;
-        let items = arr
-            .as_array()
-            .ok_or_else(|| anyhow::anyhow!("translator JSON is not an array"))?;
-        if items.len() != lines.len() {
-            bail!(
-                "translator returned {} items for {} lines",
-                items.len(),
-                lines.len()
-            );
-        }
-        Ok(items
-            .iter()
-            .map(|x| match x {
-                Value::String(s) => s.clone(),
-                other => other.to_string(),
-            })
-            .collect())
     }
 
     pub fn translate_page(&self, lines: &[String]) -> Result<Vec<String>> {
@@ -240,12 +324,45 @@ mod tests {
     }
 
     #[test]
-    fn parse_helpers_are_sound() {
-        // sanity check the JSON array extraction used by `chat`
-        let content = "Sure!\n[\"a\", \"b\"]\n";
-        let start = content.find('[').unwrap();
-        let end = content.rfind(']').unwrap();
-        let arr: Value = serde_json::from_str(&content[start..=end]).unwrap();
-        assert_eq!(arr, json!(["a", "b"]));
+    fn parser_finds_the_real_array() {
+        let ab = vec!["a".to_string(), "b".to_string()];
+        // T1: Gemini prefixed the array with a [json] tag
+        assert_eq!(parse_lines("[json]\n[\"a\", \"b\"]", 2).unwrap(), ab);
+        assert_eq!(
+            parse_lines("Sure!\n```json\n[\"a\",\"b\"]\n```", 2).unwrap(),
+            ab
+        );
+        assert_eq!(parse_lines("{\"lines\": [\"a\", \"b\"]}", 2).unwrap(), ab);
+        assert_eq!(
+            parse_lines("[\"a\", null]", 2).unwrap(),
+            vec!["a".to_string(), String::new()]
+        );
+        // an array of the wrong length is skipped for a later one of the right length
+        assert_eq!(parse_lines("[1] then [\"a\",\"b\"]", 2).unwrap(), ab);
+    }
+
+    #[test]
+    fn parser_rejects_broken_replies() {
+        // T1: corrupted opening bracket, no valid array
+        let e = parse_lines("[すす\n\"Can I look?\", \"x\"]", 2).unwrap_err();
+        assert!(e.to_string().contains("no JSON array"), "{e}");
+        let e = parse_lines("[\"a\"]", 2).unwrap_err();
+        assert!(e.to_string().contains("1 items for 2 lines"), "{e}");
+        assert!(reply_lines("<html>", 1).is_err());
+        assert_eq!(
+            reply_lines(
+                &json!({"choices": [{"message": {"content": "[\"x\"]"}}]}).to_string(),
+                1
+            )
+            .unwrap(),
+            vec!["x".to_string()]
+        );
+    }
+
+    #[test]
+    fn response_format_steps_down_to_plain() {
+        assert_eq!(response_format(0).unwrap()["type"], "json_schema");
+        assert_eq!(response_format(1).unwrap()["type"], "json_object");
+        assert!(response_format(PLAIN).is_none());
     }
 }

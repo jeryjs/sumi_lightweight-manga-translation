@@ -234,6 +234,7 @@ static LEXICON: &[(&str, &str)] = &[
     ("ぴこ", "DING"),
     ("ぴこーん", "DING"),
     ("しーん", "SILENCE"),
+    ("えー", "EHH"),
     ("しいん", "SILENCE"),
     ("ざわざわ", "MURMUR"),
     ("ざわ", "RUMBLE"),

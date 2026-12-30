@@ -1,18 +1,22 @@
 //! Shared HTTP(S) client setup. TLS backend per platform: the OS stack (`native-tls`: SChannel
 //! on Windows, Security.framework on macOS) where it exists; rustls elsewhere (Linux, Android),
-//! so no build ever needs OpenSSL (E5: openssl-sys does not cross-compile for Android).
+//! so no build ever needs OpenSSL (openssl-sys does not cross-compile for Android). native-tls
+//! verifies against the OS root store: ureq's default (bundled WebPki roots) is not compiled in
+//! for native-tls and made SChannel reject every chain ("unable to find any user-specified roots").
 
 use std::time::Duration;
 
-use ureq::tls::{TlsConfig, TlsProvider};
+use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 /// TLS settings every Sumi agent uses (the provider compiled for this platform).
 pub fn tls_config() -> TlsConfig {
     #[cfg(any(windows, target_os = "macos"))]
-    let provider = TlsProvider::NativeTls;
+    return TlsConfig::builder()
+        .provider(TlsProvider::NativeTls)
+        .root_certs(RootCerts::PlatformVerifier)
+        .build();
     #[cfg(not(any(windows, target_os = "macos")))]
-    let provider = TlsProvider::Rustls;
-    TlsConfig::builder().provider(provider).build()
+    TlsConfig::builder().provider(TlsProvider::Rustls).build()
 }
 
 /// An HTTPS-capable agent using the platform TLS backend.
