@@ -133,6 +133,8 @@
 - Done: T1 (empty translations = filters/detection, not translator). Queued T2 (after E8): OpenAI-compatible backend
   hardening - structured output (json_schema), tolerant parser + one retry, per-page failure never aborts other blocks,
   fix native-tls root-cert failure; optional SFX lexicon entries (えー etc.) and SFX routing to the LLM when configured.
+- Done: E8 (56db4df) mobile-8g on h792 (M52 16.4 s p50, 1.9 GB; visual check matches E7). Open: host layout-h792
+  (and h1032 alternate) in the M1 catalogue; /v1/info models.detect not checked live; still above 15 s when throttled.
 - Later (owner): Language sprint - test es, ko, ru, pt, fr (ExHentai non-H galleries + language filters) and implement proper
   support (OCR routing, fonts, prompts). Not started.
 - Done: P6 (Tachi sumi-translation e8e8ece3da, 86567e9341): background translation queue + worker, download hook via

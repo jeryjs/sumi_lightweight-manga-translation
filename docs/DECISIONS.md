@@ -221,6 +221,12 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
 - h1032 stays available as an alternate for mobile-8g in the M1 model catalogue. Still above the 10-15 s target on a
   throttled M52; detector main graph and inpaint are the remaining costs.
 
+## D38 implemented (56db4df)
+- mobile-8g loads layout-h792 (reproducible: scripts/export-tier.py 792, main c54b13ee..., output-identical to the
+  earlier hand export). MOBILE8_RAM 3200 -> 2300 MiB (M52 peak 1898 + ~400 margin). h1032 kept as a spec for the
+  catalogue (alternate), not referenced by any tier.
+- M52 shipped binary, 15 pages: mobile-8g 16.4 / 21.5 s p50/p90, 1898 MiB; lite-4g 11.0 / 14.8 s, 1366 MiB.
+
 ## D37 Model catalogue + selection in the Sumi CLI (owner, 2026-12-30) - implemented as M1
 - Tier = preset and recommendation, not a hard-wired bundle. Models are chosen per stage (detect, mask, OCR, inpaint,
   translate); anything not overridden follows the preset.
