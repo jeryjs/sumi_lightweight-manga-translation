@@ -200,6 +200,11 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
   | Phone/4 GB fast | old phone, i5 server | ogkalu v4-s int8 + LGLayout | LGTextMask + box/ink fallback |
 - Every tier gets a written RAM/VRAM budget and must pass the 15-page corpus before shipping.
 
+## D35 One executable: sumi serve (owner, 2026-12-30)
+- sumi.exe is the only release executable. `sumi serve` runs the protocol v1 server via the sumi-server library.
+- The standalone sumi-server binary and the CLI's old server.rs (127.0.0.1:7878, no auth) are deleted, no shims.
+- Protocol tests and docs target `sumi serve`. Implemented as part of E5.
+
 ## D34 Tier names + latency target (owner, 2026-12-30) - supersedes D33 tier names
 - Tiers: auto | gpu-8g | gpu-4g | cpu-16g | mobile-8g | lite-4g ("phone" -> mobile-8g, "lite" -> lite-4g).
 - mobile-8g: above-average to high-end phones and 8 GB laptops with an average CPU. The M52 (SD778G, 8 GB) is the
