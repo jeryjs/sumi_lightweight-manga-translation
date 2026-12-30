@@ -61,7 +61,7 @@ impl ServerRunner {
 }
 
 impl Runner for ServerRunner {
-    type Pre = Vec<f32>;
+    type Pre = sumi_engine::Prepared;
     type Mid = ServerMid;
     type Fin = ServerFinisher;
 
@@ -69,14 +69,14 @@ impl Runner for ServerRunner {
     fn prep_cfg(&self) -> usize {
         self.engine.detect.input_side()
     }
-    fn prepare(side: &usize, input: &JobInput) -> Vec<f32> {
+    fn prepare(side: &usize, input: &JobInput) -> sumi_engine::Prepared {
         Engine::prepare(&input.image, *side)
     }
 
     fn gpu(
         &mut self,
         input: &JobInput,
-        pre: Vec<f32>,
+        pre: sumi_engine::Prepared,
         emit_raw: &mut dyn FnMut(Event),
     ) -> Result<ServerMid> {
         let hold = self.hold.clone();
@@ -109,10 +109,11 @@ impl Runner for ServerRunner {
         cancel.check()?;
         let t_all = Instant::now();
         let mut timings: BTreeMap<&'static str, f64> = BTreeMap::new();
+        timings.insert("prepare", pre.ms);
         self.engine.stage = Some(Stage::Detect);
         emit(Event::Stage(Stage::Detect));
         let t = Instant::now();
-        let layout = self.engine.detect.detect(&input.image, pre)?;
+        let layout = self.engine.detect.detect(&input.image, pre.tensor)?;
         timings.insert("detect", ms(t));
         let blocks: Vec<Block> = blocks_from(&layout);
         emit(Event::Blocks(blocks.clone()));
@@ -154,7 +155,7 @@ impl Runner for ServerRunner {
         cancel.check()?;
         self.engine.stage = None;
         timings.insert("gpu", ms(t_all));
-        timings.insert("total", ms(t_all));
+        timings.insert("total", ms(t_all) + pre.ms);
         let model = self.engine.inpaint.model();
         emit(Event::Done(Box::new(PageResult {
             image: plate.clone(),

@@ -72,17 +72,22 @@ pub trait Finish<M> {
 }
 
 impl Runner for Engine {
-    type Pre = Vec<f32>;
+    type Pre = crate::pipeline::Prepared;
     type Mid = Mid;
     type Fin = Finisher;
     type PrepCfg = usize;
     fn prep_cfg(&self) -> usize {
         self.detect.input_side()
     }
-    fn prepare(side: &usize, input: &JobInput) -> Vec<f32> {
+    fn prepare(side: &usize, input: &JobInput) -> crate::pipeline::Prepared {
         Engine::prepare(&input.image, *side)
     }
-    fn gpu(&mut self, input: &JobInput, pre: Vec<f32>, emit: &mut dyn FnMut(Event)) -> Result<Mid> {
+    fn gpu(
+        &mut self,
+        input: &JobInput,
+        pre: crate::pipeline::Prepared,
+        emit: &mut dyn FnMut(Event),
+    ) -> Result<Mid> {
         Engine::gpu(self, &input.image, pre, &input.options, &input.cancel, emit)
     }
     fn stage(&self) -> Option<Stage> {

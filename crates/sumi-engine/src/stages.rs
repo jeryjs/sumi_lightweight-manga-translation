@@ -472,7 +472,8 @@ impl Engine {
             }
         }
         let side = self.detect.input_side();
-        self.detect.detect(&page, Engine::prepare(&page, side))?;
+        self.detect
+            .detect(&page, Engine::prepare(&page, side).tensor)?;
         self.ocr
             .read(&image::imageops::crop_imm(&page, 480, 380, 100, 160).to_image())?;
         self.inpaint.warm(&page)?;

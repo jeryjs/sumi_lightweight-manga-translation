@@ -9,6 +9,7 @@ use anyhow::Result;
 use image::RgbImage;
 use ort::session::Session;
 use ort::value::Tensor;
+use rayon::prelude::*;
 use sumi_koharu::koharu_layout_highres::{self as klh, Layout, Thresholds};
 
 use crate::runtime::{Device, Runtime, oe};
@@ -18,110 +19,128 @@ pub const RES: usize = 1920;
 const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
 const STD: [f32; 3] = [0.229, 0.224, 0.225];
 
-fn area_weights(input: usize, output: usize) -> Vec<f32> {
+/// cv2 INTER_AREA taps per output index: (source index, weight) in ascending source order, i.e.
+/// only the non-zero entries of the dense weight row of the P1d port. Every source index gets at
+/// most one weight, so summing the taps in this order is bit-identical to the dense loops.
+fn area_taps(input: usize, output: usize) -> Vec<Vec<(usize, f32)>> {
     let scale = input as f64 / output as f64;
-    let mut weights = vec![0.0f32; output * input];
-    for (dst, row) in weights.chunks_exact_mut(input).enumerate() {
-        let start = dst as f64 * scale;
-        let end = start + scale;
-        let cell = scale.min(input as f64 - start);
-        let last = (end.floor() as i64).min(input as i64 - 1);
-        let first = (start.ceil() as i64).min(last);
-        if first as f64 - start > 1e-3 {
-            row[first as usize - 1] += ((first as f64 - start) / cell) as f32;
-        }
-        for src in first..last {
-            row[src as usize] += (1.0 / cell) as f32;
-        }
-        if end - last as f64 > 1e-3 {
-            row[last as usize] += ((end - last as f64).min(1.0).min(cell) / cell) as f32;
-        }
+    (0..output)
+        .map(|dst| {
+            let start = dst as f64 * scale;
+            let end = start + scale;
+            let cell = scale.min(input as f64 - start);
+            let last = (end.floor() as i64).min(input as i64 - 1);
+            let first = (start.ceil() as i64).min(last);
+            let mut taps = Vec::with_capacity((last - first + 2) as usize);
+            if first as f64 - start > 1e-3 {
+                taps.push((first as usize - 1, ((first as f64 - start) / cell) as f32));
+            }
+            for src in first..last {
+                taps.push((src as usize, (1.0 / cell) as f32));
+            }
+            if end - last as f64 > 1e-3 {
+                let wl = (end - last as f64).min(1.0).min(cell) / cell;
+                taps.push((last as usize, wl as f32));
+            }
+            taps
+        })
+        .collect()
+}
+
+/// ImageNet normalisation of one 0..255 sample of channel `c`.
+fn norm(c: usize, v: f32) -> f32 {
+    (v / 255.0 - MEAN[c]) / STD[c]
+}
+
+/// Bilinear source pair and weight for one output index (cv2 INTER_LINEAR, half-pixel centres).
+fn linear_tap(dst: usize, len: usize, out: usize) -> (usize, usize, f64) {
+    let s = len as f64 / out as f64;
+    let real = (s * (dst as f64 + 0.5) - 0.5).max(0.0);
+    let i0 = (real.floor() as usize).min(len - 1);
+    if i0 < len - 1 {
+        (i0, i0 + 1, real - i0 as f64)
+    } else {
+        (i0, i0, 0.0)
     }
-    weights
 }
 
 /// Page -> normalised CHW [3,res,res] (long side scaled to `res`, white padding).
+/// cv2 INTER_AREA down / bilinear up as in the P1d harness. Output rows run in parallel: each
+/// does the vertical pass over the interleaved RGB source rows, then the horizontal pass and the
+/// normalisation straight into the three planes.
 pub fn preprocess(img: &RgbImage, res: usize) -> Vec<f32> {
     let (h, w) = (img.height() as usize, img.width() as usize);
-    let raw = img.as_raw();
+    let raw = img.as_raw().as_slice();
     let scale = res as f64 / h.max(w) as f64;
     let side = |len: usize| ((len as f64 * scale).round_ties_even() as i64).max(1) as usize;
     let (nh, nw) = (side(h), side(w));
-    let resized: Vec<f32> = if (nh, nw) == (h, w) {
-        let mut v = vec![0f32; 3 * h * w];
-        for (i, px) in raw.as_chunks::<3>().0.iter().enumerate() {
-            for c in 0..3 {
-                v[c * h * w + i] = px[c] as f32;
+    let plane = res * res;
+    let mut chw = vec![0f32; 3 * plane];
+    for (c, p) in chw.chunks_exact_mut(plane).enumerate() {
+        p.fill((1.0 - MEAN[c]) / STD[c]);
+    }
+    let (p0, rest) = chw.split_at_mut(plane);
+    let (p1, p2) = rest.split_at_mut(plane);
+    let rows = p0[..nh * res]
+        .par_chunks_mut(res)
+        .zip(p1[..nh * res].par_chunks_mut(res))
+        .zip(p2[..nh * res].par_chunks_mut(res))
+        .enumerate();
+    let stride = 3 * w;
+    if (nh, nw) == (h, w) {
+        rows.for_each(|(y, ((r0, r1), r2))| {
+            let mut out = [r0, r1, r2];
+            for (x, px) in raw[y * stride..(y + 1) * stride]
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .enumerate()
+            {
+                for (c, o) in out.iter_mut().enumerate() {
+                    o[x] = norm(c, px[c] as f32);
+                }
             }
-        }
-        v
+        });
     } else if scale < 1.0 {
-        let rows = area_weights(h, nh);
-        let cols = area_weights(w, nw);
-        let mut tmp = vec![0f32; 3 * nh * w];
-        for c in 0..3 {
-            for ih in 0..nh {
-                let r = &rows[ih * h..(ih + 1) * h];
-                for x in 0..w {
-                    let mut acc = 0f32;
-                    for (y, &rw) in r.iter().enumerate() {
-                        if rw != 0.0 {
-                            acc += rw * raw[(y * w + x) * 3 + c] as f32;
+        let (ty, tx) = (area_taps(h, nh), area_taps(w, nw));
+        rows.for_each_init(
+            || vec![0f32; stride],
+            |acc, (iy, ((r0, r1), r2))| {
+                acc.fill(0.0);
+                for &(y, wt) in &ty[iy] {
+                    let src = &raw[y * stride..(y + 1) * stride];
+                    for (a, &p) in acc.iter_mut().zip(src) {
+                        *a += wt * p as f32;
+                    }
+                }
+                let mut out = [r0, r1, r2];
+                for (ix, taps) in tx.iter().enumerate() {
+                    let mut s = [0f32; 3];
+                    for &(x, wt) in taps {
+                        for (c, sc) in s.iter_mut().enumerate() {
+                            *sc += acc[x * 3 + c] * wt;
                         }
                     }
-                    tmp[(c * nh + ih) * w + x] = acc;
+                    for (c, o) in out.iter_mut().enumerate() {
+                        o[ix] = norm(c, s[c].round_ties_even());
+                    }
                 }
-            }
-        }
-        let mut out = vec![0f32; 3 * nh * nw];
-        for c in 0..3 {
-            for ih in 0..nh {
-                let row = &tmp[(c * nh + ih) * w..(c * nh + ih + 1) * w];
-                for iw in 0..nw {
-                    let col = &cols[iw * w..(iw + 1) * w];
-                    let acc: f32 = row.iter().zip(col).map(|(a, b)| a * b).sum();
-                    out[(c * nh + ih) * nw + iw] = acc.round_ties_even();
-                }
-            }
-        }
-        out
+            },
+        );
     } else {
-        let (sy, sx) = (h as f64 / nh as f64, w as f64 / nw as f64);
-        let axis = |dst: usize, len: usize, s: f64| {
-            let real = (s * (dst as f64 + 0.5) - 0.5).max(0.0);
-            let i0 = (real.floor() as usize).min(len - 1);
-            if i0 < len - 1 {
-                (i0, i0 + 1, real - i0 as f64)
-            } else {
-                (i0, i0, 0.0)
-            }
-        };
-        let mut out = vec![0f32; 3 * nh * nw];
-        for dy in 0..nh {
-            let (y0, y1, wy) = axis(dy, h, sy);
-            for dx in 0..nw {
-                let (x0, x1, wx) = axis(dx, w, sx);
-                for c in 0..3 {
+        let cols: Vec<_> = (0..nw).map(|dx| linear_tap(dx, w, nw)).collect();
+        rows.for_each(|(dy, ((r0, r1), r2))| {
+            let (y0, y1, wy) = linear_tap(dy, h, nh);
+            let mut out = [r0, r1, r2];
+            for (dx, &(x0, x1, wx)) in cols.iter().enumerate() {
+                for (c, o) in out.iter_mut().enumerate() {
                     let p = |yy: usize, xx: usize| raw[(yy * w + xx) * 3 + c] as f64;
                     let top = p(y0, x0) + (p(y0, x1) - p(y0, x0)) * wx;
                     let bot = p(y1, x0) + (p(y1, x1) - p(y1, x0)) * wx;
-                    out[(c * nh + dy) * nw + dx] =
-                        ((top + (bot - top) * wy) as f32).round_ties_even();
+                    o[dx] = norm(c, ((top + (bot - top) * wy) as f32).round_ties_even());
                 }
             }
-        }
-        out
-    };
-    let plane = res * res;
-    let mut chw = vec![0f32; 3 * plane];
-    for c in 0..3 {
-        chw[c * plane..(c + 1) * plane].fill((1.0 - MEAN[c]) / STD[c]);
-        for y in 0..nh {
-            for x in 0..nw {
-                let v = resized[(c * nh + y) * nw + x];
-                chw[c * plane + y * res + x] = (v / 255.0 - MEAN[c]) / STD[c];
-            }
-        }
+        });
     }
     chw
 }
@@ -283,5 +302,160 @@ mod masks_at_tests {
             assert!(m.pixels == s.pixels, "mask {i} pixels differ");
         }
         assert!(masks_at(&planes, S, 0, w, h).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod preprocess_tests {
+    use super::{MEAN, STD, preprocess};
+    use image::RgbImage;
+
+    /// The original dense single-threaded implementation, kept as the reference.
+    fn area_weights(input: usize, output: usize) -> Vec<f32> {
+        let scale = input as f64 / output as f64;
+        let mut weights = vec![0.0f32; output * input];
+        for (dst, row) in weights.chunks_exact_mut(input).enumerate() {
+            let start = dst as f64 * scale;
+            let end = start + scale;
+            let cell = scale.min(input as f64 - start);
+            let last = (end.floor() as i64).min(input as i64 - 1);
+            let first = (start.ceil() as i64).min(last);
+            if first as f64 - start > 1e-3 {
+                row[first as usize - 1] += ((first as f64 - start) / cell) as f32;
+            }
+            for src in first..last {
+                row[src as usize] += (1.0 / cell) as f32;
+            }
+            if end - last as f64 > 1e-3 {
+                row[last as usize] += ((end - last as f64).min(1.0).min(cell) / cell) as f32;
+            }
+        }
+        weights
+    }
+
+    fn reference(img: &RgbImage, res: usize) -> Vec<f32> {
+        let (h, w) = (img.height() as usize, img.width() as usize);
+        let raw = img.as_raw();
+        let scale = res as f64 / h.max(w) as f64;
+        let side = |len: usize| ((len as f64 * scale).round_ties_even() as i64).max(1) as usize;
+        let (nh, nw) = (side(h), side(w));
+        let resized: Vec<f32> = if (nh, nw) == (h, w) {
+            let mut v = vec![0f32; 3 * h * w];
+            for (i, px) in raw.as_chunks::<3>().0.iter().enumerate() {
+                for c in 0..3 {
+                    v[c * h * w + i] = px[c] as f32;
+                }
+            }
+            v
+        } else if scale < 1.0 {
+            let rows = area_weights(h, nh);
+            let cols = area_weights(w, nw);
+            let mut tmp = vec![0f32; 3 * nh * w];
+            for c in 0..3 {
+                for ih in 0..nh {
+                    let r = &rows[ih * h..(ih + 1) * h];
+                    for x in 0..w {
+                        let mut acc = 0f32;
+                        for (y, &rw) in r.iter().enumerate() {
+                            if rw != 0.0 {
+                                acc += rw * raw[(y * w + x) * 3 + c] as f32;
+                            }
+                        }
+                        tmp[(c * nh + ih) * w + x] = acc;
+                    }
+                }
+            }
+            let mut out = vec![0f32; 3 * nh * nw];
+            for c in 0..3 {
+                for ih in 0..nh {
+                    let row = &tmp[(c * nh + ih) * w..(c * nh + ih + 1) * w];
+                    for iw in 0..nw {
+                        let col = &cols[iw * w..(iw + 1) * w];
+                        let acc: f32 = row.iter().zip(col).map(|(a, b)| a * b).sum();
+                        out[(c * nh + ih) * nw + iw] = acc.round_ties_even();
+                    }
+                }
+            }
+            out
+        } else {
+            let (sy, sx) = (h as f64 / nh as f64, w as f64 / nw as f64);
+            let axis = |dst: usize, len: usize, s: f64| {
+                let real = (s * (dst as f64 + 0.5) - 0.5).max(0.0);
+                let i0 = (real.floor() as usize).min(len - 1);
+                if i0 < len - 1 {
+                    (i0, i0 + 1, real - i0 as f64)
+                } else {
+                    (i0, i0, 0.0)
+                }
+            };
+            let mut out = vec![0f32; 3 * nh * nw];
+            for dy in 0..nh {
+                let (y0, y1, wy) = axis(dy, h, sy);
+                for dx in 0..nw {
+                    let (x0, x1, wx) = axis(dx, w, sx);
+                    for c in 0..3 {
+                        let p = |yy: usize, xx: usize| raw[(yy * w + xx) * 3 + c] as f64;
+                        let top = p(y0, x0) + (p(y0, x1) - p(y0, x0)) * wx;
+                        let bot = p(y1, x0) + (p(y1, x1) - p(y1, x0)) * wx;
+                        out[(c * nh + dy) * nw + dx] =
+                            ((top + (bot - top) * wy) as f32).round_ties_even();
+                    }
+                }
+            }
+            out
+        };
+        let plane = res * res;
+        let mut chw = vec![0f32; 3 * plane];
+        for c in 0..3 {
+            chw[c * plane..(c + 1) * plane].fill((1.0 - MEAN[c]) / STD[c]);
+            for y in 0..nh {
+                for x in 0..nw {
+                    let v = resized[(c * nh + y) * nw + x];
+                    chw[c * plane + y * res + x] = (v / 255.0 - MEAN[c]) / STD[c];
+                }
+            }
+        }
+        chw
+    }
+
+    fn page(w: u32, h: u32) -> RgbImage {
+        RgbImage::from_fn(w, h, |x, y| {
+            let v = |c: u32| {
+                let flat = (x / 17 + y / 11) % 3 == 0;
+                if flat {
+                    255
+                } else {
+                    ((x * 7 + y * 13 + c * 29) ^ (x * y)) as u8
+                }
+            };
+            image::Rgb([v(0), v(1), v(2)])
+        })
+    }
+
+    #[test]
+    fn matches_dense_reference_bitwise() {
+        // area down (portrait, landscape, ratios just below 1 and far below), identity, bilinear up
+        let cases = [
+            (300, 217, 96),
+            (217, 300, 96),
+            (250, 400, 64),
+            (130, 97, 128),
+            (1111, 1601, 312),
+            (97, 131, 131),
+            (131, 97, 131),
+            (40, 64, 128),
+            (64, 40, 100),
+        ];
+        for (w, h, res) in cases {
+            let img = page(w, h);
+            let (a, b) = (reference(&img, res), preprocess(&img, res));
+            assert_eq!(a.len(), b.len());
+            let bad = a
+                .iter()
+                .zip(&b)
+                .filter(|(x, y)| x.to_bits() != y.to_bits())
+                .count();
+            assert_eq!(bad, 0, "{w}x{h} -> {res}: {bad} values differ");
+        }
     }
 }

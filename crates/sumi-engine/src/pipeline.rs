@@ -206,7 +206,7 @@ impl PageOptions {
 }
 
 pub trait Detect {
-    /// `pre` = [`Engine::prepare`]`(page)` (run ahead on the queue's prep thread).
+    /// `pre` = the [`Engine::prepare`]`(page)` tensor (run ahead on the queue's prep thread).
     fn detect(&mut self, page: &RgbImage, pre: Vec<f32>) -> Result<Layout>;
     /// Square side of the [`Engine::prepare`] tensor this detector takes (1920/1272/1032, D33);
     /// 0 = nothing is prepared ahead (`pre` is empty).
@@ -544,6 +544,12 @@ fn translate_blocks(
     Ok(out)
 }
 
+/// Layout input prepared ahead of the detector, with the time the preparation took (ms).
+pub struct Prepared {
+    pub tensor: Vec<f32>,
+    pub ms: f64,
+}
+
 /// GPU-phase output handed to the post thread.
 pub struct Mid {
     blocks: Vec<Block>,
@@ -578,12 +584,15 @@ impl Engine {
         f.finish(page, opts, mid, &cancel, emit)
     }
 
-    /// CPU layout preprocess; the queue runs it on its prep thread while the GPU is busy.
-    pub fn prepare(page: &RgbImage, side: usize) -> Vec<f32> {
-        if side == 0 {
-            return Vec::new();
-        }
-        crate::layout::preprocess(page, side)
+    /// CPU layout preprocess, timed; the queue runs it on its prep thread while the GPU is busy.
+    pub fn prepare(page: &RgbImage, side: usize) -> Prepared {
+        let t = Instant::now();
+        let tensor = if side == 0 {
+            Vec::new()
+        } else {
+            crate::layout::preprocess(page, side)
+        };
+        Prepared { tensor, ms: ms(t) }
     }
 
     /// GPU phase of one page (detect, OCR, translate ∥ inpaint); `pre` = [`Engine::prepare`].
@@ -591,18 +600,19 @@ impl Engine {
     pub fn gpu(
         &mut self,
         page: &RgbImage,
-        pre: Vec<f32>,
+        pre: Prepared,
         opts: &PageOptions,
         cancel: &Cancel,
         emit: &mut dyn FnMut(Event),
     ) -> Result<Mid> {
         cancel.check()?;
         let mut timings = BTreeMap::new();
+        timings.insert("prepare", pre.ms);
         let t_all = Instant::now();
 
         self.enter(Stage::Detect, emit);
         let t = Instant::now();
-        let layout = self.detect.detect(page, pre)?;
+        let layout = self.detect.detect(page, pre.tensor)?;
         timings.insert("detect", ms(t));
         for (k, v) in self.detect.split() {
             timings.insert(k, v);
@@ -903,7 +913,9 @@ impl Finisher {
             timings.insert("sfx", ms(t));
         }
         timings.insert("post", ms(t_post));
-        timings.insert("total", ms(t_all));
+        // prepare ran before t_all (on the prep thread or inline): total is the page's whole work
+        let prepare = timings.get("prepare").copied().unwrap_or(0.0);
+        timings.insert("total", ms(t_all) + prepare);
         self.stage = None;
         emit(Event::Done(Box::new(PageResult {
             image: from_l(&fin),
