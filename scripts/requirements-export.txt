@@ -1,0 +1,20 @@
+# Pinned toolchain for scripts/export-tier.py (export-layout.py, layout_rewrite_attention.py, layout_fp16_head.py).
+# Python 3.13. Install:
+#   uv venv venv --python 3.13
+#   uv pip install -p venv -r scripts/requirements-export.txt --index-strategy unsafe-best-match
+# rfdetr 1.12.1 is the oldest release that imports on torch 2.16 (torch.jit.script removed): it falls back to
+# eager when scripting is unavailable. Output parity vs the reference exports: see models.rs LocalExport.
+--index-url https://pypi.org/simple
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.16.0+cpu
+torchvision==0.29.2+cpu
+rfdetr==1.12.1
+transformers==5.27.1
+safetensors==0.8.0
+numpy==2.5.5
+onnx==1.24.0
+onnx-ir==1.2.0
+onnxscript==0.7.2
+onnxconverter-common==1.16.0
+ml_dtypes==0.7.0
+protobuf==7.37.1

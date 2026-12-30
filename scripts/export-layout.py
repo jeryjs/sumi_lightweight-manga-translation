@@ -13,9 +13,11 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-# torch 2.16 (future build) dropped torch.jit.script; rfdetr imports it at module load.
-torch.jit.script = lambda f=None, **kw: (f if f is not None else (lambda g: g))
 warnings.filterwarnings("ignore")
+
+# rfdetr >= 1.14 registers a deterministic keypoint-schema buffer (derived from num_keypoints_per_class, not
+# learned); the koharu-highres safetensors predate it. Every other key must match exactly.
+SCHEMA_BUFFERS = {"_kp_active_mask"}
 
 
 def load_lw(weights: str, native_res: int):
@@ -24,8 +26,9 @@ def load_lw(weights: str, native_res: int):
     m = RFDETRSeg2XLarge(pretrain_weights=None, resolution=native_res, num_select=160, num_classes=4, device="cpu")
     lw = m.model.model
     sd = load_file(weights, device="cpu")
-    r = lw.load_state_dict(sd, strict=True)
-    assert not r.missing_keys and not r.unexpected_keys, (r.missing_keys, r.unexpected_keys)
+    r = lw.load_state_dict(sd, strict=False)
+    missing = set(r.missing_keys) - SCHEMA_BUFFERS
+    assert not missing and not r.unexpected_keys, (sorted(missing), r.unexpected_keys)
     lw.eval()
     lw.export()
     return lw
@@ -38,12 +41,15 @@ class MainWrap(nn.Module):
 
     def forward(self, pixel_values):
         lw = self.lw
-        srcs, _, poss = lw.backbone(pixel_values)
-        hs, ref, _, _ = lw.transformer(
+        # rfdetr 1.12 export API (requirements-export.txt): Joiner.forward_export -> (feats, masks, poss, cross_attn);
+        # Transformer -> (hs, ref, hs_enc, ref_enc, ..., cls_ts).
+        srcs, _, poss, cross = lw.backbone(pixel_values)
+        hs, ref = lw.transformer(
             srcs, None, poss,
             lw.refpoint_embed.weight[: lw.num_queries],
             lw.query_feat.weight[: lw.num_queries],
-        )
+            cross_attn_srcs=cross,
+        )[:2]
         delta = lw.bbox_embed(hs)
         cxcy = delta[..., :2] * ref[..., 2:] + ref[..., :2]
         wh = delta[..., 2:].exp() * ref[..., 2:]

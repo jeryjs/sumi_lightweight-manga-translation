@@ -60,6 +60,10 @@ def rewrite(src, dst, fp16_mha=True):
         out_nodes.append(helper.make_node("Reshape", [mha_out, pre + "_o_shape"], [pre + "_o_r"], name=pre + "_o_r_n"))
         out_nodes.append(helper.make_node("Transpose", [pre + "_o_r"], [out], name=pre + "_o_t", perm=[0, 2, 1, 3]))
         n_rewritten += 1
+    # torch.export stamps every node with a stack trace holding absolute local paths (venv, script); they make the
+    # bytes depend on the machine and leak paths into the shipped file. Inference ignores them.
+    for node in out_nodes:
+        del node.metadata_props[:]
     del m.graph.node[:]
     m.graph.node.extend(out_nodes)
     # ensure com.microsoft opset import

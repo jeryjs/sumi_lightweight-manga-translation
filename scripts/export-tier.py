@@ -4,7 +4,11 @@ usage: python scripts/export-tier.py <1272|1032> <koharu-highres.safetensors> <m
 
 Pipeline (X2, RESEARCH.md): export-layout.py main --dynamo (opset 23) -> layout_rewrite_attention.py
 (std Attention -> fp16 com.microsoft.MultiHeadAttention, exact parity at 1920) ; export-layout.py head
--> layout_fp16_head.py. Needs torch + rfdetr 1.7.0 + onnx + onnxconverter-common (X2 venv).
+-> layout_fp16_head.py. Toolchain pinned in scripts/requirements-export.txt (torch 2.16, rfdetr 1.12.1).
+With these pins the export is byte-deterministic across machines/venvs (node stack traces are stripped). The mask
+heads match the reference byte-for-byte; the main graphs were exported with the pre-2.16 toolchain and differ in
+graph structure (h1032 c1f358fd..., h1272 db15dab4... now), with outputs identical: max |diff| 0.0 on ORT CPU and
+identical 15-page corpus PNGs + block JSON (.references/reports/export-fix.md).
 Source weights sha256 03de2f77281974f5084cdd8652ace2b55dc15ac0378aed66654e62537cdda255.
 Writes <models_dir>/layout-h<res>/ and compares sha256 with the reference export (models.rs LocalExport).
 """
@@ -53,7 +57,8 @@ def main():
         print(("OK  " if got == want else "DIFF"), name, got)
         bad += got != want
     if bad:
-        print("note: hash differs from the reference export (torch/onnx versions); re-run the 15-page corpus gate")
+        print("note: a main-graph DIFF vs the pre-2.16 reference is expected (see docstring); accept it only after "
+              "max |diff| 0.0 vs the reference on ORT CPU plus identical 15-page corpus blocks")
 
 
 if __name__ == "__main__":
