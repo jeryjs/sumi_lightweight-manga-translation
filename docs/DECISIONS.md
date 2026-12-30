@@ -215,6 +215,12 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
   lite-4g 11.1 s/page, 1.37 GB. h792 measured: 20.7 s, 1.9 GB, recall 0.901 (not adopted). int8 main graph breaks detection.
 - Android test device: M52 only. WSA is not used (owner ruling, unstable and a poor proxy).
 
+## D38 mobile-8g uses h792 (owner, 2026-12-30; evidence RESEARCH E7)
+- mobile-8g detection = own h792 re-export of koharu-layout-highres + full mask head (was h1032).
+  M52: wall p50 17.0 s vs 30.7 s, 1.9 GB vs 2.8 GB peak; visible losses 3 small blocks + 1 over-erase on the corpus.
+- h1032 stays available as an alternate for mobile-8g in the M1 model catalogue. Still above the 10-15 s target on a
+  throttled M52; detector main graph and inpaint are the remaining costs.
+
 ## D37 Model catalogue + selection in the Sumi CLI (owner, 2026-12-30) - implemented as M1
 - Tier = preset and recommendation, not a hard-wired bundle. Models are chosen per stage (detect, mask, OCR, inpaint,
   translate); anything not overridden follows the preset.
