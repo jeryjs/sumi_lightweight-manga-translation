@@ -200,6 +200,12 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
   | Phone/4 GB fast | old phone, i5 server | ogkalu v4-s int8 + LGLayout | LGTextMask + box/ink fallback |
 - Every tier gets a written RAM/VRAM budget and must pass the 15-page corpus before shipping.
 
+## D36 Translation is the layer, Sumi is one backend (owner, 2026-12-30) - supersedes D31 REVISED for code names
+- In TachiyomiSY, all code of the connector layer uses neutral Translation* naming (classes, files, functions, internal ids,
+  logcat tags, resource section comments).
+- "Sumi" appears only in code that exists specifically to talk to a Sumi server (backend client, protocol models, job client).
+- Exception kept: the // Sumi --> upstream edit markers. No aliases or migration (unshipped). Implemented as P9b.
+
 ## D35 One executable: sumi serve (owner, 2026-12-30)
 - sumi.exe is the only release executable. `sumi serve` runs the protocol v1 server via the sumi-server library.
 - The standalone sumi-server binary and the CLI's old server.rs (127.0.0.1:7878, no auth) are deleted, no shims.
