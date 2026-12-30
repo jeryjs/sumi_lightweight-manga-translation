@@ -41,19 +41,27 @@ fn median(mut v: Vec<f64>) -> f64 {
     }
 }
 
-/// (peak working set, peak commit) of this process in MiB.
+/// (working set, private commit) of this process now, in MiB.
 #[cfg(windows)]
-fn peak_ram_mib() -> (u64, u64) {
-    #[repr(C)]
-    struct Pmc {
-        cb: u32,
-        faults: u32,
-        peak_ws: usize,
-        ws: usize,
-        qp: [usize; 4],
-        commit: usize,
-        peak_commit: usize,
-    }
+fn ram_now_mib() -> (u64, u64) {
+    let c = pmc();
+    ((c.ws >> 20) as u64, (c.commit >> 20) as u64)
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct Pmc {
+    cb: u32,
+    faults: u32,
+    peak_ws: usize,
+    ws: usize,
+    qp: [usize; 4],
+    commit: usize,
+    peak_commit: usize,
+}
+
+#[cfg(windows)]
+fn pmc() -> Pmc {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetCurrentProcess() -> *mut core::ffi::c_void;
@@ -70,21 +78,61 @@ fn peak_ram_mib() -> (u64, u64) {
     };
     // SAFETY: c is a PROCESS_MEMORY_COUNTERS-sized struct with cb set.
     unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) };
-    let _ = (c.ws, c.commit);
+    let _ = (c.faults, c.qp);
+    c
+}
+
+/// (peak working set, peak commit) of this process in MiB.
+#[cfg(windows)]
+fn peak_ram_mib() -> (u64, u64) {
+    let c = pmc();
     ((c.peak_ws >> 20) as u64, (c.peak_commit >> 20) as u64)
+}
+
+/// (VmRSS, VmRSS) in MiB now on Linux/Android.
+#[cfg(not(windows))]
+fn ram_now_mib() -> (u64, u64) {
+    let kb = status_kb("VmRSS:");
+    (kb / 1024, kb / 1024)
+}
+
+#[cfg(not(windows))]
+fn status_kb(key: &str) -> u64 {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with(key))
+                .and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
+        })
+        .unwrap_or(0)
+}
+
+/// Per-stage memory peaks: the stage label is the last stage the page entered; a sampler
+/// thread reads the process memory every 20 ms and keeps the max per label.
+#[derive(Default)]
+struct StagePeaks {
+    label: std::sync::Mutex<&'static str>,
+    peaks: std::sync::Mutex<BTreeMap<&'static str, (u64, u64)>>,
+}
+
+impl StagePeaks {
+    fn set(&self, l: &'static str) {
+        *self.label.lock().unwrap() = l;
+    }
+    fn sample(&self) {
+        let (ws, commit) = ram_now_mib();
+        let l = *self.label.lock().unwrap();
+        let mut p = self.peaks.lock().unwrap();
+        let e = p.entry(l).or_default();
+        *e = (e.0.max(ws), e.1.max(commit));
+    }
 }
 
 /// (VmHWM, VmHWM) in MiB on Linux/Android.
 #[cfg(not(windows))]
 fn peak_ram_mib() -> (u64, u64) {
-    let kb = std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|s| {
-            s.lines()
-                .find(|l| l.starts_with("VmHWM:"))
-                .and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
-        })
-        .unwrap_or(0);
+    let kb = status_kb("VmHWM:");
     (kb / 1024, kb / 1024)
 }
 
@@ -199,6 +247,18 @@ fn main() -> Result<()> {
         })
     };
 
+    let stage_peaks = Arc::new(StagePeaks::default());
+    stage_peaks.set("load");
+    let sampler = {
+        let (sp, stop) = (stage_peaks.clone(), stop.clone());
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                sp.sample();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        })
+    };
+
     let t_load = Instant::now();
     let devices = Arc::new(std::sync::Mutex::new(Vec::new()));
     let d2 = devices.clone();
@@ -210,6 +270,7 @@ fn main() -> Result<()> {
         Ok(e)
     })?;
     let load_s = t_load.elapsed().as_secs_f64();
+    stage_peaks.set("between");
     let after_load = peak.load(Ordering::Relaxed);
     eprintln!(
         "loaded in {load_s:.2}s devices={:?} vram idle={idle} MiB after-load={after_load} MiB",
@@ -267,7 +328,7 @@ fn main() -> Result<()> {
             match ev {
                 Event::Blocks(_) => n_blocks_ev += 1,
                 Event::Patch(_) => n_patch += 1,
-                Event::Stage(_) => {}
+                Event::Stage(s) => stage_peaks.set(s.as_str()),
                 Event::Failed { stage, message } => {
                     failed += 1;
                     eprintln!("[{stem}] FAILED at {stage:?}: {message}");
@@ -293,6 +354,7 @@ fn main() -> Result<()> {
                     )?;
                     rows.push(serde_json::json!({ "page": stem, "wall_ms": wall, "timings_ms": r.timings_ms, "blocks": blocks, "translated": translated, "patches": n_patch, "inpaint": r.inpaint_model }));
                     previous = r.source_lines.clone();
+                    stage_peaks.set("between");
                     break;
                 }
             }
@@ -301,6 +363,14 @@ fn main() -> Result<()> {
     let elapsed_s = t_run.elapsed().as_secs_f64();
     stop.store(true, Ordering::Relaxed);
     let _ = poller.join();
+    let _ = sampler.join();
+    let stage_mib: BTreeMap<&str, serde_json::Value> = stage_peaks
+        .peaks
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(k, (ws, c))| (*k, serde_json::json!({ "ws": ws, "commit": c })))
+        .collect();
     let peak = peak.load(Ordering::Relaxed);
     let medians: BTreeMap<String, f64> = stages
         .into_iter()
@@ -311,7 +381,7 @@ fn main() -> Result<()> {
         "pages": pages.len(), "failed": failed, "load_s": load_s,
         "peak_ws_mib": ram_ws, "peak_commit_mib": ram_commit, "devices": *devices.lock().unwrap(),
         "vram_idle_mib": idle, "vram_after_load_mib": after_load, "vram_peak_mib": peak, "vram_peak_delta_mib": peak.saturating_sub(idle),
-        "median_ms": medians, "context": context, "ahead": ahead, "elapsed_s": elapsed_s, "rows": rows,
+        "stage_peak_mib": stage_mib, "median_ms": medians, "context": context, "ahead": ahead, "elapsed_s": elapsed_s, "rows": rows,
     });
     std::fs::write(
         out.join("summary.json"),
@@ -319,7 +389,7 @@ fn main() -> Result<()> {
     )?;
     println!(
         "{}",
-        serde_json::json!({ "pages": pages.len(), "failed": failed, "load_s": load_s, "peak_ws_mib": ram_ws, "peak_commit_mib": ram_commit, "vram_idle_mib": idle, "vram_peak_mib": peak, "median_ms": summary["median_ms"] })
+        serde_json::json!({ "pages": pages.len(), "failed": failed, "load_s": load_s, "peak_ws_mib": ram_ws, "peak_commit_mib": ram_commit, "vram_idle_mib": idle, "vram_peak_mib": peak, "stage_peak_mib": summary["stage_peak_mib"], "median_ms": summary["median_ms"] })
     );
     if failed > 0 {
         std::process::exit(3);
