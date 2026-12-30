@@ -82,7 +82,7 @@ pub struct LocalExport {
 pub const LAYOUT_H1272: LocalExport = LocalExport {
     key: "layout-h1272",
     local: "layout-h1272",
-    script: "scripts/export-layout.py 1272",
+    script: "scripts/export-tier.py 1272",
     files: &[
         (
             "layout-h1272.onnx",
@@ -98,7 +98,7 @@ pub const LAYOUT_H1272: LocalExport = LocalExport {
 pub const LAYOUT_H1032: LocalExport = LocalExport {
     key: "layout-h1032",
     local: "layout-h1032",
-    script: "scripts/export-layout.py 1032",
+    script: "scripts/export-tier.py 1032",
     files: &[
         (
             "layout-h1032.onnx",
