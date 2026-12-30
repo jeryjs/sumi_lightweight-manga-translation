@@ -137,6 +137,9 @@
   (and h1032 alternate) in the M1 catalogue; /v1/info models.detect not checked live; still above 15 s when throttled.
 - Running: M1 model catalogue + per-stage selection (D37).
 - Running in parallel with M1: T2 OpenAI-compatible hardening + D39 page-language majority rule.
+- Done: M1 model catalogue + selection. Open: host layout-h792/h1272/h1032 (no download URL yet); re-time gpu-8g/gpu-4g
+  on an idle GPU (M1 timings contended); first release carrying model-catalog.toml; lite-4g re-letters the cover logo;
+  cpu-16g page02 one erased bubble without lettering.
 - Later (owner): Language sprint - test es, ko, ru, pt, fr (ExHentai non-H galleries + language filters) and implement proper
   support (OCR routing, fonts, prompts). Not started.
 - Done: P6 (Tachi sumi-translation e8e8ece3da, 86567e9341): background translation queue + worker, download hook via

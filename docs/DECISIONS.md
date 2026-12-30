@@ -226,6 +226,12 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
 - Must add no extra pass or latency: decide from text already produced by detection/OCR (script counting), not a
   separate language-ID model or second OCR run.
 
+## D37 implemented (16ba9ec, 4983020)
+- model-catalog.toml (repo root) is the single source of models (20 entries, sha256 per file, urls[] fallback, tiers[] +
+  min_tier, budgets). [models] preset + per-stage overrides in sumi.toml replace [runtime].tier (no alias); --tier still
+  overrides. TUI model screen (M); refresh validates then atomically replaces, falls back to the embedded copy.
+- Agent rule: time limits given to subagents are stated in UTC (an owner-local time caused a VRAM-cap breach in M1).
+
 ## D38 mobile-8g uses h792 (owner, 2026-12-30; evidence RESEARCH E7)
 - mobile-8g detection = own h792 re-export of koharu-layout-highres + full mask head (was h1032).
   M52: wall p50 17.0 s vs 30.7 s, 1.9 GB vs 2.8 GB peak; visible losses 3 small blocks + 1 over-erase on the corpus.
