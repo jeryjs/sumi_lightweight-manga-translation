@@ -146,8 +146,11 @@
   Gemini over HTTPS: 0 page aborts on 30 pages; gpu-8g corpus 1 changed block (checked visually).
 - Running: U0 TUI audit + design (Requests/Logs/Status tabs, zero stdout leaks, mouse-first review, translator picker
   redesign) -> owner approves plan -> U1.. implementation. H2 Hugging Face draft for h792/h1032/h1272 (owner submits).
-- Approved (D40), in order: U1 logging -> U2 shell -> U3 Logs tab + U4 Requests/in-process serve (parallel) -> U5 Status
-  -> U6 Translator overlay -> U7 mouse polish + visual pass at 80x24, 150x42, 220x60. Running: U1.
+- Approved (D40), in order: U1 logging -> U2 shell -> U3 Logs tab + U4 Requests (TUI-started API only) and S2 themed
+  pm2-friendly `sumi serve` console (parallel) -> U5 Status -> U6 Translator overlay -> U7 mouse polish + visual pass.
+  Running: U1.
+- Done: H2 layout re-exports hosted at huggingface.co/jeryjs/koharu-layout-highres-sumi-onnx; catalogue urls added.
+  Follow-up: re-host h1032/h1272 from the pinned toolchain to drop the LEGACY_MAIN exception in export-tier.py.
 - Later (owner): Language sprint - test es, ko, ru, pt, fr (ExHentai non-H galleries + language filters) and implement proper
   support (OCR routing, fonts, prompts). Not started.
 - Done: P6 (Tachi sumi-translation e8e8ece3da, 86567e9341): background translation queue + worker, download hook via

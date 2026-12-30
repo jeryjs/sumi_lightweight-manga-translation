@@ -215,16 +215,18 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
   lite-4g 11.1 s/page, 1.37 GB. h792 measured: 20.7 s, 1.9 GB, recall 0.901 (not adopted). int8 main graph breaks detection.
 - Android test device: M52 only. WSA is not used (owner ruling, unstable and a poor proxy).
 
-## D40 TUI shell + logging (owner-approved 2026-12-30; design .references/reports/u0.md)
+## D40 TUI shell + logging (owner-approved 2026-12-30, amended same day; design .references/reports/u0.md)
 - Rewrite the TUI shell, keep the views: tab bar, overlay stack, focus ring, command palette, real text input, no
   blocking work on the UI thread, redraw on change only, one persistent engine.
-- Logging: `tracing` in every crate via a leaf crate sumi-log (ring buffer + per-job index, rotating file, stderr only
-  outside the TUI). While the TUI runs, fd 1/2 are captured into the log (native ORT/CUDA prints too). Nothing may print
-  to the terminal while the TUI is up. Machine outputs (--json, batch report, doctor, download-models, LISTENING) stay
-  byte-identical.
-- Tabs: Requests (shown when the API server runs; first tab in `sumi serve` on a TTY), Logs, Status. The server runs
-  in-process in the TUI and feeds Requests through a typed JobEvent broadcast from state.rs emit().
-- With the server running, local TUI batches share its GPU queue at LOWER priority than phone requests.
+- Logging: `tracing` in every crate via a leaf crate sumi-log (ring buffer + per-job index, rotating file, stderr outside
+  the TUI). While the TUI runs, fd 1/2 are captured into the log (native ORT/CUDA prints too). Nothing may print to the
+  terminal while the TUI is up. Machine outputs (--json, batch report, doctor, download-models, LISTENING) stay identical.
+- Tabs: Logs and Status always; Requests ONLY when the API server is started from inside the TUI (in-process, fed by a
+  typed JobEvent broadcast from state.rs emit()). Local TUI batches then share its GPU queue at LOWER priority.
+- `sumi serve` NEVER uses the TUI: a pm2/systemd-friendly process with line-oriented output, no alternate screen,
+  graceful shutdown on SIGINT/SIGTERM, LISTENING as the first stdout line. Its console output is colour-coded, themed
+  from the config (NO_COLOR / non-TTY aware), attractive and feature-rich: startup banner (url, token, tier, models,
+  device), one line per request with live stage and timings, periodic stats, optional JSON log format for machines.
 - Translator: own overlay (Local / Endpoint profiles with presets, model fetch, Test). API keys default to the OS
   keyring; env var or plaintext only by explicit choice.
 

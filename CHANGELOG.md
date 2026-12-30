@@ -28,6 +28,7 @@ A rewrite: sumi now runs on its own engine built around Koharu's models, and add
 - Refresh model list: fetches the catalogue from the latest release (checked first; the old copy is kept on failure).
 - Automatic source language: `auto` picks the script most of the page is written in (ties: Japanese, Chinese,
   Korean, then the rest). Text that is already in the target language is left alone.
+- The lighter layout models for phones and CPU-only machines download directly from Hugging Face.
 - Small inpaint model (hayai-inpaint-nano) for phones and low-RAM machines.
 - SFX lexicon: えー -> EHH.
 
