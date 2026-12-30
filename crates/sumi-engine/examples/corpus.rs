@@ -99,7 +99,7 @@ fn main() -> Result<()> {
         MemCaps::default().inpaint,
     );
     let (mut warm, mut translate_mem, mut ahead) = (true, None, false);
-    let (mut tier, mut cpu) = (None, false);
+    let (mut tier, mut cpu, mut threads) = (None, false, None::<usize>);
     let mut pages: Vec<PathBuf> = Vec::new();
     while let Some(a) = args.next() {
         let mut val = || args.next().context("missing value");
@@ -125,6 +125,7 @@ fn main() -> Result<()> {
                 kind = match val()?.as_str() {
                     "ogkalu" => InpaintKind::Ogkalu,
                     "liiesl" => InpaintKind::Liiesl,
+                    "nano" => InpaintKind::Nano,
                     k => bail!("unknown --inpaint-kind {k}"),
                 }
             }
@@ -133,6 +134,7 @@ fn main() -> Result<()> {
             "--ahead" => ahead = true,
             "--tier" => tier = sumi_engine::Tier::parse(&val()?).map_err(anyhow::Error::msg)?,
             "--cpu" => cpu = true,
+            "--threads" => threads = Some(val()?.parse()?),
             "--translate-mem" => translate_mem = Some(val()?.parse()?),
             _ => pages.push(PathBuf::from(a)),
         }
@@ -152,6 +154,7 @@ fn main() -> Result<()> {
             translate_mem_mb: translate_mem
                 .unwrap_or(RuntimeConfig::from_root(&root).translate_mem_mb),
             cuda: !cpu,
+            threads: threads.unwrap_or(RuntimeConfig::from_root(&root).threads),
             ..RuntimeConfig::from_root(&root)
         },
         gpu: !cpu,

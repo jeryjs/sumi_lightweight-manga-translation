@@ -159,6 +159,19 @@ pub const INPAINT_INT8: ModelSpec = ModelSpec {
     },
 };
 
+/// E5 low tiers (mobile-8g / lite-4g): fixed-512 inpaint, ~9 MB.
+pub const INPAINT_NANO: ModelSpec = ModelSpec {
+    key: "inpaint-nano",
+    repo: "JustANormalTinkerer/hayai-inpaint-nano",
+    local: "inpaint-nano",
+    allow: &["hayai_inpaint_nano_512.onnx", "config.json"],
+    info: ModelInfo {
+        mb: 9,
+        about: "text removal for low tiers (hayai-inpaint-nano, 512)",
+        required: &["hayai_inpaint_nano_512.onnx"],
+    },
+};
+
 /// Chinese dialogue OCR (PaddleOCR PP-OCRv4 recogniser, D24).
 pub const ZH_OCR: ModelSpec = ModelSpec {
     key: "zh-ocr",
@@ -221,6 +234,7 @@ pub const SPECS: &[&ModelSpec] = &[
     &OCR_SMALL,
     &INPAINT,
     &INPAINT_INT8,
+    &INPAINT_NANO,
     &TRANSLATE,
     &ZH_OCR,
     &ZH_TRANSLATE,

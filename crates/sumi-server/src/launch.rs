@@ -71,7 +71,7 @@ Options:
   --tier TIER              model tier: auto|gpu-8g|gpu-4g|cpu-16g|mobile-8g|lite-4g (default auto =
                            picked from free VRAM/RAM at start, D33; logged with the reason)
   --inpaint-mode MODE      auto|whole|buckets|windows (default auto)
-  --inpaint-kind KIND      ogkalu|liiesl (default ogkalu)
+  --inpaint-kind KIND      ogkalu|liiesl|nano (default ogkalu)
   --inpaint-mem MB         inpaint memory cap (default 4096)
   --backend BACKEND        local|openai|none (default local)
   --source-lang LANG       engine translate source language (default ja)
@@ -161,6 +161,7 @@ pub fn run(args: impl IntoIterator<Item = String>, host: &Host) -> Result<()> {
                 kind = match val("--inpaint-kind")?.as_str() {
                     "ogkalu" => InpaintKind::Ogkalu,
                     "liiesl" => InpaintKind::Liiesl,
+                    "nano" => InpaintKind::Nano,
                     k => bail!("unknown --inpaint-kind {k}"),
                 }
             }
@@ -284,13 +285,6 @@ pub fn run(args: impl IntoIterator<Item = String>, host: &Host) -> Result<()> {
             let p = models.join("inpaint-lama-int8/lama-manga_int8.onnx");
             p.is_file().then_some(p)
         }
-    };
-    let (kind, mode) = match mode {
-        InpaintMode::Auto => sumi_engine::stages::pick_inpaint(
-            sumi_engine::stages::free_vram_mib(),
-            fallback.is_some(),
-        ),
-        m => (kind, m),
     };
     settings.device = device.unwrap_or_else(|| if gpu { "cuda".into() } else { "cpu".into() });
 

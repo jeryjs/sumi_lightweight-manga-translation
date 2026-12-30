@@ -134,10 +134,12 @@ fn sources(cfg: &EngineConfig) -> BTreeMap<String, Src> {
         m.insert(k.into(), Src::File(p));
     }
     m.insert("ocr".into(), Src::Dir(cfg.ocr_dir.clone()));
-    m.insert("inpaint".into(), Src::File(cfg.inpaint.clone()));
+    // E5: the inpaint model the tier actually loads
+    let (inp, kind, mode) = cfg.inpaint_plan(tier);
+    m.insert("inpaint".into(), Src::File(inp));
     m.insert(
         "inpaint.select".into(),
-        Src::Text(format!("{:?}/{:?}", cfg.inpaint_kind, cfg.inpaint_mode)),
+        Src::Text(format!("{kind:?}/{mode:?}")),
     );
     m.insert(
         "inpaint.fallback".into(),

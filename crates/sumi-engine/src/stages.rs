@@ -330,25 +330,47 @@ pub fn pick_inpaint(free: Option<u64>, has_fallback: bool) -> (InpaintKind, Inpa
     }
 }
 
+impl EngineConfig {
+    /// Inpaint model, kind and mode for `tier` (E5). An explicit mode is kept as configured.
+    /// Auto: mobile-8g / lite-4g run hayai-inpaint-nano windows (0.6 s/page CPU vs 7-8 s for
+    /// LaMa, same visual result), else Liiesl int8 when only it is installed; other tiers use the
+    /// D20 VRAM policy.
+    pub fn inpaint_plan(&self, tier: Tier) -> (PathBuf, InpaintKind, InpaintMode) {
+        if self.inpaint_mode != InpaintMode::Auto {
+            return (self.inpaint.clone(), self.inpaint_kind, self.inpaint_mode);
+        }
+        if matches!(tier, Tier::Mobile8 | Tier::Lite4) {
+            let nano = self
+                .models_dir
+                .join(crate::models::INPAINT_NANO.local)
+                .join(crate::models::INPAINT_NANO.info.required[0]);
+            if nano.is_file() {
+                return (nano, InpaintKind::Nano, InpaintMode::Windows);
+            }
+            if let Some(p) = &self.inpaint_fallback {
+                return (p.clone(), InpaintKind::Liiesl, InpaintMode::Windows);
+            }
+        }
+        let free = if self.gpu { free_vram_mib() } else { None };
+        let (k, m) = pick_inpaint(free, self.inpaint_fallback.is_some());
+        match (&self.inpaint_fallback, k) {
+            (Some(p), InpaintKind::Liiesl) => (p.clone(), k, m),
+            _ => (self.inpaint.clone(), k, m),
+        }
+    }
+}
+
 impl Engine {
     /// Load every stage. Call on the thread that will own the engine (the GPU queue worker).
     /// OCR is routed by `cfg.translate.lang` (D24; ja when no translator is configured).
     pub fn load(cfg: &EngineConfig) -> Result<Self> {
-        let (mut inp_path, mut inp_kind, mut inp_mode) =
-            (cfg.inpaint.clone(), cfg.inpaint_kind, cfg.inpaint_mode);
-        if inp_mode == InpaintMode::Auto {
-            let free = if cfg.gpu { free_vram_mib() } else { None };
-            let (k, m) = pick_inpaint(free, cfg.inpaint_fallback.is_some());
-            if k == InpaintKind::Liiesl
-                && let Some(p) = &cfg.inpaint_fallback
-            {
-                inp_path = p.clone();
-            }
-            (inp_kind, inp_mode) = (k, m);
-            eprintln!("inpaint auto: free VRAM {free:?} MiB -> {k:?} {m:?}");
-        }
         let (tier, tier_reason) = cfg.resolve_tier();
         eprintln!("tier: {} ({tier_reason})", tier.as_str());
+        let (inp_path, inp_kind, inp_mode) = cfg.inpaint_plan(tier);
+        eprintln!(
+            "inpaint: {inp_kind:?} {inp_mode:?} ({})",
+            inp_path.display()
+        );
         let rt = Runtime::init(&cfg.runtime)?;
         let files: Vec<PathBuf> = cfg.detect_files(tier).into_iter().map(|(_, p)| p).collect();
         let detect: Box<dyn Detect> = if tier == Tier::Lite4 {

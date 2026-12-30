@@ -2,6 +2,7 @@
 //! side 800, per panel; per window Koharu's Lama::inference: whole if <= 800, else contour
 //! boxes + margin 128, symmetric pad to 8, alpha-blend by mask). Falls back to Liiesl int8
 //! (fixed 512) when the ogkalu run fails, e.g. on CUDA OOM (D20). Ported from the P1f harness.
+//! Low tiers (E5) run a fixed-512 model directly: Liiesl int8 or hayai-inpaint-nano.
 
 use std::path::{Path, PathBuf};
 
@@ -355,6 +356,15 @@ pub enum InpaintKind {
     Ogkalu,
     /// Liiesl/lama-manga-onnx-quant (single input [1,4,512,512]).
     Liiesl,
+    /// JustANormalTinkerer/hayai-inpaint-nano (img [1,3,512,512] 0..1 + hole_mask -> rgb_comp).
+    Nano,
+}
+
+impl InpaintKind {
+    /// Fixed 512x512 input (windowed only; no whole-page run).
+    pub fn fixed(self) -> bool {
+        self != InpaintKind::Ogkalu
+    }
 }
 
 struct Model {
@@ -430,9 +440,9 @@ impl Model {
         Ok(result)
     }
 
-    /// Fixed-512 Liiesl: native-res embed if the window fits, else aspect-preserving
+    /// Fixed-512 model (Liiesl / nano): native-res embed if the window fits, else aspect-preserving
     /// bicubic fit (P1f harness policy), symmetric pad, blend by mask.
-    fn liiesl(&mut self, img: &RgbImage, mask: &GrayImage) -> Result<RgbImage> {
+    fn fixed512(&mut self, img: &RgbImage, mask: &GrayImage) -> Result<RgbImage> {
         let (cw, ch) = (img.width() as usize, img.height() as usize);
         let scaled = cw > FIXED || ch > FIXED;
         let (sw, sh) = if scaled {
@@ -462,22 +472,38 @@ impl Model {
             (img.as_raw().clone(), mask.as_raw().clone())
         };
         let n = FIXED * FIXED;
-        let mut input = vec![0f32; 4 * n];
+        let nano = self.kind == InpaintKind::Nano;
+        // Liiesl: [rgb * keep, hole] in one tensor; nano: rgb (0..1) and hole_mask apart
+        let mut input = vec![0f32; if nano { 3 * n } else { 4 * n }];
+        let mut holes = vec![0f32; if nano { n } else { 0 }];
         for y in 0..FIXED {
             let sy = sym(y, sh);
             for x in 0..FIXED {
                 let sx = sym(x, sw);
                 let i = y * FIXED + x;
                 let hole = smask[sy * sw + sx] != 0;
-                let keep = if hole { 0.0 } else { 1.0 / 255.0 };
+                let keep = if hole && !nano { 0.0 } else { 1.0 / 255.0 };
                 for c in 0..3 {
                     input[c * n + i] = srgb[(sy * sw + sx) * 3 + c] as f32 * keep;
                 }
-                input[3 * n + i] = if hole { 1.0 } else { 0.0 };
+                let h = if hole { 1.0 } else { 0.0 };
+                if nano {
+                    holes[i] = h;
+                } else {
+                    input[3 * n + i] = h;
+                }
             }
         }
-        let t = Tensor::from_array((vec![1usize, 4, FIXED, FIXED], input)).map_err(oe)?;
-        let outs = self.session.run(ort::inputs!["input" => t]).map_err(oe)?;
+        let outs = if nano {
+            let t = Tensor::from_array((vec![1usize, 3, FIXED, FIXED], input)).map_err(oe)?;
+            let m = Tensor::from_array((vec![1usize, 1, FIXED, FIXED], holes)).map_err(oe)?;
+            self.session
+                .run(ort::inputs!["img" => t, "hole_mask" => m])
+                .map_err(oe)?
+        } else {
+            let t = Tensor::from_array((vec![1usize, 4, FIXED, FIXED], input)).map_err(oe)?;
+            self.session.run(ort::inputs!["input" => t]).map_err(oe)?
+        };
         let (_, o) = outs[0].try_extract_tensor::<f32>().map_err(oe)?;
         let mut cut = vec![0u8; sw * sh * 3];
         for y in 0..sh {
@@ -516,7 +542,7 @@ impl Model {
     fn window(&mut self, img: &RgbImage, mask: &GrayImage) -> Result<RgbImage> {
         match self.kind {
             InpaintKind::Ogkalu => self.koharu(img, mask),
-            InpaintKind::Liiesl => self.liiesl(img, mask),
+            InpaintKind::Liiesl | InpaintKind::Nano => self.fixed512(img, mask),
         }
     }
 }
@@ -539,7 +565,7 @@ fn run_model(
     img: &RgbImage,
     holes: &[Hole],
 ) -> Result<RgbImage> {
-    if mode == InpaintMode::Whole && model.kind == InpaintKind::Ogkalu {
+    if mode == InpaintMode::Whole && !model.kind.fixed() {
         let union = union_of(img.width(), img.height(), holes);
         return model.ogkalu(img, &union);
     }
@@ -636,7 +662,8 @@ impl Inpainter {
     pub fn model_name(&self) -> &'static str {
         match (self.fell_back, self.primary.kind) {
             (true, _) => "lama-liiesl-int8",
-            (false, InpaintKind::Liiesl) => "lama-liiesl",
+            (false, InpaintKind::Liiesl) => "lama-liiesl-int8",
+            (false, InpaintKind::Nano) => "hayai-inpaint-nano",
             (false, InpaintKind::Ogkalu) => "lama-ogkalu",
         }
     }
