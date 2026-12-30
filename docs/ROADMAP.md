@@ -121,6 +121,9 @@
 - Done: P8 device check on M52 (.references/reports/p8-device.md): online cache cap + clear, .translation tree, no phantom
   source, rename/delete sync, browse toggle + one-time note all pass. Bug -> P8b: deleting the last downloaded chapter
   cascades to deleteManga and wipes all translations of that manga (incl. translation-only chapters).
+- Done: P8b: deleting chapters removes only their translations; the empty-manga cascade keeps translation-only chapters;
+  explicit manga delete removes all (report .references/reports/p8b.md). Rebase note: keep deleteTranslations = false
+  on the empty-folder step in DownloadManager.deleteChapters.
 - Later (owner): Language sprint - test es, ko, ru, pt, fr (ExHentai non-H galleries + language filters) and implement proper
   support (OCR routing, fonts, prompts). Not started.
 - Done: P6 (Tachi sumi-translation e8e8ece3da, 86567e9341): background translation queue + worker, download hook via
