@@ -1,7 +1,8 @@
 //! Configuration: an optional `sumi.toml` at the project root (or any file passed with
 //! `--config`). Every field is optional; a missing file or field falls back to the default.
 //! CLI flags override the corresponding config values. The only environment variables read are
-//! the standard `HF_TOKEN` (fallback for `[paths].hf_token`) and NVIDIA's `CUDA_PATH`.
+//! the standard `HF_TOKEN` (fallback for `[paths].hf_token`), NVIDIA's `CUDA_PATH`, and
+//! `SUMI_LOG` / `RUST_LOG` (log level, above `[log] level`).
 //!
 //! ```toml
 //! [paths]
@@ -14,7 +15,6 @@
 //! [runtime]
 //! device = "auto"              # auto | cuda | cpu (default picked from detected hardware)
 //! gpu_mem_mb = 0               # CUDA arena cap in MiB; 0 = no cap
-//! verbose = false              # model load time, unrounded stage timings, non-fatal errors
 //!
 //! [translate]
 //! backend = "local"            # local (Fume ONNX) | openai (OpenAI-compatible endpoint)
@@ -23,13 +23,15 @@
 //! api_key = ""
 //! model = "gemini-3.5-flash-lite"
 //!
+//! [log]
+//! level = "info"              # error|warn|info|debug|trace or per target; -q/-v/-vv, SUMI_LOG, RUST_LOG override
+//!
 //! [output]
 //! debug = false              # also write the clean plate image
 //! meta = false               # also write <stem>.json page metadata
 //! ```
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{OnceLock, RwLock};
 
 use anyhow::{Context, Result, bail};
@@ -45,6 +47,7 @@ pub struct Config {
     pub ui: Ui,
     pub serve: Serve,
     pub models: Models,
+    pub log: Log,
 }
 
 /// Model selection: a preset recommends one model per stage (model-catalog.toml); a stage set
@@ -106,6 +109,16 @@ impl Default for Ui {
     }
 }
 
+/// Logging. -q / -v / -vv, then SUMI_LOG / RUST_LOG, override level.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Log {
+    /// error | warn | info | debug | trace, or per target ("warn,sumi_engine=debug,ort=error").
+    /// Unset: info in the log file and the TUI, warn on stderr.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
+}
+
 pub const THEMES: &[&str] = &["system", "ai", "matcha", "sakura", "sumi"];
 
 /// `sumi serve` listen address; `--host` / `--port` and env `HOST` / `PORT` override.
@@ -159,10 +172,12 @@ pub struct Runtime {
     pub device: String,
     /// CUDA arena memory cap in MiB (0 = no cap).
     pub gpu_mem_mb: f64,
-    /// Print model load time, unrounded stage timings and non-fatal errors.
-    pub verbose: bool,
     /// CPU threads per model session; 0 = built-in per-stage defaults (4-8)
     pub threads: usize,
+    /// Replaced by [log] level: read from old files (true acts as level "info" when [log] level
+    /// is unset), never written back, so saving the config migrates it.
+    #[serde(skip_serializing)]
+    pub verbose: Option<bool>,
 }
 
 impl Default for Runtime {
@@ -170,8 +185,8 @@ impl Default for Runtime {
         Self {
             device: "auto".to_string(),
             gpu_mem_mb: 0.0,
-            verbose: false,
             threads: 0,
+            verbose: None,
         }
     }
 }
@@ -204,6 +219,9 @@ impl Config {
     /// Parse and validate TOML text.
     pub fn parse(text: &str) -> Result<Self> {
         let cfg: Config = toml::from_str(text).context("parsing sumi.toml")?;
+        if let Some(l) = &cfg.log.level {
+            sumi_log::level::validate(l).context("log.level")?;
+        }
         if !matches!(cfg.runtime.device.as_str(), "auto" | "cuda" | "cpu") {
             bail!(
                 "runtime.device must be \"auto\", \"cuda\" or \"cpu\" (got {:?})",
@@ -256,7 +274,6 @@ impl Config {
 }
 
 static CONFIG: OnceLock<Config> = OnceLock::new();
-static VERBOSE_OVERRIDE: AtomicBool = AtomicBool::new(false);
 static CONFIG_FILE: OnceLock<PathBuf> = OnceLock::new();
 /// models folder changed at runtime (Models dialog); outer None = use the config value
 static MODELS_OVERRIDE: RwLock<Option<Option<PathBuf>>> = RwLock::new(None);
@@ -326,7 +343,7 @@ pub fn get() -> &'static Config {
             match Config::load(&p) {
                 Ok(c) => c,
                 Err(e) => {
-                    eprintln!("warning: ignoring invalid config: {e:#}");
+                    tracing::warn!(error = %format!("{e:#}"), "ignoring invalid config");
                     Config::default()
                 }
             }
@@ -336,14 +353,19 @@ pub fn get() -> &'static Config {
     })
 }
 
-/// `--verbose` / `-v` CLI override for `runtime.verbose`.
-pub fn set_verbose_override() {
-    VERBOSE_OVERRIDE.store(true, Ordering::Relaxed);
+impl Config {
+    /// [log] level, or "info" for a legacy runtime.verbose = true.
+    pub fn log_level(&self) -> Option<&str> {
+        self.log
+            .level
+            .as_deref()
+            .or((self.runtime.verbose == Some(true)).then_some("info"))
+    }
 }
 
-/// Verbose diagnostics enabled?
-pub fn verbose() -> bool {
-    VERBOSE_OVERRIDE.load(Ordering::Relaxed) || get().runtime.verbose
+/// Folder of the log file (sumi.log): <root>/data/logs.
+pub fn log_dir() -> PathBuf {
+    project_root().join("data").join("logs")
 }
 
 /// Resolved project root (`[paths].root`, relative paths resolved against the bootstrap root).
@@ -451,7 +473,6 @@ pub fn runtime_settings() -> sumi_runtime::runtime::RuntimeSettings {
         cudnn_bin: c.paths.cudnn_bin.clone(),
         gpu_mem_mb: c.runtime.gpu_mem_mb,
         threads: c.runtime.threads,
-        verbose: verbose(),
     }
 }
 
@@ -493,7 +514,7 @@ mod tests {
             c.translate.base_url,
             "https://generativelanguage.googleapis.com/v1beta/openai"
         );
-        assert!(!c.runtime.verbose);
+        assert!(c.log.level.is_none());
         assert_eq!(c.runtime.gpu_mem_mb, 0.0);
         assert!(c.paths.root.is_none());
         assert!(!c.output.debug && !c.output.meta);
@@ -511,7 +532,9 @@ mod tests {
             [runtime]
             device = "cuda"
             gpu_mem_mb = 8192
-            verbose = true
+
+            [log]
+            level = "warn,sumi_engine=debug"
 
             [translate]
             backend = "openai"
@@ -526,7 +549,7 @@ mod tests {
         assert_eq!(c.paths.hf_token.as_deref(), Some("hf_x"));
         assert_eq!(c.runtime.device, "cuda");
         assert_eq!(c.runtime.gpu_mem_mb, 8192.0);
-        assert!(c.runtime.verbose);
+        assert_eq!(c.log.level.as_deref(), Some("warn,sumi_engine=debug"));
         assert_eq!(c.translate.backend, "openai");
         assert_eq!(c.translate.model, "qwen3");
     }
@@ -543,6 +566,20 @@ mod tests {
             "matcha"
         );
         assert!(Config::parse("[runtime]\nnot_a_field = true").is_err());
+        // legacy key: read, mapped to a level, dropped on save
+        let c = Config::parse("[runtime]\nverbose = true").unwrap();
+        assert_eq!(c.log_level(), Some("info"));
+        assert!(!toml::to_string(&c).unwrap().contains("verbose"));
+        let c = Config::parse("[runtime]\nverbose = true\n[log]\nlevel = \"warn\"").unwrap();
+        assert_eq!(c.log_level(), Some("warn"));
+        assert_eq!(
+            Config::parse("[runtime]\nverbose = false")
+                .unwrap()
+                .log_level(),
+            None
+        );
+        assert!(Config::parse("[log]\nlevel = \"loud\"").is_err());
+        assert!(Config::parse("[log]\nlevel = \"warn,ort=error\"").is_ok());
         let s = Config::parse("[serve]\nhost = \"0.0.0.0\"\nport = 5031")
             .unwrap()
             .serve;

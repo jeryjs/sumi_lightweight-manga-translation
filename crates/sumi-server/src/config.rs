@@ -90,7 +90,6 @@ pub struct Settings {
     pub cache_bytes: u64,
     pub data_dir: PathBuf,
     pub models: BTreeMap<String, Vec<String>>,
-    pub quiet: bool,
 }
 
 impl Default for Settings {
@@ -135,7 +134,6 @@ impl Default for Settings {
                     vec!["lama-ogkalu*".to_string(), "lama-liiesl-int8".to_string()],
                 ),
             ]),
-            quiet: false,
         }
     }
 }

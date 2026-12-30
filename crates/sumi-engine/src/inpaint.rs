@@ -713,9 +713,10 @@ impl Inpainter {
                     let Some(p) = self.fallback_path.clone() else {
                         return Err(e);
                     };
-                    eprintln!(
-                        "warning: inpaint failed ({e:#}); falling back to {}",
-                        p.display()
+                    tracing::warn!(
+                        error = %format!("{e:#}"),
+                        fallback = %p.display(),
+                        "inpaint failed; switching to the fallback model"
                     );
                     let (session, device) = self
                         .rt

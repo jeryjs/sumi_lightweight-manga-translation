@@ -8,6 +8,7 @@ license = "MIT"
 
 [dependencies]
 anyhow = "1"
+tracing = "0.1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
 imageproc = { git = "https://github.com/mayocream/imageproc", rev = "8c64b41c0c715449b250d6c4e06516fe8310a7fa", default-features = false, features = ["rayon"] }
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "cuda", "preload-dylibs", "api-31"] }
@@ -20,9 +21,13 @@ sumi-letter = { path = "../sumi-letter" }
 sumi-sfx = { path = "../sumi-sfx" }
 sumi-text = { path = "../sumi-text" }
 sumi-image = { path = "../sumi-image" }
+sumi-log = { path = "../sumi-log" }
 sumi-runtime = { path = "../sumi-runtime" }
 sumi-translate = { path = "../sumi-translate" }
 
 [[example]]
 name = "corpus"
 path = "examples/corpus.rs"
+
+[dev-dependencies]
+tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "registry"] }

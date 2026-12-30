@@ -272,8 +272,11 @@ impl OpenAiCompat {
             match status {
                 200..=299 => return Ok(body),
                 400 | 422 if level < PLAIN => {
-                    eprintln!(
-                        "warning: {url} rejected response_format level {level} (HTTP {status}), using the next"
+                    tracing::warn!(
+                        url = %url,
+                        level,
+                        status,
+                        "endpoint rejected response_format, trying the next"
                     );
                     self.format.fetch_max(level + 1, Ordering::Relaxed);
                 }
@@ -287,7 +290,7 @@ impl OpenAiCompat {
         match reply_lines(&self.request(prompt)?, lines.len()) {
             Ok(v) => Ok(v),
             Err(e) => {
-                eprintln!("warning: unusable translator reply, retrying once: {e:#}");
+                tracing::warn!(error = %format!("{e:#}"), "unusable translator reply, retrying once");
                 reply_lines(&self.request(prompt)?, lines.len())
             }
         }

@@ -44,8 +44,6 @@ pub struct RuntimeSettings {
     pub gpu_mem_mb: f64,
     /// CPU threads per session; 0 = the stage's default capped at the core count.
     pub threads: usize,
-    /// Print DLL search dirs and CUDA preload failures.
-    pub verbose: bool,
 }
 
 type SettingsSource = Box<dyn Fn() -> RuntimeSettings + Send + Sync>;
@@ -198,10 +196,74 @@ pub fn init_runtime_from(dll: &Path) -> Result<&'static Environment> {
     let env = ort::init_from(dll)
         .with_context(|| format!("loading ONNX Runtime from {}", dll.display()))?
         .with_name("sumi")
+        .with_logger(std::sync::Arc::new(ort_log))
         .build()
         .context("creating ONNX Runtime environment")?;
     let _ = ENV.set(env);
-    Ok(ENV.get().expect("environment was just set"))
+    let env = ENV.get().expect("environment was just set");
+    env.set_log_level(ort_severity(
+        ORT_SEVERITY.load(std::sync::atomic::Ordering::Relaxed),
+    ));
+    Ok(env)
+}
+
+/// ONNX Runtime's own severity as a code (0 verbose, 1 info, 2 warning, 3 error, 4 fatal).
+static ORT_SEVERITY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+
+fn ort_severity(code: u8) -> ort::logging::LogLevel {
+    use ort::logging::LogLevel;
+    match code {
+        0 => LogLevel::Verbose,
+        1 => LogLevel::Info,
+        2 => LogLevel::Warning,
+        3 => LogLevel::Error,
+        _ => LogLevel::Fatal,
+    }
+}
+
+/// Let ONNX Runtime produce messages down to max, the most verbose level any log sink records
+/// (ORT verbose and info map to trace). Call at start-up and whenever the level changes;
+/// applies to an environment that already exists too.
+pub fn set_ort_log_level(max: tracing::level_filters::LevelFilter) {
+    use tracing::level_filters::LevelFilter;
+    // ORT's verbose and info output is graph-optimizer detail: trace only
+    let code = if max >= LevelFilter::TRACE {
+        0
+    } else if max >= LevelFilter::WARN {
+        2
+    } else if max >= LevelFilter::ERROR {
+        3
+    } else {
+        4
+    };
+    ORT_SEVERITY.store(code, std::sync::atomic::Ordering::Relaxed);
+    if let Some(e) = ENV.get() {
+        e.set_log_level(ort_severity(code));
+    }
+}
+
+/// ONNX Runtime's logger: each message becomes a tracing event (target "ort") on the thread that
+/// logged it, so it belongs to the job span entered there.
+fn ort_log(level: ort::logging::LogLevel, category: &str, id: &str, location: &str, message: &str) {
+    use ort::logging::LogLevel;
+    let message = message.trim_end();
+    match level {
+        LogLevel::Verbose => {
+            tracing::trace!(target: "ort", category, logger = id, location, "{message}")
+        }
+        LogLevel::Info => {
+            tracing::trace!(target: "ort", category, logger = id, location, "{message}")
+        }
+        LogLevel::Warning => {
+            tracing::warn!(target: "ort", category, logger = id, location, "{message}")
+        }
+        LogLevel::Error => {
+            tracing::error!(target: "ort", category, logger = id, location, "{message}")
+        }
+        LogLevel::Fatal => {
+            tracing::error!(target: "ort", category, logger = id, location, fatal = true, "{message}")
+        }
+    }
 }
 
 /// Directory with the CUDA Toolkit 13.x runtime DLLs (`cudart`, `cublas`, `cufft`).
@@ -306,9 +368,7 @@ pub fn setup_dll_dirs() {
             dirs.push(cuda);
         }
         for d in &dirs {
-            if settings().verbose {
-                eprintln!("dll dir: {}", d.display());
-            }
+            tracing::debug!(dir = %d.display(), "DLL search directory");
             win_dll::add(d);
         }
     });
@@ -329,9 +389,7 @@ pub fn cuda_ready() -> bool {
         match ort::ep::cuda::preload_dylibs(Some(&cuda_bin), Some(&cudnn_bin)) {
             Ok(()) => true,
             Err(e) => {
-                if settings().verbose {
-                    eprintln!("warning: CUDA preload failed: {e}");
-                }
+                tracing::info!(error = %e, "CUDA/cuDNN preload failed; CUDA is unavailable");
                 false
             }
         }
@@ -418,9 +476,10 @@ pub fn make_session(
                     device: Device::Cuda,
                 });
             }
-            Err(e) => eprintln!(
-                "warning: CUDA session init failed for {} ({e}); falling back to CPU",
-                model.display()
+            Err(e) => tracing::warn!(
+                model = %model.display(),
+                error = %e,
+                "CUDA session init failed; using CPU"
             ),
         }
     }

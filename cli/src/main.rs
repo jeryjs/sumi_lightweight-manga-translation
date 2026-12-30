@@ -1,7 +1,7 @@
 //! `sumi` CLI (bare `sumi` in a terminal opens the TUI):
 //!   sumi [tui] [INPUT...]          interactive mouse TUI
 //!   sumi config                    edit sumi.toml in a TUI
-//!   sumi [--config FILE] [-v] INPUT... [-o OUTDIR] [PIPELINE FLAGS]
+//!   sumi [--config FILE] [-q|-v|-vv] INPUT... [-o OUTDIR] [PIPELINE FLAGS]
 //!   sumi serve [SERVER FLAGS]          protocol v1 server (sumi-server library; `sumi serve --help`)
 //!   sumi download-models [KEY...]
 //!
@@ -21,6 +21,7 @@ use clap::{Args, Parser, Subcommand};
 use sumi::config::{self, Config};
 use sumi::engine::{BatchEvent, EngineHost, PageInfo, PipelineOptions, default_out_dir};
 use sumi::models;
+use sumi_log::Verbosity;
 use sumi_runtime::runtime::{DevicePref, project_root};
 
 mod tui;
@@ -37,9 +38,13 @@ struct Cli {
     #[arg(long, global = true)]
     config: Option<PathBuf>,
 
-    /// print model load time, unrounded stage timings and non-fatal errors
-    #[arg(long, short = 'v', global = true)]
-    verbose: bool,
+    /// log more: -v info, -vv debug (default: [log] level, SUMI_LOG / RUST_LOG override it)
+    #[arg(long, short = 'v', global = true, action = clap::ArgAction::Count)]
+    verbose: u8,
+
+    /// log errors only
+    #[arg(long, short = 'q', global = true, conflicts_with = "verbose")]
+    quiet: bool,
 
     /// TUI colour theme: system (terminal colours), ai, matcha, sakura, sumi
     /// (default: `[ui].theme` from sumi.toml, else system)
@@ -194,18 +199,47 @@ fn load(opts: &PipelineOptions, pref: DevicePref) -> Result<EngineHost> {
         sumi::config::models_dir().display()
     );
     let host = EngineHost::load(opts, pref)?;
-    if config::verbose() {
-        eprintln!("models loaded in {:.2}s", host.load_secs);
-    }
+    tracing::info!(secs = format!("{:.2}", host.load_secs), "models loaded");
     Ok(host)
+}
+
+/// Install the log pipeline. Level: -q / -v / -vv > SUMI_LOG > RUST_LOG > [log] level > defaults.
+fn start_logging(cfg: &Config, verbosity: Verbosity, tui: bool) -> Result<()> {
+    let level = sumi_log::level::resolve(verbosity, |k| std::env::var(k).ok(), cfg.log_level())?;
+    sumi_log::init(sumi_log::Options {
+        mode: if tui {
+            sumi_log::Mode::Tui
+        } else {
+            sumi_log::Mode::stderr()
+        },
+        dir: Some(config::log_dir()),
+        level,
+    })?;
+    sumi_log::on_level_change(sumi_runtime::runtime::set_ort_log_level);
+    if cfg.runtime.verbose.is_some() {
+        tracing::warn!(
+            "runtime.verbose in sumi.toml is replaced by [log] level (error|warn|info|debug|trace); remove it"
+        );
+    }
+    Ok(())
 }
 
 fn run() -> Result<()> {
     let cli = Cli::parse();
     let cfg = config::init(cli.config.as_deref())?;
-    if cli.verbose {
-        config::set_verbose_override();
-    }
+    // the TUI owns the terminal: logs go to the ring and the file only
+    let tui = match &cli.command {
+        Some(Command::Tui { .. } | Command::Config) => true,
+        None => cli.inputs.is_empty() && tui::interactive(),
+        _ => false,
+    };
+    // sumi serve --quiet is the same as sumi -q
+    let serve_quiet = matches!(&cli.command, Some(Command::Serve { args }) if args.iter().any(|a| a == "--quiet"));
+    start_logging(
+        cfg,
+        Verbosity::from_flags(cli.verbose, cli.quiet || serve_quiet),
+        tui,
+    )?;
     tui::set_theme(cli.theme.as_deref().unwrap_or(&cfg.ui.theme));
     match cli.command {
         Some(Command::DownloadModels { keys }) => {
@@ -273,7 +307,7 @@ fn run() -> Result<()> {
     let out_dir = cli.out.unwrap_or_else(default_out_dir);
     let json = cli.json;
     let host = load(&opts, pref)?;
-    eprintln!("{}", host.device_summary());
+    tracing::info!(devices = %host.device_summary(), "engine ready");
 
     let t_all = Instant::now();
     let cancel = std::sync::atomic::AtomicBool::new(false);
@@ -289,7 +323,7 @@ fn run() -> Result<()> {
                     serde_json::json!({ "ok": true, "secs": (secs * 100.0).round() / 100.0, "page": info })
                 );
             } else if let Err(e) = print_page(name, info, secs) {
-                eprintln!("error: {e:#}");
+                tracing::error!(page = name, error = %format!("{e:#}"), "page report failed");
             }
         }
         BatchEvent::Failed { path, error, .. } => {

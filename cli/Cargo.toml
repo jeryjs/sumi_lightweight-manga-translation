@@ -26,6 +26,8 @@ sumi-text = { path = "../crates/sumi-text" }
 sumi-runtime = { path = "../crates/sumi-runtime" }
 sumi-server = { path = "../crates/sumi-server" }
 sumi-translate = { path = "../crates/sumi-translate" }
+sumi-log = { path = "../crates/sumi-log" }
+tracing = "0.1"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm", "layout-cache"] }
 crossterm = { version = "0.29", default-features = false, features = ["events", "windows", "bracketed-paste"] }
 rfd = "0.15"

@@ -338,10 +338,7 @@ async fn create_job(
         },
         Err(e) => {
             // Observability (P4b): a rejected job is otherwise only visible on the phone.
-            eprintln!(
-                "sumi-server: POST /v1/jobs rejected rid={rid} code={} message={}",
-                e.code, e.message
-            );
+            tracing::warn!(rid = %rid, code = e.code, reason = %e.message, "POST /v1/jobs rejected");
             error_response(&e, &rid)
         }
     }

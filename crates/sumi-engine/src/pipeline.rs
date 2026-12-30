@@ -555,14 +555,18 @@ fn translate_blocks(
                     .zip(r)
                     .map(|(&i, e)| (i, e.trim().to_string(), false)),
             ),
-            Err(e) => eprintln!("warning: dialogue translation failed, left untranslated: {e:#}"),
+            Err(e) => tracing::warn!(
+                stage = "translate",
+                error = %format!("{e:#}"),
+                "dialogue translation failed, left untranslated"
+            ),
         }
     }
     if !sfx.is_empty() {
         let llm = match tr.sfx(sfx_lines) {
             Some(Ok(v)) => Some(v),
             Some(Err(e)) => {
-                eprintln!("warning: SFX translation failed: {e:#}");
+                tracing::warn!(stage = "sfx", error = %format!("{e:#}"), "SFX translation failed");
                 None
             }
             None => None,

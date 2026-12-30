@@ -170,9 +170,10 @@ impl Runtime {
                 _ => false,
             });
         if cfg.cuda && !cuda {
-            eprintln!(
-                "warning: CUDA requested but the CUDA/cuDNN runtime could not be loaded (cuda bin {:?}, cudnn {:?}); all stages run on CPU",
-                cuda_bin, cfg.cudnn_bin
+            tracing::warn!(
+                cuda_bin = ?cuda_bin,
+                cudnn_bin = ?cfg.cudnn_bin,
+                "CUDA requested but the CUDA/cuDNN runtime could not be loaded; all stages run on CPU"
             );
         }
         Ok(Self {
@@ -229,9 +230,10 @@ impl Runtime {
             })();
             match built {
                 Ok(s) => return Ok((s, Device::Cuda)),
-                Err(e) => eprintln!(
-                    "warning: CUDA session failed for {} ({e}); using CPU",
-                    model.display()
+                Err(e) => tracing::warn!(
+                    model = %model.display(),
+                    error = %e,
+                    "CUDA session failed; using CPU"
                 ),
             }
         }

@@ -32,21 +32,18 @@ pub use state::State;
 pub async fn serve(cfg: ServerConfig) -> anyhow::Result<()> {
     let host = cfg.settings.host.clone();
     let port = cfg.settings.port;
-    let quiet = cfg.settings.quiet;
     let state = State::new(cfg)?;
     let engine_version = state.engine_version.clone();
     let app = router(state);
     let listener = tokio::net::TcpListener::bind((host.as_str(), port)).await?;
     let local = listener.local_addr()?;
     println!("LISTENING {}", sumi_runtime::bind::connect_url(local));
-    if !quiet {
-        eprintln!(
-            "sumi-server {} (protocol v1) listening on {} — engine: {}",
-            env!("CARGO_PKG_VERSION"),
-            local,
-            engine_version
-        );
-    }
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        addr = %local,
+        engine = %engine_version,
+        "listening (protocol v1)"
+    );
     axum::serve(listener, app)
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;

@@ -195,6 +195,12 @@ pub fn page_options(opts: &PipelineOptions, previous_source: Vec<String>) -> Pag
     }
 }
 
+/// Log span of one page: its events carry the file name as the job id.
+fn page_span(path: &Path) -> tracing::Span {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+    tracing::info_span!("job", id = %name.unwrap_or_default())
+}
+
 struct Active {
     index: usize,
     rx: Receiver<Event>,
@@ -340,7 +346,7 @@ impl EngineHost {
                     }
                 };
                 let opts_page = page_options(opts, std::mem::take(&mut prev_lines));
-                match self.queue.submit(img, opts_page, true) {
+                match page_span(&pages[idx]).in_scope(|| self.queue.submit(img, opts_page, true)) {
                     Ok((_, rx)) => {
                         cur = Some(Active {
                             index: idx,
@@ -385,7 +391,9 @@ impl EngineHost {
                                 Err(_) => continue, // retried (and reported) as the current page
                             };
                             let page_opts = page_options(opts, lines.clone());
-                            if let Ok((_, rx)) = self.queue.submit(img, page_opts, true) {
+                            if let Ok((_, rx)) = page_span(&pages[nidx])
+                                .in_scope(|| self.queue.submit(img, page_opts, true))
+                            {
                                 next += 1;
                                 prev_lines = lines;
                                 upcoming = Some(Active {

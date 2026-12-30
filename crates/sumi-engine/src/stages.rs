@@ -380,16 +380,13 @@ impl Engine {
     /// OCR is routed by `cfg.translate.lang` (D24; ja when no translator is configured).
     pub fn load(cfg: &EngineConfig) -> Result<Self> {
         let (tier, tier_reason) = cfg.resolve_tier();
-        eprintln!("tier: {} ({tier_reason})", tier.as_str());
+        tracing::info!(tier = tier.as_str(), reason = %tier_reason, "model tier");
         let (inp_path, inp_kind, inp_mode) = cfg.inpaint_plan(tier);
-        eprintln!(
-            "inpaint: {inp_kind:?} {inp_mode:?} ({})",
-            inp_path.display()
-        );
+        tracing::info!(kind = ?inp_kind, mode = ?inp_mode, path = %inp_path.display(), "inpaint model");
         let mut rt = Runtime::init(&cfg.runtime)?;
         rt.low_mem = tier.low_mem();
         let plan = cfg.detect_plan(tier).context("resolving models")?;
-        eprintln!("detect: {} ({})", plan.id, cfg.catalog().1);
+        tracing::info!(model = %plan.id, catalogue = %cfg.catalog().1, "detect model");
         let files: Vec<PathBuf> = plan.files.into_iter().map(|(_, p)| p).collect();
         let detect: Box<dyn Detect> = if plan.lite {
             Box::new(

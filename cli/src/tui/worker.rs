@@ -60,7 +60,17 @@ impl Job {
         let c = cancel.clone();
         let handle = std::thread::Builder::new()
             .name("sumi-worker".into())
-            .spawn(move || run(pages, out_dir, opts, pref, tx, c))
+            .spawn(move || {
+                let fatal = tx.clone();
+                let r = sumi_log::panic::recoverable(std::panic::AssertUnwindSafe(|| {
+                    run(pages, out_dir, opts, pref, tx, c)
+                }));
+                if r.is_err() {
+                    let _ = fatal.send(Event::Fatal(
+                        "the translation worker panicked; details are in the log".into(),
+                    ));
+                }
+            })
             .expect("spawn worker thread");
         Self {
             rx,

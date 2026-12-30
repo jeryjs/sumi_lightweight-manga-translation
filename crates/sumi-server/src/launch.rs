@@ -91,7 +91,7 @@ Options:
   --fetch-timeout SECS     server fetch timeout (default 10)
   --context-kinds LIST     info.context.kinds, comma list (default source)
   --retry-after SECS       Retry-After on busy (default 2)
-  --quiet                  quiet logging
+  --quiet                  log errors only (same as sumi -q)
   --test-hooks             enable test-only fault injection (protocol conformance tests):
     --busy                   every new job -> 503 busy
     --fail-fetch KIND        server fetch fails: forbidden|bad_image|timeout
@@ -101,7 +101,7 @@ Options:
   --help                   show this help
 
 Bind address: host and port each come from --host / --port, else env HOST / PORT,
-else [serve] in sumi.toml, else 0.0.0.0:5031. The result and its source go to stderr at start.
+else [serve] in sumi.toml, else 0.0.0.0:5031. The result and its source are logged at start.
 ";
 
 /// Parse `args` (everything after `sumi serve`) and serve until Ctrl-C.
@@ -192,7 +192,8 @@ pub fn run(args: impl IntoIterator<Item = String>, host: &Host) -> Result<()> {
             }
             "--retry-after" => settings.retry_after_s = val("--retry-after")?.parse()?,
             "--device" => device = Some(val("--device")?),
-            "--quiet" => settings.quiet = true,
+            // the host applies it as the log level before start-up (same as sumi -q)
+            "--quiet" => {}
             "--test-hooks" => test_hooks = true,
             "--busy" => {
                 hook_flags.push(a.clone());
@@ -246,8 +247,7 @@ pub fn run(args: impl IntoIterator<Item = String>, host: &Host) -> Result<()> {
         DEFAULT_HOST,
         DEFAULT_PORT,
     )?;
-    // stderr: stdout's first line stays `LISTENING ...` for harnesses
-    eprintln!("sumi serve bind: {listen}");
+    tracing::info!(bind = %listen, "bind address");
     settings.host = listen.host;
     settings.port = listen.port;
     if let Some(f) = token_file {
@@ -258,8 +258,11 @@ pub fn run(args: impl IntoIterator<Item = String>, host: &Host) -> Result<()> {
     }
     if settings.token.is_empty() {
         settings.token = generated_token(&settings.data_dir)?;
-        // stderr: stdout's first line stays `LISTENING ...` for harnesses
-        eprintln!("sumi serve token: {}", settings.token);
+        tracing::info!(
+            token = %settings.token,
+            file = %settings.data_dir.join("token").display(),
+            "bearer token"
+        );
     }
     // --root replaces every host default derived from the project root
     let (root, models, runtime_base, translate_base) = match root {
@@ -329,7 +332,7 @@ pub fn run(args: impl IntoIterator<Item = String>, host: &Host) -> Result<()> {
     };
     // D33: resolve once here so the identity (job ids, D27) and /v1/info see the loaded tier
     let (picked, why) = engine.resolve_tier();
-    eprintln!("sumi serve tier: {} ({why})", picked.as_str());
+    tracing::info!(tier = picked.as_str(), reason = %why, "model tier");
     engine.tier = Some(picked);
     let resolved = engine.resolve_models(picked).context("resolving models")?;
     let (cat, src) = engine.catalog();
@@ -340,15 +343,12 @@ pub fn run(args: impl IntoIterator<Item = String>, host: &Host) -> Result<()> {
         &engine.models_dir,
         remote.map(|t| t.backend.as_str()),
     );
-    eprintln!(
-        "sumi serve models ({src}): {}",
-        settings
-            .models
-            .iter()
-            .map(|(k, v)| format!("{k}={}", v[0]))
-            .collect::<Vec<_>>()
-            .join(" ")
-    );
+    let active: Vec<String> = settings
+        .models
+        .iter()
+        .map(|(k, v)| format!("{k}={}", v[0]))
+        .collect();
+    tracing::info!(catalogue = %src, models = %active.join(" "), "models");
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;

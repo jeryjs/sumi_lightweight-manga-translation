@@ -152,10 +152,8 @@ impl State {
         let identity = identity
             .join()
             .map_err(|_| anyhow::anyhow!("identity thread panicked"))?;
-        if !cfg.settings.quiet {
-            for (k, v) in &identity.manifest {
-                eprintln!("sumi-server: identity {k} = {v}");
-            }
+        for (k, v) in &identity.manifest {
+            tracing::debug!(key = %k, value = %v, "identity");
         }
         let state = Arc::new(Self {
             settings: cfg.settings,
@@ -282,17 +280,25 @@ fn submit_one(st: &Arc<State>, queue: &GpuQueue, req: SubmitReq) {
             return;
         }
     };
-    let (stream, order) = {
+    let (stream, order, rid) = {
         let db = st.db.lock().expect("state lock");
         match db.jobs.get(&req.job_id) {
-            Some(j) if j.run_token == req.token && j.state == "queued" && !j.started => {
-                (j.watched(Instant::now()), j.seq_enqueued)
-            }
+            Some(j) if j.run_token == req.token && j.state == "queued" && !j.started => (
+                j.watched(Instant::now()),
+                j.seq_enqueued,
+                j.request_id.clone(),
+            ),
             _ => return,
         }
     };
     // same order key as `requeue`, so engine pick order == reported queue_position
-    match queue.submit_ordered(image, req.page_opts, stream, order) {
+    // the engine runs the job inside this span, so its log events carry the job id
+    let span = tracing::info_span!(
+        "job",
+        id = %req.job_id.get(..12).unwrap_or(&req.job_id),
+        rid = %rid
+    );
+    match span.in_scope(|| queue.submit_ordered(image, req.page_opts, stream, order)) {
         Ok((engine_id, rx)) => {
             if let Some(h) = &st.hold {
                 h.register(engine_id, run_key(&req.job_id, req.token));
@@ -321,7 +327,7 @@ fn submit_one(st: &Arc<State>, queue: &GpuQueue, req: SubmitReq) {
                 let token = req.token;
                 let _ = std::thread::Builder::new()
                     .name("sumi-bridge".into())
-                    .spawn(move || bridge(st2, id, token, rx));
+                    .spawn(move || span.in_scope(|| bridge(st2, id, token, rx)));
             }
         }
         Err(busy) => {
@@ -1709,14 +1715,8 @@ fn bridge(st: Arc<State>, id: String, token: u64, rx: std::sync::mpsc::Receiver<
                     }
                 }
                 if valid {
-                    if let Some(pr) = pr.timings_ms.get("total")
-                        && !st.settings.quiet
-                    {
-                        eprintln!(
-                            "sumi-server: job {} done in {:.0} ms",
-                            &id[..8.min(id.len())],
-                            pr
-                        );
+                    if let Some(pr) = pr.timings_ms.get("total") {
+                        tracing::info!(ms = pr.round(), "job done");
                     }
                     unpin_all(&st, pins);
                     st.notify();

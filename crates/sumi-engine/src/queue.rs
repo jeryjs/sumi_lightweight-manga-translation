@@ -20,7 +20,7 @@
 
 use std::any::Any;
 use std::collections::{HashMap, VecDeque};
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Condvar, Mutex};
@@ -28,6 +28,7 @@ use std::thread::JoinHandle;
 
 use anyhow::Result;
 use image::RgbImage;
+use sumi_log::panic::recoverable;
 
 use crate::pipeline::{Cancel, Engine, Event, Finisher, Mid, PageOptions, Stage};
 
@@ -40,6 +41,9 @@ pub struct JobInput {
     pub options: PageOptions,
     /// Set by [`GpuQueue::cancel`]; runners call [`Cancel::check`] at stage boundaries.
     pub cancel: Cancel,
+    /// The span current at submit. The workers enter it around prepare, gpu and finish, so the
+    /// job's log events (engine, translator, ONNX Runtime) belong to it.
+    pub span: tracing::Span,
 }
 
 /// What the workers run; [`Engine`] in production, a fake in tests.
@@ -298,6 +302,7 @@ impl GpuQueue {
                 image,
                 options,
                 cancel: Cancel::default(),
+                span: tracing::Span::current(),
             }),
             order: order.unwrap_or(id),
             pre: Prep::Todo,
@@ -384,7 +389,10 @@ fn prep_loop(shared: &Shared, prepare: impl Fn(&JobInput) -> AnyPre) {
                 st = cv.wait(st).expect("queue lock");
             }
         };
-        let p = catch_unwind(AssertUnwindSafe(|| prepare(&input)));
+        let p = {
+            let _span = input.span.enter();
+            recoverable(AssertUnwindSafe(|| prepare(&input)))
+        };
         let mut st = lock.lock().expect("queue lock");
         let s = &mut *st;
         // a job cancelled meanwhile is gone: its preparation is dropped
@@ -438,11 +446,13 @@ fn work<R: Runner>(shared: &Shared, runner: &mut R, post: &SyncSender<PostItem<R
             input, pre, events, ..
         } = job;
         let cancel = input.cancel.clone();
+        let span = input.span.clone();
+        let _span = span.enter();
         let res = {
             let mut emit = |e: Event| {
                 cancel.send(&events, e);
             };
-            catch_unwind(AssertUnwindSafe(|| {
+            recoverable(AssertUnwindSafe(|| {
                 let pre = match pre {
                     Prep::Ready(b) => *b
                         .downcast::<R::Pre>()
@@ -466,6 +476,11 @@ fn work<R: Runner>(shared: &Shared, runner: &mut R, post: &SyncSender<PostItem<R
             Err(p) => Some(format!("engine panicked: {}", panic_text(p))),
         };
         if let Some(message) = failed {
+            tracing::warn!(
+                stage = runner.stage().map(|s| s.as_str()),
+                error = %message,
+                "page failed"
+            );
             cancel.send(
                 &events,
                 Event::Failed {
@@ -481,13 +496,14 @@ fn work<R: Runner>(shared: &Shared, runner: &mut R, post: &SyncSender<PostItem<R
 fn post_loop<M, F: Finish<M>>(mut fin: F, rx: Receiver<PostItem<M>>, shared: &Shared) {
     for (input, mid, events) in rx {
         let cancel = input.cancel.clone();
+        let _span = input.span.enter();
         // cancelled while waiting for post: skip the work entirely
         if !cancel.is_cancelled() {
             let res = {
                 let mut emit = |e: Event| {
                     cancel.send(&events, e);
                 };
-                catch_unwind(AssertUnwindSafe(|| fin.finish(&input, mid, &mut emit)))
+                recoverable(AssertUnwindSafe(|| fin.finish(&input, mid, &mut emit)))
             };
             let failed = match res {
                 Ok(Ok(())) => None,
@@ -495,6 +511,11 @@ fn post_loop<M, F: Finish<M>>(mut fin: F, rx: Receiver<PostItem<M>>, shared: &Sh
                 Err(p) => Some(format!("engine panicked: {}", panic_text(p))),
             };
             if let Some(message) = failed {
+                tracing::warn!(
+                    stage = fin.stage().map(|s| s.as_str()),
+                    error = %message,
+                    "page failed"
+                );
                 cancel.send(
                     &events,
                     Event::Failed {
@@ -879,5 +900,96 @@ mod tests {
             .map(|s| s.1)
             .collect();
         assert_eq!(ran, [c, b, a]);
+    }
+
+    // ------------------------------------------------------------ job span attribution
+
+    /// One process-wide subscriber for this test binary (the workers log on their own threads).
+    fn test_ring() -> Arc<sumi_log::Ring> {
+        use std::sync::OnceLock;
+        use tracing_subscriber::prelude::*;
+        static RING: OnceLock<Arc<sumi_log::Ring>> = OnceLock::new();
+        RING.get_or_init(|| {
+            let ring = sumi_log::Ring::new(10_000);
+            tracing_subscriber::registry()
+                .with(sumi_log::RingLayer::new(ring.clone()))
+                .init();
+            sumi_log::panic::install();
+            ring
+        })
+        .clone()
+    }
+
+    struct Spy;
+    struct SpyFin;
+
+    impl Finish<u64> for SpyFin {
+        fn finish(&mut self, _: &JobInput, _: u64, _: &mut dyn FnMut(Event)) -> Result<()> {
+            tracing::info!("post event");
+            Ok(())
+        }
+        fn stage(&self) -> Option<Stage> {
+            Some(Stage::Letter)
+        }
+    }
+
+    impl Runner for Spy {
+        type Pre = ();
+        type Mid = u64;
+        type Fin = SpyFin;
+        type PrepCfg = ();
+        fn prep_cfg(&self) {}
+        fn prepare(_: &(), _: &JobInput) {
+            tracing::info!("prepare event");
+        }
+        fn gpu(&mut self, input: &JobInput, _: (), _: &mut dyn FnMut(Event)) -> Result<u64> {
+            tracing::info!("gpu event");
+            if input.id == 2 {
+                panic!("spy gpu panic");
+            }
+            Ok(input.id)
+        }
+        fn stage(&self) -> Option<Stage> {
+            Some(Stage::Ocr)
+        }
+        fn finisher(&mut self) -> SpyFin {
+            SpyFin
+        }
+    }
+
+    #[test]
+    fn workers_run_each_job_inside_its_submit_span() {
+        let ring = test_ring();
+        let q = GpuQueue::start(4, || Ok(Spy)).unwrap();
+        let ok = tracing::info_span!("job", id = "spy-ok");
+        let (_, r1) = ok.in_scope(|| q.submit(img(), opts(), false)).unwrap();
+        assert!(drain(&r1).is_empty());
+        let bad = tracing::info_span!("job", id = "spy-panic");
+        let (_, r2) = bad.in_scope(|| q.submit(img(), opts(), false)).unwrap();
+        let ev = drain(&r2);
+        assert!(
+            ev.len() == 1 && ev[0].contains("engine panicked: spy gpu panic"),
+            "{ev:?}"
+        );
+        let msgs = |k: &str| -> Vec<(String, String)> {
+            ring.job(k)
+                .iter()
+                .map(|r| (r.target.clone(), r.message.clone()))
+                .collect()
+        };
+        let okm = msgs("spy-ok");
+        for m in ["prepare event", "gpu event", "post event"] {
+            assert!(okm.iter().any(|(_, x)| x == m), "{m} missing: {okm:?}");
+        }
+        let badm = msgs("spy-panic");
+        assert!(badm.iter().any(|(_, x)| x == "page failed"), "{badm:?}");
+        let p = ring
+            .job("spy-panic")
+            .into_iter()
+            .find(|r| r.target == "panic")
+            .expect("the panic is logged under its job");
+        assert_eq!(p.message, "spy gpu panic");
+        assert_eq!(p.field("recoverable"), Some("true"));
+        assert!(!msgs("spy-ok").iter().any(|(_, x)| x.contains("spy gpu")));
     }
 }

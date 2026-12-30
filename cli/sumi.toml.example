@@ -1,6 +1,6 @@
 # sumi configuration — copy to `sumi.toml` (gitignored) and uncomment what you need.
-# Everything is optional; CLI flags override these values. Only standard environment variables
-# are read (HF_TOKEN, CUDA_PATH, and HOST / PORT for `sumi serve`; no sumi-specific ones).
+# Everything is optional; CLI flags override these values. Environment variables read: HF_TOKEN,
+# CUDA_PATH, HOST / PORT for `sumi serve`, and SUMI_LOG / RUST_LOG for the log level ([log]).
 
 [paths]
 # Project root holding models/, assets/, runtime/. Default: the executable's directory
@@ -19,7 +19,6 @@
 [runtime]
 device = "auto"       # auto falls back to cpu without CUDA; auto | cuda | cpu  (--device overrides)
 gpu_mem_mb = 0        # CUDA arena cap in MiB; 0 = no cap
-verbose = false       # model load time, unrounded stage timings, non-fatal errors
 threads = 0          # CPU threads per model; 0 = tuned defaults (more is often slower)
 
 [models]
@@ -41,6 +40,14 @@ model = "gemini-3.5-flash-lite"
 [output]
 debug = false        # also write detect/mask/clean debug images  (--debug overrides)
 meta = false         # also write <stem>.json page metadata       (--meta overrides)
+
+[log]
+# One level for every log sink: the file data/logs/sumi.log, the TUI, and stderr (batch runs,
+# sumi serve). Order: -q / -v / -vv  >  env SUMI_LOG  >  env RUST_LOG  >  here  >  defaults
+# (info in the file and the TUI, warn on stderr). -q = error, -v = info, -vv = debug.
+# error | warn | info | debug | trace, or per target in EnvFilter syntax, e.g.
+# "warn,sumi_engine=debug,ort=error". ONNX Runtime's own messages follow it (target ort).
+# level = "info"
 
 [ui]
 theme = "system"     # system (terminal colours) | ai | matcha | sakura | sumi  (--theme, or `t` in the TUI)

@@ -1,6 +1,5 @@
 //! `sumi config`: mouse-first editor for sumi.toml.
 
-use std::io::stdout;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -8,8 +7,6 @@ use anyhow::{Context, Result};
 use crossterm::event::{
     self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
-use ratatui::Terminal;
-use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Alignment, Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
@@ -27,7 +24,6 @@ enum Field {
     HfToken,
     Device,
     GpuMem,
-    Verbose,
     Backend,
     BaseUrl,
     ApiKey,
@@ -36,6 +32,7 @@ enum Field {
     OutDebug,
     OutMeta,
     Theme,
+    LogLevel,
 }
 
 const FIELDS: &[(Field, &str, &str)] = &[
@@ -45,7 +42,6 @@ const FIELDS: &[(Field, &str, &str)] = &[
     (Field::HfToken, "paths", "hf_token"),
     (Field::Device, "runtime", "device"),
     (Field::GpuMem, "runtime", "gpu_mem_mb"),
-    (Field::Verbose, "runtime", "verbose"),
     (Field::Backend, "translate", "backend"),
     (Field::Source, "translate", "source"),
     (Field::BaseUrl, "translate", "base_url"),
@@ -54,6 +50,7 @@ const FIELDS: &[(Field, &str, &str)] = &[
     (Field::OutDebug, "output", "debug"),
     (Field::OutMeta, "output", "meta"),
     (Field::Theme, "ui", "theme"),
+    (Field::LogLevel, "log", "level"),
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -93,7 +90,7 @@ impl Editor {
             Field::HfToken => c.paths.hf_token.clone().unwrap_or_default(),
             Field::Device => c.runtime.device.clone(),
             Field::GpuMem => format!("{}", c.runtime.gpu_mem_mb),
-            Field::Verbose => c.runtime.verbose.to_string(),
+            Field::LogLevel => c.log.level.clone().unwrap_or_else(|| "info".into()),
             Field::Backend => c.translate.backend.clone(),
             Field::Source => c.translate.source.clone(),
             Field::BaseUrl => c.translate.base_url.clone(),
@@ -111,7 +108,8 @@ impl Editor {
             Field::Backend => Some(&["local", "openai"]),
             Field::Source => Some(&["auto", "ja", "zh"]),
             Field::Theme => Some(super::theme::THEME_NAMES),
-            Field::Verbose | Field::OutDebug | Field::OutMeta => Some(&["false", "true"]),
+            Field::OutDebug | Field::OutMeta => Some(&["false", "true"]),
+            Field::LogLevel => Some(&["error", "warn", "info", "debug", "trace"]),
             _ => None,
         }
     }
@@ -126,7 +124,7 @@ impl Editor {
             Field::HfToken => c.paths.hf_token = (!v.is_empty()).then_some(v),
             Field::Device => c.runtime.device = v,
             Field::GpuMem => c.runtime.gpu_mem_mb = v.trim().parse::<f64>().unwrap_or(0.0).max(0.0),
-            Field::Verbose => c.runtime.verbose = v == "true",
+            Field::LogLevel => c.log.level = Some(v),
             Field::Backend => c.translate.backend = v,
             Field::Source => c.translate.source = v,
             Field::BaseUrl => c.translate.base_url = v,
@@ -432,8 +430,8 @@ pub fn run(path: &Path, cfg: Config) -> Result<()> {
         status: String::new(),
         quit: false,
     };
-    super::enter()?;
-    let mut term = Terminal::new(CrosstermBackend::new(stdout()))?;
+    let mut screen = super::Screen::open()?;
+    let term = &mut screen.term;
     let res = (|| -> Result<()> {
         while !ed.quit {
             term.draw(|f| ed.draw(f))?;
@@ -448,6 +446,6 @@ pub fn run(path: &Path, cfg: Config) -> Result<()> {
         }
         Ok(())
     })();
-    super::restore();
+    drop(screen);
     res
 }

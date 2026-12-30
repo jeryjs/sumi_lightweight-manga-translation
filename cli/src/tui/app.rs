@@ -389,7 +389,6 @@ impl App {
     pub fn tick(&mut self) {
         self.tick_download();
         self.tick_select();
-        self.refresh_models();
         if let Some((child, _)) = &mut self.server
             && let Ok(Some(st)) = child.try_wait()
         {
@@ -508,9 +507,24 @@ fn detect_gpus() -> Vec<String> {
 pub fn open_path(p: &std::path::Path) {
     let _ = std::fs::create_dir_all(p);
     #[cfg(windows)]
-    let _ = Command::new("explorer").arg(p).spawn();
+    let _ = Command::new("explorer")
+        .arg(p)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
     #[cfg(target_os = "macos")]
-    let _ = Command::new("open").arg(p).spawn();
+    let _ = Command::new("open")
+        .arg(p)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
-    let _ = Command::new("xdg-open").arg(p).spawn();
+    let _ = Command::new("xdg-open")
+        .arg(p)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
 }

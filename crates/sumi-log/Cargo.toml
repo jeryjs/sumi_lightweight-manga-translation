@@ -1,0 +1,18 @@
+[package]
+name = "sumi-log"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+description = "Sumi logging: one tracing pipeline (in-memory ring with a per-job index, rotating file, stderr outside the TUI), native stdout/stderr capture and the panic hook"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "registry", "env-filter", "tracing-log"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Pipes", "Win32_System_Threading"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

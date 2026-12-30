@@ -8,6 +8,7 @@ license = "MIT"
 
 [dependencies]
 anyhow = "1"
+tracing = "0.1"
 axum = { version = "0.8", default-features = false, features = ["http1", "http2", "tokio", "query"] }
 futures-core = "0.3"
 getrandom = "0.3"
