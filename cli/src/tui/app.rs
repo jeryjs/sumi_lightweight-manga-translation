@@ -50,7 +50,7 @@ pub enum Opt {
 
 pub const DEVICES: &[&str] = &["auto", "cuda", "cpu"];
 pub const BACKENDS: &[&str] = &["local", "openai"];
-pub const LANGS: &[&str] = &["ja", "zh"];
+pub const LANGS: &[&str] = &["auto", "ja", "zh"];
 
 #[derive(Debug, Clone, Default)]
 pub struct PageState {

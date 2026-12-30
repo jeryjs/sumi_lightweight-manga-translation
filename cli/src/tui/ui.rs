@@ -412,7 +412,7 @@ fn draw_config(f: &mut Frame, app: &mut App, r: Rect) {
 
     label(f, x0, y, "Source");
     let mut x = xv;
-    for (i, name) in ["Japanese", "Chinese"].iter().enumerate() {
+    for (i, name) in ["Auto", "Japanese", "Chinese"].iter().enumerate() {
         let on = app.opts.lang == super::app::LANGS[i];
         x += button(f, app, (x, y), name, Hit::Lang(i), !busy, on);
     }

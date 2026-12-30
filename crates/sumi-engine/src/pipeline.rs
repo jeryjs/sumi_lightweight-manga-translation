@@ -16,7 +16,7 @@ use serde::Serialize;
 use sumi_koharu::koharu_layout_highres::{Kind as LKind, Layout};
 use sumi_letter::RgbImage as LImage;
 use sumi_letter::shape::Shape;
-use sumi_text::blocks::has_japanese;
+use sumi_text::lang::{Script, page_script, script};
 
 use crate::inpaint::{Hole, cover_bubble_ink, holes};
 
@@ -181,7 +181,8 @@ impl Cancel {
 #[derive(Debug, Clone)]
 pub struct PageOptions {
     pub stages: Vec<Stage>,
-    /// BCP-47; "ja" filters OCR noise (no kana/kanji -> not translated)
+    /// BCP-47 or "auto" (the page language is the majority script of its blocks, see
+    /// [`page_language`]); only blocks in the page language are translated
     pub source_lang: String,
     pub uppercase: bool,
     /// previous page's source lines (depth 1, source only; D19/P1g)
@@ -192,7 +193,7 @@ impl Default for PageOptions {
     fn default() -> Self {
         Self {
             stages: Stage::ALL.to_vec(),
-            source_lang: "ja".into(),
+            source_lang: "auto".into(),
             uppercase: true,
             previous_source: Vec::new(),
         }
@@ -359,8 +360,50 @@ fn changed(before: &LImage, after: &LImage, win: [i32; 4]) -> Option<[i32; 4]> {
     (r[0] < r[2]).then_some(r)
 }
 
-fn wanted(lang: &str, s: &str) -> bool {
-    !s.is_empty() && (lang != "ja" || has_japanese(s))
+/// Script every translator writes (English): blocks already in it are never translated.
+const TARGET: Script = Script::Latin;
+
+/// The page language: the given source language, or for "auto" the script with the most
+/// blocks among `sources` (target-script blocks do not vote; ties ja > zh > ko > the rest).
+pub fn page_language<'a>(lang: &str, sources: impl IntoIterator<Item = &'a str>) -> Option<Script> {
+    if lang != "auto" {
+        return Script::of_lang(lang);
+    }
+    page_script(
+        sources
+            .into_iter()
+            .filter_map(script)
+            .filter(|&s| s != TARGET),
+    )
+}
+
+/// A block is translated when its script is the page language. Han-only text (kanji titles,
+/// 第101話) counts as Japanese on a Japanese page; text without letters or in the target
+/// script never is.
+fn wanted(page: Option<Script>, s: &str) -> bool {
+    match (page, script(s)) {
+        (Some(p), Some(b)) => b != TARGET && (b == p || (p == Script::Ja && b == Script::Zh)),
+        _ => false,
+    }
+}
+
+fn dialogue_idx(blocks: &[Block], page: Option<Script>) -> Vec<usize> {
+    (0..blocks.len())
+        .filter(|&i| {
+            blocks[i].kind != BlockKind::Sfx
+                && wanted(page, blocks[i].source.as_deref().unwrap_or(""))
+        })
+        .collect()
+}
+
+/// Dialogue lines a page sends to the translator, in reading order (also the next page's
+/// context).
+pub fn dialogue_lines(blocks: &[Block], lang: &str) -> Vec<String> {
+    let page = page_language(lang, blocks.iter().filter_map(|b| b.source.as_deref()));
+    dialogue_idx(blocks, page)
+        .into_iter()
+        .map(|i| blocks[i].source.clone().unwrap_or_default())
+        .collect()
 }
 
 /// Blocks from the layout, in Koharu reading order.
@@ -501,16 +544,19 @@ fn translate_blocks(
     previous: &[String],
     sfx: &[usize],
     sfx_lines: &[String],
-) -> Result<Vec<(usize, String, bool)>> {
+) -> Vec<(usize, String, bool)> {
     let mut out = Vec::new();
     if !dialogue.is_empty() {
-        let r = tr.page(lines, previous)?;
-        out.extend(
-            dialogue
-                .iter()
-                .zip(r)
-                .map(|(&i, e)| (i, e.trim().to_string(), false)),
-        );
+        // a failed reply leaves the dialogue untranslated (original pixels); the page completes
+        match tr.page(lines, previous) {
+            Ok(r) => out.extend(
+                dialogue
+                    .iter()
+                    .zip(r)
+                    .map(|(&i, e)| (i, e.trim().to_string(), false)),
+            ),
+            Err(e) => eprintln!("warning: dialogue translation failed, left untranslated: {e:#}"),
+        }
     }
     if !sfx.is_empty() {
         let llm = match tr.sfx(sfx_lines) {
@@ -541,7 +587,7 @@ fn translate_blocks(
             out.push((i, t, fallback));
         }
     }
-    Ok(out)
+    out
 }
 
 /// Layout input prepared ahead of the detector, with the time the preparation took (ms).
@@ -627,11 +673,12 @@ impl Engine {
             let t = Instant::now();
             let margin = self.ocr.margin();
             let (pw, ph) = (page.width() as usize, page.height() as usize);
-            // a grouped bubble is read per part (one column/line each) and joined in reading order
-            let sep = if matches!(opts.source_lang.as_str(), "ja" | "zh") {
-                ""
-            } else {
-                " "
+            // a grouped bubble is read per part (one column/line each) and joined in reading
+            // order; parts without letters or in the target script are OCR noise
+            let given = (opts.source_lang != "auto").then(|| Script::of_lang(&opts.source_lang));
+            let keep = |t: &str| match given {
+                Some(page) => wanted(page, t),
+                None => script(t).is_some_and(|s| s != TARGET),
             };
             for b in &mut blocks {
                 let mut texts = Vec::with_capacity(b.parts.len());
@@ -639,26 +686,31 @@ impl Engine {
                     cancel.check()?;
                     let c = crop(page, grow(bb, margin, pw, ph));
                     let t = self.ocr.read(&c)?.trim().to_string();
-                    if b.parts.len() == 1 || wanted(&opts.source_lang, &t) {
+                    if b.parts.len() == 1 || keep(&t) {
                         texts.push(t);
                     }
                 }
-                b.source = Some(texts.join(sep));
+                let cjk = matches!(script(&texts.concat()), Some(Script::Ja | Script::Zh));
+                b.source = Some(texts.join(if cjk { "" } else { " " }));
             }
             timings.insert("ocr", ms(t));
             emit(Event::Blocks(blocks.clone()));
         }
-        let lang = opts.source_lang.as_str();
+        // the page language from the OCR text already read: a script count, no extra pass
+        let page_lang = page_language(
+            &opts.source_lang,
+            blocks.iter().filter_map(|b| b.source.as_deref()),
+        );
         let src = |b: &Block| b.source.clone().unwrap_or_default();
-        let dialogue: Vec<usize> = (0..blocks.len())
-            .filter(|&i| blocks[i].kind != BlockKind::Sfx && wanted(lang, &src(&blocks[i])))
-            .collect();
+        let dialogue = dialogue_idx(&blocks, page_lang);
         let source_lines: Vec<String> = dialogue.iter().map(|&i| src(&blocks[i])).collect();
 
         let do_tr = opts.has(Stage::Translate) && opts.has(Stage::Ocr) && self.translate.is_some();
         let sfx_idx: Vec<usize> = if do_tr && opts.has(Stage::Sfx) {
             (0..blocks.len())
-                .filter(|&i| blocks[i].kind == BlockKind::Sfx && has_japanese(&src(&blocks[i])))
+                .filter(|&i| {
+                    blocks[i].kind == BlockKind::Sfx && wanted(page_lang, &src(&blocks[i]))
+                })
                 .collect()
         } else {
             Vec::new()
@@ -706,14 +758,7 @@ impl Engine {
             });
             let (tr_res, tr_ms) = tres.map_err(|_| anyhow::anyhow!("translate thread panicked"))?;
             timings.insert("translate", tr_ms);
-            let translated = match tr_res {
-                Ok(v) => v,
-                Err(e) => {
-                    self.stage = Some(Stage::Translate);
-                    return Err(e);
-                }
-            };
-            for (i, t, fb) in translated {
+            for (i, t, fb) in tr_res {
                 blocks[i].sfx_fallback = fb;
                 blocks[i].translation = (!t.is_empty()).then_some(t);
             }
@@ -999,11 +1044,68 @@ mod tests {
         assert_eq!(g[2].kind, BlockKind::Sfx);
     }
 
+    fn src(kind: BlockKind, s: &str) -> Block {
+        let mut b = blk(0, kind, [0, 0, 10, 10], None);
+        b.source = Some(s.to_string());
+        b
+    }
+
     #[test]
-    fn ja_filter_drops_latin_noise() {
-        assert!(wanted("ja", "よつば"));
-        assert!(!wanted("ja", "ISBN 978"));
-        assert!(wanted("en", "ISBN 978"));
-        assert!(!wanted("ja", ""));
+    fn page_language_vote() {
+        let ja = |v: &[&str]| page_language("auto", v.iter().copied());
+        assert_eq!(ja(&["よつば", "ゴミ箱", "ISBN 978"]), Some(Script::Ja)); // 2 ja + 1 latin
+        assert_eq!(ja(&["你好", "谢谢", "よつば"]), Some(Script::Zh));
+        assert_eq!(ja(&["你好", "よつば"]), Some(Script::Ja)); // tie: ja > zh
+        assert_eq!(ja(&["안녕", "你好"]), Some(Script::Zh)); // tie: zh > ko
+        assert_eq!(ja(&["안녕", "Привет"]), Some(Script::Ko)); // tie: ko > rest
+        assert_eq!(ja(&["HELLO", "…"]), None); // the target script does not vote
+        assert_eq!(page_language("ja", ["你好", "你好"]), Some(Script::Ja)); // given wins
+    }
+
+    #[test]
+    fn given_language_skips_target_and_noise() {
+        let ja = Some(Script::Ja);
+        assert!(wanted(ja, "よつば"));
+        assert!(wanted(ja, "最終兵器登場!")); // kanji-only title on a ja page
+        assert!(!wanted(ja, "ISBN 978"));
+        assert!(!wanted(ja, "ッシャaebaッi")); // Latin label with stray kana
+        assert!(!wanted(ja, "…"));
+        assert!(!wanted(ja, ""));
+        assert!(!wanted(Some(Script::Zh), "よつば"));
+        assert!(!wanted(None, "よつば"));
+    }
+
+    #[test]
+    fn t1_corpus_pages() {
+        use BlockKind::{Caption, Dialogue, Sfx};
+        // page02-toradora (gpu-8g block sources): all Japanese and the kanji title translated
+        let page02: Vec<Block> = [
+            (Dialogue, "げ。"),
+            (Caption, "とらドラ〜"),
+            (Dialogue, "アンタ一人じゃなかったの?"),
+            (Caption, "最終兵器登場!"),
+            (Caption, "わかってないんだから。"),
+            (Dialogue, "誰が…"),
+            (Sfx, "ひそ♡"),
+            (Dialogue, "…"),
+            (
+                Caption,
+                "原作☆竹宮ゆゆこ作画☆絶叫キャラクターデザイン・ヤス",
+            ),
+        ]
+        .iter()
+        .map(|&(k, s)| src(k, s))
+        .collect();
+        let lines = dialogue_lines(&page02, "auto");
+        assert_eq!(lines.len(), 7);
+        assert!(lines.iter().any(|l| l == "最終兵器登場!") && !lines.iter().any(|l| l == "…"));
+        assert_eq!(lines, dialogue_lines(&page02, "ja"));
+        // ch102_p013: only the OCR'd HI-LAC BRUSH package label -> nothing to translate
+        let p013 = [src(Caption, "9dIHSScaSiTE(AN7)")];
+        assert!(dialogue_lines(&p013, "auto").is_empty() && dialogue_lines(&p013, "ja").is_empty());
+        // ch103_p011: bread packaging read as SFX -> Latin, not translated either way
+        let page = page_language("auto", ["ッシャaebaッi"]);
+        assert_eq!(page, None);
+        assert!(!wanted(page, "ッシャaebaッi") && !wanted(Some(Script::Ja), "ッシャaebaッi"));
     }
 }

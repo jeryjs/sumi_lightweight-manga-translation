@@ -19,8 +19,8 @@ use serde::Serialize;
 use sumi_engine::inpaint::{InpaintKind, InpaintMode};
 use sumi_engine::runtime::RuntimeConfig;
 use sumi_engine::{
-    Block, BlockKind, Engine, EngineConfig, Event, GpuQueue, MemCaps, PageOptions, PageResult,
-    Stage, TranslateConfig,
+    BlockKind, Engine, EngineConfig, Event, GpuQueue, MemCaps, PageOptions, PageResult, Stage,
+    TranslateConfig,
 };
 
 use crate::config;
@@ -52,7 +52,7 @@ impl Default for PipelineOptions {
             debug: false,
             meta: false,
             backend: "local".to_string(),
-            lang: "ja".to_string(),
+            lang: "auto".to_string(),
             uppercase: true,
             sfx: true,
             tier: "auto".to_string(),
@@ -192,18 +192,6 @@ pub fn page_options(opts: &PipelineOptions, previous_source: Vec<String>) -> Pag
         uppercase: opts.uppercase,
         previous_source,
     }
-}
-
-/// Dialogue source lines of a page: the next page's depth-1 context (D19; same filter as the
-/// engine's own `PageResult::source_lines`).
-fn source_lines(blocks: &[Block], lang: &str) -> Vec<String> {
-    blocks
-        .iter()
-        .filter(|b| b.kind != BlockKind::Sfx)
-        .filter_map(|b| b.source.as_deref())
-        .filter(|s| !s.is_empty() && (lang != "ja" || sumi_text::blocks::has_japanese(s)))
-        .map(str::to_string)
-        .collect()
 }
 
 struct Active {
@@ -387,7 +375,7 @@ impl EngineHost {
                             && !cancel.load(Ordering::Relaxed)
                             && bs.iter().any(|b| b.source.is_some())
                         {
-                            let lines = source_lines(bs, &opts.lang);
+                            let lines = sumi_engine::pipeline::dialogue_lines(bs, &opts.lang);
                             let nidx = next;
                             let img = match image::open(&pages[nidx])
                                 .with_context(|| format!("open {}", pages[nidx].display()))

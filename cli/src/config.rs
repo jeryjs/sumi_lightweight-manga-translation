@@ -18,7 +18,7 @@
 //!
 //! [translate]
 //! backend = "local"            # local (Fume ONNX) | openai (OpenAI-compatible endpoint)
-//! source = "ja"               # ja (manga) | zh (manhua)
+//! source = "auto"             # auto (page majority script) | ja (manga) | zh (manhua)
 //! base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
 //! api_key = ""
 //! model = "gemini-3.5-flash-lite"
@@ -140,7 +140,7 @@ impl Default for Runtime {
 pub struct Translate {
     /// `local` (Fume ONNX) | `openai` (any OpenAI-compatible endpoint); `--backend` overrides.
     pub backend: String,
-    /// source language of the pages: ja (manga) | zh (manhua)  (--lang overrides)
+    /// source language of the pages: auto | ja (manga) | zh (manhua)  (--lang overrides)
     pub source: String,
     pub base_url: String,
     pub api_key: String,
@@ -151,7 +151,7 @@ impl Default for Translate {
     fn default() -> Self {
         Self {
             backend: "local".to_string(),
-            source: "ja".to_string(),
+            source: "auto".to_string(),
             base_url: "https://generativelanguage.googleapis.com/v1beta/openai".to_string(),
             api_key: String::new(),
             model: "gemini-3.5-flash-lite".to_string(),
@@ -178,9 +178,9 @@ impl Config {
                 cfg.translate.backend
             );
         }
-        if !matches!(cfg.translate.source.as_str(), "ja" | "zh") {
+        if !matches!(cfg.translate.source.as_str(), "auto" | "ja" | "zh") {
             bail!(
-                "translate.source must be \"ja\" or \"zh\" (got {:?})",
+                "translate.source must be \"auto\", \"ja\" or \"zh\" (got {:?})",
                 cfg.translate.source
             );
         }

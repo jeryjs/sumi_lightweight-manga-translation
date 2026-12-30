@@ -109,7 +109,7 @@ impl Editor {
         match f {
             Field::Device => Some(&["auto", "cuda", "cpu"]),
             Field::Backend => Some(&["local", "openai"]),
-            Field::Source => Some(&["ja", "zh"]),
+            Field::Source => Some(&["auto", "ja", "zh"]),
             Field::Theme => Some(super::theme::THEME_NAMES),
             Field::Verbose | Field::OutDebug | Field::OutMeta => Some(&["false", "true"]),
             _ => None,

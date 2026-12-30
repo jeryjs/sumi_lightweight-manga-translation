@@ -74,7 +74,8 @@ Options:
   --inpaint-kind KIND      ogkalu|liiesl|nano (default ogkalu)
   --inpaint-mem MB         inpaint memory cap (default 4096)
   --backend BACKEND        local|openai|none (default local)
-  --source-lang LANG       engine translate source language (default ja)
+  --source-lang LANG       engine source language: auto|ja|zh (default auto = each page's
+                           majority script; OCR and the local translator follow ja)
   --translate-mem MB       translate memory cap override
   --no-warm                skip the warm-up run at load
   --no-gpu                 run CPU-only (device reports cpu)
@@ -114,7 +115,7 @@ pub fn run(args: impl IntoIterator<Item = String>, host: &Host) -> Result<()> {
         None::<PathBuf>,
         None::<Option<PathBuf>>,
     );
-    let (mut backend, mut source_lang) = ("local".to_string(), "ja".to_string());
+    let (mut backend, mut source_lang) = ("local".to_string(), "auto".to_string());
     let (mut mode, mut kind) = (InpaintMode::Auto, InpaintKind::Ogkalu);
     let mut gpu = host.gpu;
     let mut tier = host.tier;

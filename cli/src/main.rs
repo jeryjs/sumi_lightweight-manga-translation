@@ -5,7 +5,7 @@
 //!   sumi serve [SERVER FLAGS]          protocol v1 server (sumi-server library; `sumi serve --help`)
 //!   sumi download-models [KEY...]
 //!
-//! PIPELINE FLAGS: --backend local|openai, --lang ja|zh, --device auto|cuda|cpu,
+//! PIPELINE FLAGS: --backend local|openai, --lang auto|ja|zh, --device auto|cuda|cpu,
 //!   --no-sfx, --no-uppercase, --debug, --meta
 //!
 //! Defaults for `--device` and `--backend` (and paths, GPU cap, translator endpoint) come from
@@ -104,9 +104,9 @@ struct PipelineArgs {
     #[arg(long, value_parser = ["local", "openai"])]
     backend: Option<String>,
 
-    /// source language of the pages: ja (Japanese manga) or zh (Chinese manhua)
-    /// (default: `[translate].source` from sumi.toml, else ja)
-    #[arg(long, value_parser = ["ja", "zh"])]
+    /// source language of the pages: auto (each page's majority script), ja (Japanese manga)
+    /// or zh (Chinese manhua) (default: `[translate].source` from sumi.toml, else auto)
+    #[arg(long, value_parser = ["auto", "ja", "zh"])]
     lang: Option<String>,
 
     /// onnxruntime device: auto (CUDA where it helps), cuda, or cpu

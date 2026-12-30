@@ -24,7 +24,7 @@ threads = 0          # CPU threads per model; 0 = tuned defaults (more is often 
 
 [translate]
 backend = "local"     # local (Fume ONNX) | openai (OpenAI-compatible endpoint)
-source = "ja"         # ja (Japanese manga) | zh (Chinese manhua)  (--lang overrides)
+source = "auto"       # auto (each page's majority script) | ja (Japanese manga) | zh (Chinese manhua)  (--lang overrides)
 base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
 api_key = ""              # empty: uses $GEMINI_API_KEY / $GOOGLE_API_KEY
 model = "gemini-3.5-flash-lite"
