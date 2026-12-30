@@ -1,22 +1,25 @@
-//! D33 model tiers: one supported model set per memory class, picked at load from free
-//! VRAM/RAM and the device kind (logged with the reason); a config/flag overrides the pick.
+//! Model tiers (presets): one recommended model per stage and memory class, picked at load
+//! from free VRAM/RAM and the device kind (logged with the reason); a config/flag overrides the
+//! pick. Which model each preset uses comes from the model catalogue ([`crate::catalog`]).
 
 use std::path::PathBuf;
 
-use crate::models::{DETECT_TEXT, LAYOUT_H792, LAYOUT_H1272, LGLAYOUT, LGTEXTMASK, LocalExport};
+use anyhow::{Context, Result};
+
+use crate::catalog::{self, Catalog, Resolved, Stage};
 use crate::stages::{EngineConfig, free_vram_mib};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Tier {
-    /// GPU >= 8 GB: highres 1920, full head (E4: chunking cost +61 ms, no VRAM saving)
+    /// GPU >= 8 GB: highres 1920, full head (chunking cost +61 ms, no VRAM saving)
     Gpu8,
     /// GPU 4-8 GB: highres 1920, chunked head (16)
     Gpu4,
-    /// CPU/NPU 16 GB: own h1272 re-export, full head (chunking raises CPU RAM, X2)
+    /// CPU/NPU 16 GB: own h1272 re-export, full head (chunking raises CPU RAM)
     Cpu16,
     /// mobile-8g: own h792 re-export, full head (chunking raises CPU time, saves no RAM)
     Mobile8,
-    /// lite-4g (D34): ogkalu v4-s int8 + LGLayout + LGTextMask (+ ink fallback)
+    /// lite-4g: ogkalu v4-s int8 + LGLayout + LGTextMask (+ ink fallback)
     Lite4,
 }
 
@@ -59,16 +62,6 @@ impl Tier {
             .ok_or_else(|| {
                 format!("unknown tier {s:?} (auto, gpu-8g, gpu-4g, cpu-16g, mobile-8g, lite-4g)")
             })
-    }
-
-    /// Square layout input side; 0 = the lite detector (nothing prepared ahead).
-    pub fn layout_side(self) -> usize {
-        match self {
-            Tier::Gpu8 | Tier::Gpu4 => crate::layout::RES,
-            Tier::Cpu16 => LAYOUT_H1272.side,
-            Tier::Mobile8 => LAYOUT_H792.side,
-            Tier::Lite4 => 0,
-        }
     }
 
     /// Mask-head queries per call (0 = all in one call).
@@ -167,8 +160,21 @@ pub fn free_ram_mib() -> Option<u64> {
     None
 }
 
+/// How detection runs for a resolved model set.
+#[derive(Debug, Clone)]
+pub struct DetectPlan {
+    /// catalogue id of the detect model
+    pub id: String,
+    /// the lite detector (ogkalu boxes + LGLayout + LGTextMask) instead of a Koharu layout graph
+    pub lite: bool,
+    /// square layout input side (0 for the lite detector)
+    pub side: usize,
+    /// files it loads, keyed for the engine identity
+    pub files: Vec<(&'static str, PathBuf)>,
+}
+
 impl EngineConfig {
-    /// The tier to load and why: the configured one, else the auto pick (D33).
+    /// The tier to load and why: the configured one, else the auto pick.
     pub fn resolve_tier(&self) -> (Tier, String) {
         match self.tier {
             Some(t) => (t, "configured".into()),
@@ -180,42 +186,78 @@ impl EngineConfig {
         }
     }
 
-    /// Detection model files of `tier`, keyed for the engine identity (D27).
-    pub fn detect_files(&self, tier: Tier) -> Vec<(&'static str, PathBuf)> {
-        let m = &self.models_dir;
-        let export = |e: &LocalExport| {
-            let (main, head) = e.paths(m);
-            vec![("layout.main", main), ("layout.head", head)]
+    /// Source language the OCR/translate stages serve (ja without a translator).
+    pub fn source_lang(&self) -> &str {
+        self.translate.as_ref().map_or("ja", |t| t.lang.as_str())
+    }
+
+    /// The catalogue in effect (local copy in the models folder, else built in) and its origin.
+    pub fn catalog(&self) -> (Catalog, String) {
+        Catalog::load(&self.models_dir)
+    }
+
+    /// The model per stage for `tier`: the catalogue recommendation plus `[models]` overrides.
+    pub fn resolve_models(&self, tier: Tier) -> Result<Resolved> {
+        catalog::resolve(&self.catalog().0, tier, &self.overrides, self.source_lang())
+    }
+
+    /// Detection model, kind, input side and files for `tier`.
+    pub fn detect_plan(&self, tier: Tier) -> Result<DetectPlan> {
+        let (cat, _) = self.catalog();
+        let r = catalog::resolve(&cat, tier, &self.overrides, self.source_lang())?;
+        let id = r.id(Stage::Detect).context("no detect model")?.to_string();
+        let m = cat.get(&id).context("detect model not in catalogue")?;
+        let first = |id: &str| -> Result<PathBuf> {
+            Ok(cat
+                .get(id)
+                .with_context(|| format!("{id} not in catalogue"))?
+                .file(&self.models_dir, 0))
         };
-        match tier {
-            Tier::Gpu8 | Tier::Gpu4 => vec![
-                ("layout.main", self.layout_main.clone()),
-                ("layout.head", self.layout_head.clone()),
-            ],
-            Tier::Cpu16 => export(&LAYOUT_H1272),
-            Tier::Mobile8 => export(&LAYOUT_H792),
-            Tier::Lite4 => vec![
-                (
-                    "detect.text",
-                    m.join(DETECT_TEXT.local).join(DETECT_TEXT.info.required[0]),
-                ),
-                (
-                    "detect.layout",
-                    m.join(LGLAYOUT.local).join(LGLAYOUT.info.required[0]),
-                ),
-                (
-                    "detect.mask",
-                    m.join(LGTEXTMASK.local).join(LGTEXTMASK.info.required[0]),
-                ),
-            ],
-        }
+        Ok(if id == "detect-ogkalu" {
+            DetectPlan {
+                files: vec![
+                    ("detect.text", m.file(&self.models_dir, 0)),
+                    ("detect.layout", first("lglayout")?),
+                    ("detect.mask", first("lgtextmask")?),
+                ],
+                id,
+                lite: true,
+                side: 0,
+            }
+        } else {
+            // the 1920 graph keeps its configurable paths (--layout-dir); re-exports come from the catalogue
+            let files = if id == "layout-highres" {
+                vec![
+                    ("layout.main", self.layout_main.clone()),
+                    ("layout.head", self.layout_head.clone()),
+                ]
+            } else {
+                anyhow::ensure!(
+                    m.files.len() >= 2,
+                    "{id}: a layout model needs main + head files"
+                );
+                vec![
+                    ("layout.main", m.file(&self.models_dir, 0)),
+                    ("layout.head", m.file(&self.models_dir, 1)),
+                ]
+            };
+            DetectPlan {
+                side: m.export.as_ref().map_or(crate::layout::RES, |e| e.side),
+                files,
+                id,
+                lite: false,
+            }
+        })
     }
 
     /// Tiers whose detection files are all present.
     pub fn installed_tiers(&self) -> Vec<Tier> {
         Tier::ALL
             .into_iter()
-            .filter(|&t| self.detect_files(t).iter().all(|(_, p)| p.is_file()))
+            .filter(|&t| {
+                self.detect_plan(t)
+                    .is_ok_and(|p| p.files.iter().all(|(_, f)| f.is_file()))
+            })
             .collect()
     }
 }

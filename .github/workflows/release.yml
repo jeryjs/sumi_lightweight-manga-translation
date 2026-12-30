@@ -49,7 +49,7 @@ jobs:
         run: |
           PKG="sumi-${GITHUB_REF_NAME}-windows-x64"
           mkdir -p "$PKG/assets"
-          cp target/release/sumi.exe LICENSE cli/README.md cli/CHANGELOG.md cli/sumi.toml.example "$PKG/"
+          cp target/release/sumi.exe LICENSE cli/README.md cli/CHANGELOG.md cli/sumi.toml.example model-catalog.toml "$PKG/"
           cp -r cli/assets/fonts "$PKG/assets/"
           # CPU ONNX Runtime so the portable zip runs out of the box
           ORT_V=1.32.0
@@ -73,4 +73,5 @@ jobs:
         if: env.IS_TAG == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" "$PKG.zip" --title "sumi $GITHUB_REF_NAME" --notes-file notes.md --verify-tag
+        # model-catalog.toml is also a separate asset: "Refresh model list" downloads it from the latest release
+        run: gh release create "$GITHUB_REF_NAME" "$PKG.zip" model-catalog.toml --title "sumi $GITHUB_REF_NAME" --notes-file notes.md --verify-tag

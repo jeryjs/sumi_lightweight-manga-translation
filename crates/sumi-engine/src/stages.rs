@@ -289,6 +289,8 @@ pub struct EngineConfig {
     pub layout_head: PathBuf,
     /// D33 model tier; None = auto-pick at load from free VRAM/RAM (logged with the reason)
     pub tier: Option<Tier>,
+    /// per-stage model overrides by catalogue id (`[models]` in sumi.toml); absent = preset pick
+    pub overrides: crate::catalog::Overrides,
     /// models folder holding the tier model sets (layout-h1272/, layout-h1032/, lglayout/, ...)
     pub models_dir: PathBuf,
     /// OCR model dir for the source language (`translate.lang`, default ja; D24): charspot
@@ -339,17 +341,30 @@ impl EngineConfig {
         if self.inpaint_mode != InpaintMode::Auto {
             return (self.inpaint.clone(), self.inpaint_kind, self.inpaint_mode);
         }
-        if matches!(tier, Tier::Mobile8 | Tier::Lite4) {
-            let nano = self
-                .models_dir
-                .join(crate::models::INPAINT_NANO.local)
-                .join(crate::models::INPAINT_NANO.info.required[0]);
-            if nano.is_file() {
-                return (nano, InpaintKind::Nano, InpaintMode::Windows);
+        let (cat, _) = self.catalog();
+        let pick = crate::catalog::resolve(&cat, tier, &self.overrides, self.source_lang())
+            .ok()
+            .and_then(|r| r.id(crate::catalog::Stage::Inpaint).map(str::to_string));
+        let file = |id: &str| cat.get(id).map(|m| m.file(&self.models_dir, 0));
+        match pick.as_deref() {
+            Some("inpaint-nano") => {
+                if let Some(nano) = file("inpaint-nano").filter(|p| p.is_file()) {
+                    return (nano, InpaintKind::Nano, InpaintMode::Windows);
+                }
+                if let Some(p) = &self.inpaint_fallback {
+                    return (p.clone(), InpaintKind::Liiesl, InpaintMode::Windows);
+                }
             }
-            if let Some(p) = &self.inpaint_fallback {
-                return (p.clone(), InpaintKind::Liiesl, InpaintMode::Windows);
+            Some("inpaint-lama-int8") => {
+                if let Some(p) = self
+                    .inpaint_fallback
+                    .clone()
+                    .or_else(|| file("inpaint-lama-int8"))
+                {
+                    return (p, InpaintKind::Liiesl, InpaintMode::Windows);
+                }
             }
+            _ => {}
         }
         let free = if self.gpu { free_vram_mib() } else { None };
         let (k, m) = pick_inpaint(free, self.inpaint_fallback.is_some());
@@ -373,8 +388,10 @@ impl Engine {
         );
         let mut rt = Runtime::init(&cfg.runtime)?;
         rt.low_mem = tier.low_mem();
-        let files: Vec<PathBuf> = cfg.detect_files(tier).into_iter().map(|(_, p)| p).collect();
-        let detect: Box<dyn Detect> = if tier == Tier::Lite4 {
+        let plan = cfg.detect_plan(tier).context("resolving models")?;
+        eprintln!("detect: {} ({})", plan.id, cfg.catalog().1);
+        let files: Vec<PathBuf> = plan.files.into_iter().map(|(_, p)| p).collect();
+        let detect: Box<dyn Detect> = if plan.lite {
             Box::new(
                 LiteDetector::load(
                     &rt,
@@ -391,7 +408,7 @@ impl Engine {
                 &rt,
                 &files[0],
                 &files[1],
-                tier.layout_side(),
+                plan.side,
                 cfg.gpu,
                 cfg.mem.layout,
             )

@@ -1,0 +1,450 @@
+# Sumi model catalogue: the single source of truth for every model the engine can load.
+# Shipped with each release and attached as a release asset; "Refresh model list" replaces the
+# local copy with the one from the latest release (validated first).
+#
+# Per model:
+#   id, name, stage (detect | mask | ocr | inpaint | translate | font), description, notes
+#   size_mb      download size
+#   ram_mib / vram_mib   measured peak of this model in a run (0 = not measured)
+#   quality, speed       1-10, relative within the stage; read the same on every device
+#   tags, tiers          tiers it is recommended for (first listed model of a stage per tier wins)
+#   min_tier             the weakest preset it is still safe on (filters the selection list)
+#   urls                 base URLs in fallback order; a file URL is base + path
+#   files                path (relative to models/<dir>), bytes, sha256
+#   export               models Sumi exports itself (scripts/export-tier.py <side>)
+#   [[model.budget]]     measured per-page budgets on reference devices
+schema = 1
+presets = ["gpu-8g", "gpu-4g", "cpu-16g", "mobile-8g", "lite-4g"]
+
+# ---------------------------------------------------------------- detect (+ glyph masks)
+
+[[model]]
+id = "layout-highres"
+name = "Koharu layout highres 1920"
+stage = "detect"
+dir = "layout-highres"
+description = "Text, SFX, bubble and panel boxes plus glyph masks (split ONNX: main graph + fp16 mask head)."
+notes = "Best recall; reference for all other detectors. GPU only in practice (CPU ~16 s/page)."
+size_mb = 175
+ram_mib = 0
+vram_mib = 2048
+quality = 10
+speed = 7
+tags = ["masks", "panels", "sfx", "gpu"]
+tiers = ["gpu-8g", "gpu-4g"]
+min_tier = "gpu-4g"
+urls = ["https://huggingface.co/perennialtech/koharu-layout-highres-onnx/resolve/main/"]
+files = [
+  { path = "koharu-layout-highres.onnx", bytes = 173259020, sha256 = "21cc28e8c88195678877cc2cbc02f3fa20808b320971bcd6d46c7c40ef09034a" },
+  { path = "koharu-layout-highres-mask-head-fp16.onnx", bytes = 2156883, sha256 = "967dc52e1d68ed90e60d0e093d32f76e048f4655424b4baecbb46db423fb5388" },
+]
+[[model.budget]]
+device = "RTX 5070 Ti laptop (gpu-8g)"
+page_ms = 850
+peak_mib = 9700
+[[model.budget]]
+device = "RTX 5070 Ti laptop, 4-8 GB cap (gpu-4g, chunked head)"
+page_ms = 880
+peak_mib = 3500
+
+[[model]]
+id = "layout-h1272"
+name = "Koharu layout h1272 (Sumi re-export)"
+stage = "detect"
+dir = "layout-h1272"
+description = "Koharu highres re-exported at 1272 px input with its mask head; same classes and masks."
+notes = "CPU/NPU 16 GB default. Recall 0.92, OCR exact 0.99 vs 1920."
+size_mb = 177
+ram_mib = 7100
+vram_mib = 2800
+quality = 9
+speed = 4
+tags = ["masks", "panels", "sfx", "cpu", "sumi-export"]
+tiers = ["cpu-16g"]
+min_tier = "cpu-16g"
+urls = []
+files = [
+  { path = "layout-h1272.onnx", bytes = 175317548, sha256 = "6114a75a739fa9d1d80ec4fd17837d956cd5016f3951f0b441ae417a96446c31" },
+  { path = "layout-h1272-mask-head-fp16.onnx", bytes = 2159005, sha256 = "865c88174725f5464be05b0b606973b394c669344929edfb87fe93d975e22ad4" },
+]
+export = { script = "scripts/export-tier.py", side = 1272, source_sha256 = "03de2f77281974f5084cdd8652ace2b55dc15ac0378aed66654e62537cdda255" }
+[[model.budget]]
+device = "owner PC CPU-only (cpu-16g)"
+page_ms = 12300
+peak_mib = 7100
+
+[[model]]
+id = "layout-h1032"
+name = "Koharu layout h1032 (Sumi re-export)"
+stage = "detect"
+dir = "layout-h1032"
+description = "Koharu highres re-exported at 1032 px input with its mask head."
+notes = "Alternate for mobile-8g: higher recall than h792 (0.93 vs 0.90) but ~1.8x slower and ~0.9 GB more RAM on the M52."
+size_mb = 177
+ram_mib = 2823
+vram_mib = 1900
+quality = 8
+speed = 3
+tags = ["masks", "panels", "sfx", "cpu", "sumi-export", "alternate"]
+tiers = []
+min_tier = "mobile-8g"
+urls = []
+files = [
+  { path = "layout-h1032.onnx", bytes = 175253192, sha256 = "b82b062b49e3bdc3e2baa55cb204894bb0e154f80dfc028fb5ae3013bf22c09b" },
+  { path = "layout-h1032-mask-head-fp16.onnx", bytes = 2159005, sha256 = "5ffcd5186821101dcbd4dcd0515904bd7247c1816b9393f11e09a5bd7e8caa4c" },
+]
+export = { script = "scripts/export-tier.py", side = 1032, source_sha256 = "03de2f77281974f5084cdd8652ace2b55dc15ac0378aed66654e62537cdda255" }
+[[model.budget]]
+device = "Galaxy M52 (SD778G, 8 GB), 4 threads"
+page_ms = 30700
+peak_mib = 2823
+
+[[model]]
+id = "layout-h792"
+name = "Koharu layout h792 (Sumi re-export)"
+stage = "detect"
+dir = "layout-h792"
+description = "Koharu highres re-exported at 792 px input with its mask head; byte-reproducible export."
+notes = "mobile-8g default. Recall 0.90, OCR exact 0.98; misses a few small blocks vs h1032."
+size_mb = 175
+ram_mib = 1898
+vram_mib = 0
+quality = 7
+speed = 6
+tags = ["masks", "panels", "sfx", "cpu", "mobile", "sumi-export"]
+tiers = ["mobile-8g"]
+min_tier = "mobile-8g"
+urls = []
+files = [
+  { path = "layout-h792.onnx", bytes = 172919398, sha256 = "c54b13ee59b141936501377d46edec27ca9dcf5b5d81fd0c00f4fe4d15f87691" },
+  { path = "layout-h792-mask-head-fp16.onnx", bytes = 2159005, sha256 = "ea57abdee8b6945bafd9b771d855b54da587afa7226c7e2b8f6eae89a847f894" },
+]
+export = { script = "scripts/export-tier.py", side = 792, source_sha256 = "03de2f77281974f5084cdd8652ace2b55dc15ac0378aed66654e62537cdda255" }
+[[model.budget]]
+device = "Galaxy M52 (SD778G, 8 GB), 4 threads"
+page_ms = 16400
+peak_mib = 1898
+
+[[model]]
+id = "detect-ogkalu"
+name = "ogkalu comic text detector v4-s int8"
+stage = "detect"
+dir = "detector"
+description = "Text boxes for the lite detector (paired with LGLayout bubbles/panels and LGTextMask masks)."
+notes = "lite-4g default. Best cheap lettering recall (0.78); no glyph masks of its own."
+size_mb = 11
+ram_mib = 239
+vram_mib = 0
+quality = 4
+speed = 9
+tags = ["cpu", "mobile", "lite"]
+tiers = ["lite-4g"]
+min_tier = "lite-4g"
+urls = ["https://huggingface.co/ogkalu/comic-text-and-bubble-detector/resolve/main/"]
+files = [
+  { path = "detector-v4-s_int8.onnx", bytes = 11120765, sha256 = "5fe9e4f576e49d4e7e8b0e029d6d3cdc252abd4694113e1cae120e62c931ea79" },
+]
+[[model.budget]]
+device = "Galaxy M52 (SD778G, 8 GB)"
+page_ms = 304
+peak_mib = 239
+
+[[model]]
+id = "lglayout"
+name = "LGLayout"
+stage = "detect"
+dir = "lglayout"
+description = "Bubbles (with masks) and panels for the lite detector."
+notes = "lite-4g. Needed together with detect-ogkalu; no in-bubble text boxes alone."
+size_mb = 42
+ram_mib = 363
+vram_mib = 0
+quality = 4
+speed = 8
+tags = ["cpu", "mobile", "lite", "panels", "companion"]
+tiers = ["lite-4g"]
+min_tier = "lite-4g"
+urls = ["https://huggingface.co/neavo/LGLayout-20261229/resolve/main/"]
+files = [
+  { path = "onnx/model.onnx", bytes = 41608663, sha256 = "a8dce498d6ba595f1f8a09dfa4f0f17fd58d5098ed609e26e4b5acf7f368f78b" },
+  { path = "config.json", bytes = 1335, sha256 = "67a383f619968731cd6f09324d216cdaa835ad5148dc6de7f619253e2cbe3bb4" },
+]
+[[model.budget]]
+device = "Galaxy M52 (SD778G, 8 GB)"
+page_ms = 1100
+peak_mib = 363
+
+# ---------------------------------------------------------------- mask
+
+[[model]]
+id = "lgtextmask"
+name = "LGTextMask"
+stage = "mask"
+dir = "lgtextmask"
+description = "Per-box glyph masks for the lite detector (ink fallback where it misses)."
+notes = "lite-4g. Layout models above produce their own masks; this is only used with the lite detector."
+size_mb = 30
+ram_mib = 261
+vram_mib = 0
+quality = 5
+speed = 8
+tags = ["cpu", "mobile", "lite"]
+tiers = ["lite-4g"]
+min_tier = "lite-4g"
+urls = ["https://huggingface.co/neavo/LGTextMask-20261229/resolve/main/"]
+files = [
+  { path = "onnx/model.onnx", bytes = 30388086, sha256 = "aed2af72c0f43edaa96e2440ddb10890265c50df3d8797ea5c4dfd36235c5de3" },
+  { path = "config.json", bytes = 1409, sha256 = "6158bd45d8741ba3228181221cd860a62f9db6eed1b6c18735c83e7157e5a561" },
+]
+
+# ---------------------------------------------------------------- ocr
+
+[[model]]
+id = "ocr-charspot-base"
+name = "manga-ocr charspot v2 base"
+stage = "ocr"
+dir = "ocr-charspot-base"
+description = "Japanese OCR per text crop."
+notes = "Default for ja. Best overall CER (2.2%) and printed text; 229 MiB VRAM."
+size_mb = 193
+ram_mib = 400
+vram_mib = 229
+quality = 9
+speed = 7
+tags = ["ja", "gpu", "cpu"]
+lang = "ja"
+tiers = ["gpu-8g", "gpu-4g", "cpu-16g", "mobile-8g", "lite-4g"]
+min_tier = "lite-4g"
+urls = ["https://huggingface.co/muscgab/manga-ocr-charspot-v2-base/resolve/main/"]
+files = [
+  { path = "model.onnx", bytes = 192947412, sha256 = "08a3a99e3601c1ac424bb7c14e7f0b22b8a6afac6abdb5b92fde5c2caf2f10fd" },
+  { path = "config.json", bytes = 1271, sha256 = "dd4d7c65a4754b3398d74b9ceec1668fa8e115dafffc2c21ece3937dbac699bc" },
+  { path = "vocab.json", bytes = 62244, sha256 = "9f72fc7852b1432bcb61b3b94b2e4cd8abef52b01e9051550a6a3070e2b314d5" },
+]
+
+[[model]]
+id = "ocr-charspot-small"
+name = "manga-ocr charspot v2 small"
+stage = "ocr"
+dir = "ocr-charspot-small"
+description = "Japanese OCR per text crop, small variant."
+notes = "Same overall CER as base at 42 MB; fastest CPU OCR (17 ms/crop). Used automatically when base is missing."
+size_mb = 42
+ram_mib = 150
+vram_mib = 0
+quality = 8
+speed = 9
+tags = ["ja", "cpu", "mobile"]
+lang = "ja"
+tiers = []
+min_tier = "lite-4g"
+urls = ["https://huggingface.co/muscgab/manga-ocr-charspot-v2-small/resolve/main/"]
+files = [
+  { path = "model.onnx", bytes = 41786764, sha256 = "a59168f5c5eda42fb9b180788364d4c235c06e1a20880236ae97baf3edf02e0a" },
+  { path = "config.json", bytes = 1268, sha256 = "4ca8f94331e1f57d3d39299e4bab1a9c72b8c855599cf48ab057677a4818ab9d" },
+  { path = "vocab.json", bytes = 62244, sha256 = "9f72fc7852b1432bcb61b3b94b2e4cd8abef52b01e9051550a6a3070e2b314d5" },
+]
+
+[[model]]
+id = "ocr-hayai"
+name = "Hayai OCR v2.7 supernova (fp32 ONNX)"
+stage = "ocr"
+dir = "ocr-hayai"
+description = "Japanese/Chinese/Korean/English OCR per crop (prefill + decode graphs)."
+notes = "Alternate, not wired into the engine yet. Best dialogue (98.0% exact) but mangles ISBN/small print; +888 MiB VRAM."
+size_mb = 856
+ram_mib = 0
+vram_mib = 1117
+quality = 9
+speed = 4
+tags = ["ja", "zh", "ko", "en", "gpu", "alternate", "not-wired"]
+tiers = []
+min_tier = "gpu-4g"
+urls = ["https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.7-supernova-onnx/resolve/main/"]
+files = [
+  { path = "hayai_prefill.onnx", bytes = 605592162, sha256 = "ca8ddaa99e8107b4ea0ffe5670520ed8ba74f35d283d8d48ab06ea7052a55710" },
+  { path = "hayai_decode.onnx", bytes = 248763795, sha256 = "155d884515c202cd00ef3f6c83b705480c1f6e5f6c265d2324db021925689605" },
+  { path = "pos_embedding.npy", bytes = 786560, sha256 = "1f17badc2e3b79ce56ba095ea1b9b3cd1ed4edbeaffd03f9c230a5b4d803394f" },
+]
+
+[[model]]
+id = "zh-ocr"
+name = "PaddleOCR PP-OCRv4 rec (zh)"
+stage = "ocr"
+dir = "ocr-paddle-zh"
+description = "Chinese dialogue OCR per crop."
+notes = "Used for zh sources regardless of preset (dialogue CER 0.64%, CPU 86 ms/page)."
+size_mb = 11
+ram_mib = 120
+vram_mib = 0
+quality = 8
+speed = 9
+tags = ["zh", "cpu"]
+tiers = ["gpu-8g", "gpu-4g", "cpu-16g", "mobile-8g", "lite-4g"]
+min_tier = "lite-4g"
+lang = "zh"
+urls = ["https://huggingface.co/SWHL/RapidOCR/resolve/main/"]
+files = [
+  { path = "PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx", bytes = 10857958, sha256 = "48fc40f24f6d2a207a2b1091d3437eb3cc3eb6b676dc3ef9c37384005483683b" },
+]
+
+# ---------------------------------------------------------------- inpaint
+
+[[model]]
+id = "inpaint-lama"
+name = "LaMa manga (ogkalu, dynamic)"
+stage = "inpaint"
+dir = "inpaint-lama"
+description = "Erases the original text; whole page when VRAM allows, buckets otherwise."
+notes = "Visually cleanest. Whole page 333-345 ms on GPU with ~3.9 GB; CPU 7-13 s/page."
+size_mb = 206
+ram_mib = 3900
+vram_mib = 3900
+quality = 10
+speed = 6
+tags = ["gpu", "cpu"]
+tiers = ["gpu-8g", "gpu-4g", "cpu-16g"]
+min_tier = "cpu-16g"
+urls = ["https://huggingface.co/ogkalu/lama-manga-onnx-dynamic/resolve/main/"]
+files = [
+  { path = "lama-manga-dynamic.onnx", bytes = 206291843, sha256 = "de31ffa5ba26916b8ea35319f6c12151ff9654d4261bccf0583a69bb095315f9" },
+]
+
+[[model]]
+id = "inpaint-lama-int8"
+name = "LaMa manga int8 (Liiesl, 512)"
+stage = "inpaint"
+dir = "inpaint-lama-int8"
+description = "Quantised LaMa, fixed 512 windows."
+notes = "Automatic fallback when VRAM is tight, and on low presets when nano is missing. Occasional speckles on white."
+size_mb = 60
+ram_mib = 935
+vram_mib = 935
+quality = 8
+speed = 7
+tags = ["gpu", "cpu", "fallback"]
+tiers = []
+min_tier = "lite-4g"
+urls = ["https://huggingface.co/Liiesl/lama-manga-onnx-quant/resolve/main/"]
+files = [
+  { path = "lama-manga_int8.onnx", bytes = 59809275, sha256 = "502ce98fbd8d030501040d4505daea0616003266f4eb82b1d27fd4fca5b55f4a" },
+]
+
+[[model]]
+id = "inpaint-lama-fp16"
+name = "LaMa manga fp16 (Liiesl, 512)"
+stage = "inpaint"
+dir = "inpaint-lama-fp16"
+description = "Half-precision LaMa, fixed 512 windows."
+notes = "Alternate, not wired into the engine yet. Close to ogkalu quality without the int8 speckles; ~1.1 GB VRAM."
+size_mb = 109
+ram_mib = 0
+vram_mib = 1081
+quality = 9
+speed = 7
+tags = ["gpu", "alternate", "not-wired"]
+tiers = []
+min_tier = "gpu-4g"
+urls = ["https://huggingface.co/Liiesl/lama-manga-onnx-quant/resolve/main/"]
+files = [
+  { path = "lama-manga_fp16.onnx", bytes = 108818588, sha256 = "043946afd8c66db5680a76266a4fd5269149a7a91f6d45357b63fb429e340e1e" },
+]
+
+[[model]]
+id = "inpaint-nano"
+name = "hayai-inpaint-nano (512)"
+stage = "inpaint"
+dir = "inpaint-nano"
+description = "Tiny inpainter on fixed 512 windows around the text."
+notes = "Low presets default: 0.4-0.9 s/page on CPU vs 7-8 s for LaMa; slightly blurs line art and screentone."
+size_mb = 9
+ram_mib = 667
+vram_mib = 667
+quality = 6
+speed = 10
+tags = ["cpu", "mobile", "lite"]
+tiers = ["mobile-8g", "lite-4g"]
+min_tier = "lite-4g"
+urls = ["https://huggingface.co/JustANormalTinkerer/hayai-inpaint-nano/resolve/main/"]
+files = [
+  { path = "hayai_inpaint_nano_512.onnx", bytes = 9198267, sha256 = "77780a305b84485df69eac2405fff715efd3ba36bef94ccec552dcda44197f4e" },
+  { path = "config.json", bytes = 665, sha256 = "f326a66eb04d7a4409284b57e9e1ee319cdd83466357ad106eee9f9645a1c4aa" },
+]
+
+# ---------------------------------------------------------------- translate
+
+[[model]]
+id = "translate"
+name = "FumetoTranslate manga ja->en (int8)"
+stage = "translate"
+dir = "fume-translate"
+description = "Offline Japanese to English translator."
+notes = "Default local ja translator (chrF++ 52 vs ~46 for 2B GGUF fine-tunes). An OpenAI-compatible endpoint can replace it."
+size_mb = 459
+ram_mib = 1200
+vram_mib = 1024
+quality = 7
+speed = 8
+tags = ["ja", "en", "offline"]
+tiers = ["gpu-8g", "gpu-4g", "cpu-16g", "mobile-8g", "lite-4g"]
+min_tier = "lite-4g"
+lang = "ja"
+urls = ["https://huggingface.co/fumetodev/fumetotranslate-manga-ja-translator/resolve/main/"]
+files = [
+  { path = "int8/encoder.int8.onnx", bytes = 358353978, sha256 = "55f914d801a3b5259b5ce556017dc2ba8a8d692fb8d6d6005d7dbed6c1387c0e" },
+  { path = "int8/decoder.int8.onnx", bytes = 90095234, sha256 = "f49ca242e7bf58d32a8603c834c7763653df74b9c2babc51f30112ea23034bbf" },
+  { path = "int8/meta.json", bytes = 482, sha256 = "16e8e085fe97606259e980134015142113dc0e89b459ac81c93ea0ce40ce642e" },
+  { path = "int8/enc-vocab.json", bytes = 3676471, sha256 = "20dee436709c3019526688882be31d0be209d70ad93180eff0e71f043711141e" },
+  { path = "int8/dec-vocab.json", bytes = 183290, sha256 = "ab7b8c4a1a939c937c9f46dcd13ff651af54d6bd32f678e3f2439001fb9416f0" },
+  { path = "int8/tokenizer/decoder-spm.model", bytes = 263858, sha256 = "727ebc8b3f8c5acba88c9d49300a77e9792f6bf1526288121c67b104b7384eb0" },
+  { path = "int8/tokenizer/tokenizer.json", bytes = 7137261, sha256 = "0c4ee1d8c68b53c06965a7a93fda4d3976c2cce593bcc6174d48a87a8388e0d5" },
+  { path = "int8/tokenizer/tokenizer_config.json", bytes = 667, sha256 = "edfcd57f2acd3651c000d20342e7d188e841ef83e0ca2dca42c0170adb6748d6" },
+  { path = "config.json", bytes = 388, sha256 = "fc6b111642816fd3929381434c48e8288e95e98f6dbdfc7f51feec7f92868f1b" },
+  { path = "run.py", bytes = 8972, sha256 = "b1b8c540cf4db92235db99377a7feb411567ab661f6be3092f2056b11c398ecd" },
+]
+
+[[model]]
+id = "zh-translate"
+name = "Opus-MT zh->en (quantized)"
+stage = "translate"
+dir = "opus-zh-en"
+description = "Offline Chinese to English translator."
+notes = "Fallback for zh sources; an OpenAI-compatible endpoint is much better."
+size_mb = 120
+ram_mib = 400
+vram_mib = 0
+quality = 4
+speed = 8
+tags = ["zh", "en", "offline"]
+tiers = ["gpu-8g", "gpu-4g", "cpu-16g", "mobile-8g", "lite-4g"]
+min_tier = "lite-4g"
+lang = "zh"
+urls = ["https://huggingface.co/Xenova/opus-mt-zh-en/resolve/main/"]
+files = [
+  { path = "onnx/encoder_model_quantized.onnx", bytes = 52899742, sha256 = "84d5e171b626bc8b6b220d022ac58696e9528c25deeacca62b5cbf4364547a99" },
+  { path = "onnx/decoder_model_merged_quantized.onnx", bytes = 60212804, sha256 = "c6b7f04ff1ba0fbd1bf6852599b4c0cad6fe512d57cd887f44ef36cf705424cb" },
+  { path = "tokenizer.json", bytes = 6381339, sha256 = "b306d0301cf280bfd647d7067b5ade2a97b987e6d678df110703c002433643ff" },
+  { path = "config.json", bytes = 1389, sha256 = "293d318fce41dbf04114eac45037bb88a32d7c4ee21011a75e24a8b98ca45ad1" },
+]
+
+# ---------------------------------------------------------------- font
+
+[[model]]
+id = "font-detect"
+name = "YuzuMarker font detection (fp32)"
+stage = "font"
+dir = "font-detect"
+description = "Classifies the source lettering font/style."
+notes = "Alternate, not wired into the engine yet; fp32 only (int8 is batch-dependent)."
+size_mb = 144
+ram_mib = 0
+vram_mib = 0
+quality = 7
+speed = 6
+tags = ["gpu", "alternate", "not-wired"]
+tiers = []
+min_tier = "gpu-4g"
+urls = ["https://huggingface.co/ogkalu/yuzumarker-font-detection-onnx/resolve/main/"]
+files = [
+  { path = "font-detector.onnx", bytes = 144464880, sha256 = "99dd351e94f06e31397113602ae000a24c1d38ad76275066e844a0c836f75d4f" },
+]

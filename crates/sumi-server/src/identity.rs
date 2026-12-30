@@ -130,8 +130,20 @@ fn sources(cfg: &EngineConfig) -> BTreeMap<String, Src> {
     // D33: the tier and exactly the detection files it loads
     let tier = cfg.tier.unwrap_or_else(|| cfg.resolve_tier().0);
     m.insert("tier".into(), Src::Text(tier.as_str().into()));
-    for (k, p) in cfg.detect_files(tier) {
-        m.insert(k.into(), Src::File(p));
+    match cfg.resolve_models(tier) {
+        Ok(r) => {
+            for (st, id) in &r.models {
+                m.insert(format!("model.{}", st.as_str()), Src::Text(id.clone()));
+            }
+        }
+        Err(e) => {
+            m.insert("model.error".into(), Src::Text(format!("{e:#}")));
+        }
+    }
+    if let Ok(plan) = cfg.detect_plan(tier) {
+        for (k, p) in plan.files {
+            m.insert(k.into(), Src::File(p));
+        }
     }
     m.insert("ocr".into(), Src::Dir(cfg.ocr_dir.clone()));
     // E5: the inpaint model the tier actually loads
@@ -363,6 +375,7 @@ mod tests {
             layout_main: root.join("models/layout-highres/main.onnx"),
             layout_head: root.join("models/layout-highres/head.onnx"),
             tier: Some(sumi_engine::Tier::Gpu8),
+            overrides: Default::default(),
             models_dir: root.join("models"),
             ocr_dir: root.join("models/ocr"),
             inpaint: root.join("models/lama.onnx"),

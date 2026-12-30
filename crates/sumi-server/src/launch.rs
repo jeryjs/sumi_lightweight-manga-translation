@@ -25,6 +25,8 @@ pub struct Host {
     pub config: Option<(String, Layer)>,
     /// None = auto-pick at load (`--tier` overrides)
     pub tier: Option<Tier>,
+    /// per-stage model overrides by catalogue id (`[models]` in sumi.toml)
+    pub overrides: sumi_engine::catalog::Overrides,
     /// try CUDA (`--no-gpu` turns it off)
     pub gpu: bool,
 }
@@ -314,6 +316,7 @@ pub fn run(args: impl IntoIterator<Item = String>, host: &Host) -> Result<()> {
         layout_head: layout.join("koharu-layout-highres-mask-head-fp16.onnx"),
         tier,
         models_dir: models,
+        overrides: host.overrides.clone(),
         ocr_dir: ocr,
         inpaint,
         inpaint_kind: kind,
@@ -328,14 +331,24 @@ pub fn run(args: impl IntoIterator<Item = String>, host: &Host) -> Result<()> {
     let (picked, why) = engine.resolve_tier();
     eprintln!("sumi serve tier: {} ({why})", picked.as_str());
     engine.tier = Some(picked);
-    let mut tiers: Vec<String> = engine
-        .installed_tiers()
-        .into_iter()
-        .filter(|t| *t != picked)
-        .map(|t| t.as_str().to_string())
-        .collect();
-    tiers.insert(0, format!("{}*", picked.as_str()));
-    settings.models.insert("detect".into(), tiers);
+    let resolved = engine.resolve_models(picked).context("resolving models")?;
+    let (cat, src) = engine.catalog();
+    let remote = engine.translate.as_ref().filter(|t| t.backend != "local");
+    settings.models = info_models(
+        &cat,
+        &resolved,
+        &engine.models_dir,
+        remote.map(|t| t.backend.as_str()),
+    );
+    eprintln!(
+        "sumi serve models ({src}): {}",
+        settings
+            .models
+            .iter()
+            .map(|(k, v)| format!("{k}={}", v[0]))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -344,4 +357,55 @@ pub fn run(args: impl IntoIterator<Item = String>, host: &Host) -> Result<()> {
         engine,
         hooks,
     }))
+}
+
+/// `/v1/info` models: per stage the active model first (marked `*`), then the other installed
+/// catalogue models of that stage the engine can load. A remote translator shows as its backend.
+pub fn info_models(
+    cat: &sumi_engine::catalog::Catalog,
+    r: &sumi_engine::catalog::Resolved,
+    models: &std::path::Path,
+    remote_translate: Option<&str>,
+) -> std::collections::BTreeMap<String, Vec<String>> {
+    use sumi_engine::catalog::Stage;
+    let mut out = std::collections::BTreeMap::new();
+    for (st, id) in &r.models {
+        let active = match (st, remote_translate) {
+            (Stage::Translate, Some(b)) => b.to_string(),
+            _ => id.clone(),
+        };
+        let mut v = vec![format!("{active}*")];
+        for m in &cat.models {
+            if m.stage == *st
+                && m.id != active
+                && m.wired()
+                && !m.companion()
+                && m.installed(models)
+            {
+                v.push(m.id.clone());
+            }
+        }
+        out.insert(st.as_str().to_string(), v);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sumi_engine::catalog::{Catalog, Overrides, resolve};
+
+    #[test]
+    fn info_models_mark_the_active_model_per_stage() {
+        let cat = Catalog::embedded();
+        let r = resolve(&cat, Tier::Mobile8, &Overrides::new(), "ja").unwrap();
+        let none = std::env::temp_dir().join("sumi-no-models");
+        let m = info_models(&cat, &r, &none, None);
+        assert_eq!(m["detect"], vec!["layout-h792*".to_string()]);
+        assert_eq!(m["inpaint"], vec!["inpaint-nano*".to_string()]);
+        assert_eq!(m["ocr"][0], "ocr-charspot-base*");
+        let m = info_models(&cat, &r, &none, Some("openai"));
+        assert_eq!(m["translate"], vec!["openai*".to_string()]);
+        assert!(!m.contains_key("mask"));
+    }
 }

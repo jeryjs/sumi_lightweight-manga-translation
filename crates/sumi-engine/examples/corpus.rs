@@ -214,6 +214,7 @@ fn main() -> Result<()> {
         layout_head: layout.join("koharu-layout-highres-mask-head-fp16.onnx"),
         tier,
         models_dir: root.join("models"),
+        overrides: Default::default(),
         ocr_dir: ocr.context("--ocr-dir required")?,
         inpaint: inpaint.context("--inpaint required")?,
         inpaint_kind: kind,

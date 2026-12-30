@@ -3494,6 +3494,7 @@ dependencies = [
  "sumi-sfx",
  "sumi-text",
  "sumi-translate",
+ "toml",
 ]
 
 [[package]]
@@ -3535,7 +3536,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "ort",
- "serde_json",
+ "sha2",
  "ureq",
 ]
 

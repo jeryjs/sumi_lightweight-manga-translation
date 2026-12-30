@@ -1,6 +1,7 @@
 //! Sumi engine (library, no HTTP): ORT runtime, stage traits, page job API with
 //! protocol-shaped events, and a single-owner GPU queue. See docs/ENGINE.md, docs/PROTOCOL.md.
 
+pub mod catalog;
 pub mod inpaint;
 pub mod layout;
 pub mod lite;
