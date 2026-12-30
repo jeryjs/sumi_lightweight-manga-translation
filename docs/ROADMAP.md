@@ -99,6 +99,8 @@
   (5) visual inpaint-residue audit per tier (B1 sheets).
 - Done: P9 (Tachi 3e47a625c0): neutral persisted/user-visible names - 70 string keys sumi_* -> translation_*, channel id
   translation_channel, work name TranslationWorker, 3 user-facing texts; pref keys + folders were already neutral.
+- Done: P9b (Tachi adbd7b786b): D36 - layer code renamed to Translation* (5 files, ~100 identifiers, logcat tags);
+  Sumi* kept only for backend client/protocol/job/SSE models + // Sumi --> markers.
 - Later (owner): Language sprint - test es, ko, ru, pt, fr (ExHentai non-H galleries + language filters) and implement proper
   support (OCR routing, fonts, prompts). Not started.
 - Done: P6 (Tachi sumi-translation e8e8ece3da, 86567e9341): background translation queue + worker, download hook via
