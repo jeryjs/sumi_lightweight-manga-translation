@@ -108,7 +108,7 @@
   fit <=4 GB RSS and <=15 s on dense pages - try: no head chunking on CPU (X2: chunking raises CPU RAM), charspot-small
   per D20, release/reuse sessions between stages, fp16/int8 h1032, or ogkalu+LGLayout detection with the h1032 mask head
   only on boxes; raise the mobile-8g auto floor to measured RSS + margin. Verify on WSA, then M52 when back.
-- Done: P8 (Tachi 507d056995): online translations in cacheDir/translations (size pref + Clear), downloaded in
+- Done: P8 (Tachi 4281f0e049): online translations in cacheDir/translations (size pref + Clear), downloaded in
   downloads/<Source>.translation/<Manga>/<Chapter> (id fallback, rename/delete hooks), browse long-press Add/Remove
   auto-translate. 99 tests. DownloadCache ignoring .translation dirs verified by code reading only; no device run yet.
 - Done: E6 (4a851d7, e7d4425): low-mem CPU sessions on mobile-8g/lite-4g, full head on mobile-8g, floor 3200 MiB.

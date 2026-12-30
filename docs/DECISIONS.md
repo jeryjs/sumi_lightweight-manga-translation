@@ -208,6 +208,13 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
   3.2 GB; lite-4g 1.6 s / 2.0 GB; Latitude proxy (2 threads, 3.5 GB cap) 3.7 s. M52 not measured yet.
 - ju server (Hyper-V, 4 vCPU Xeon Gold 5218, ~8 GB free, no GPU): auto picks cpu-16g; recommend --tier mobile-8g.
 
+## E6 measured (e7d4425): mobile-8g fits the M52
+- mobile-8g and lite-4g use low-memory CPU sessions (memory patterns off; CPU arena off for detector graphs only);
+  mobile-8g uses the FULL mask head (chunking on CPU costs ~3x head time, saves no RAM). Auto-pick floor MOBILE8_RAM 3200 MiB.
+- M52 budgets: mobile-8g 31-34 s/page, 2.8 GB peak (misses 10-15 s target; h1032 main graph 19-22 s);
+  lite-4g 11.1 s/page, 1.37 GB. h792 measured: 20.7 s, 1.9 GB, recall 0.901 (not adopted). int8 main graph breaks detection.
+- Android test device: M52 only. WSA is not used (owner ruling, unstable and a poor proxy).
+
 ## D36 Translation is the layer, Sumi is one backend (owner, 2026-12-30) - supersedes D31 REVISED for code names
 - In TachiyomiSY, all code of the connector layer uses neutral Translation* naming (classes, files, functions, internal ids,
   logcat tags, resource section comments).
