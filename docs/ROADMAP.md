@@ -88,10 +88,10 @@
     shared by every sheet, so misses, merges, splits and false positives stand out across models at a glance.
     Philosophy: real-use, hand-curated, gritty benchmark - not one-shot leaderboard numbers.
   - Gate use: every model/engine change reports bench deltas per tag before it is accepted.
-- Planned (low priority): C1 custom translation instructions (owner, clarified 2026-12-30) - ONE global free-text field in
-  the connector settings page only (e.g. "keep -chan/-san honorifics"), plus any extra options the selected translation
-  model supports. Shown only when /v1/info says the model accepts instructions/options; Fume and Opus ignore it.
-  No per-series/per-manga settings and no user-maintained glossaries.
+- Planned (low priority): C1 custom translation instructions - ONE global free-text field in the connector settings
+  (e.g. "keep -chan/-san honorifics"), sent as an optional protocol field and applied only by translation models that
+  accept instructions; /v1/info advertises support so the field is hidden otherwise. No per-series/per-manga settings.
+  Other model-specific options are added the same way: global, connector settings only, shown only when supported.
 - Done: E4 D33 tiers (sumi b9d960d, 0a82580, 6b6f438). Follow-ups:
   (1) Android-portable engine (rustls or gate ureq/HTTP out of the engine) -> real M52 tier run;
   (2) tier-aware inpaint (Liiesl int8 / hayai-inpaint-nano) so lite/phone fit 4 GB;
