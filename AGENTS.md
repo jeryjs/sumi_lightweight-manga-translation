@@ -39,6 +39,10 @@ for the **translation connector** in the owner's TachiyomiSY fork. Read in this 
   was seen (with the sheet/crop paths). A metric that disagrees with what the image shows is a bug in the metric or the
   run - report it, never pass it. Subagents on claude-auto and deepseek-v4.1 can read images.
 
+## Suggestions (owner, 2026-12-30)
+- While working, note any clear improvement or risk you happen to notice (don't go hunting for them). Put worthwhile
+  ones in a short '## Suggestions' section of your report.
+
 ## Working model
 - The main agent is the **orchestrator**: owns the specs, splits work, reviews results, keeps docs
   current. A subagent executes tests, research, experiments and implementation on request.

@@ -215,6 +215,13 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
   lite-4g 11.1 s/page, 1.37 GB. h792 measured: 20.7 s, 1.9 GB, recall 0.901 (not adopted). int8 main graph breaks detection.
 - Android test device: M52 only. WSA is not used (owner ruling, unstable and a poor proxy).
 
+## D39 Page language: given, else majority script (owner, 2026-12-30)
+- If the source language is provided (protocol source_lang, Tachi source/manga hint), use it.
+- If auto: the page language = the script with the most blocks among the page's OCR'd blocks; tie-break ja > zh > ko >
+  others. Only blocks in that language are translated; others are left untouched (e.g. 2 ja + 1 latin -> latin ignored).
+- Must add no extra pass or latency: decide from text already produced by detection/OCR (script counting), not a
+  separate language-ID model or second OCR run.
+
 ## D38 mobile-8g uses h792 (owner, 2026-12-30; evidence RESEARCH E7)
 - mobile-8g detection = own h792 re-export of koharu-layout-highres + full mask head (was h1032).
   M52: wall p50 17.0 s vs 30.7 s, 1.9 GB vs 2.8 GB peak; visible losses 3 small blocks + 1 over-erase on the corpus.
