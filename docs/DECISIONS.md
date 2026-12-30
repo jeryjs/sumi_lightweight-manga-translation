@@ -219,6 +219,10 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
 - If the source language is provided (protocol source_lang, Tachi source/manga hint), use it.
 - If auto: the page language = the script with the most blocks among the page's OCR'd blocks; tie-break ja > zh > ko >
   others. Only blocks in that language are translated; others are left untouched (e.g. 2 ja + 1 latin -> latin ignored).
+- Detail (T1 suggestion, owner-approved): per block, script from the OCR string by Unicode range (kana/kanji -> ja; Han
+  without kana -> zh; Hangul -> ko; Latin -> en/other), O(chars), inside the existing wanted()/has_japanese() filter pass.
+  When source_lang IS given, additionally skip blocks whose script is the target language (e.g. Latin signage on ja->en).
+  Auto replaces the CLI's hard ja default; OCR routing (D24) follows the decided page language.
 - Must add no extra pass or latency: decide from text already produced by detection/OCR (script counting), not a
   separate language-ID model or second OCR run.
 
