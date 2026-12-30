@@ -111,6 +111,9 @@
 - Done: P8 (Tachi 507d056995): online translations in cacheDir/translations (size pref + Clear), downloaded in
   downloads/<Source>.translation/<Manga>/<Chapter> (id fallback, rename/delete hooks), browse long-press Add/Remove
   auto-translate. 99 tests. DownloadCache ignoring .translation dirs verified by code reading only; no device run yet.
+- Done: E6 (4a851d7, e7d4425): low-mem CPU sessions on mobile-8g/lite-4g, full head on mobile-8g, floor 3200 MiB.
+  M52: mobile-8g 31-34 s/page @ 2.8 GB (target missed; h1032 main = 19-22 s), lite-4g 11.1 s @ 1.37 GB, h792 20.7 s @ 1.9 GB
+  (recall 0.901). int8 main graph breaks detection. Running: H1 hybrid detector research.
 - Later (owner): Language sprint - test es, ko, ru, pt, fr (ExHentai non-H galleries + language filters) and implement proper
   support (OCR routing, fonts, prompts). Not started.
 - Done: P6 (Tachi sumi-translation e8e8ece3da, 86567e9341): background translation queue + worker, download hook via
