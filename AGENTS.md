@@ -43,6 +43,10 @@ for the **translation connector** in the owner's TachiyomiSY fork. Read in this 
 - While working, note any clear improvement or risk you happen to notice (don't go hunting for them). Put worthwhile
   ones in a short '## Suggestions' section of your report.
 
+## Changelog
+- `CHANGELOG.md` (repo root) covers the whole of sumi (CLI, engine, server, crates). Only the orchestrator
+  edits it. Subagents never touch it; they list user-facing changes in their report and the orchestrator writes them.
+
 ## Working model
 - The main agent is the **orchestrator**: owns the specs, splits work, reviews results, keeps docs
   current. A subagent executes tests, research, experiments and implementation on request.

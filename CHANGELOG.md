@@ -6,27 +6,70 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+A rewrite: sumi now runs on its own engine built around Koharu's models, and adds a server for TachiyomiSY.
+
 ### Added
-- Model catalogue (model-catalog.toml, also a release asset): every model with size, measured RAM/VRAM, quality and speed, download URLs and sha256; downloads are verified against it.
-- Model selection screen (press M): pick a preset, then a model per stage from the ones safe for it, with the estimated total; the translator can be an OpenAI-compatible endpoint. Saved as [models] in sumi.toml.
-- Refresh model list: fetches the catalogue of the latest release (validated, the old one kept on failure).
-- `sumi serve` also takes its address from the `HOST` / `PORT` environment variables and `[serve]` in `sumi.toml` (`--host` / `--port` still win) and prints the address it bound and where it came from. A bad `HOST` / `PORT` is a clear error.
+- `sumi serve`: a token-protected HTTP server (protocol v1) for the TachiyomiSY translation connector. Pages are
+  uploaded once and cached by hash, results stream back bubble by bubble, and jobs can be cancelled, restarted or
+  bumped to the front when you open the page. Default address `0.0.0.0:5031`; set it with `--host` / `--port`, the
+  `HOST` / `PORT` environment variables or `[serve]` in `sumi.toml`. A token (`sumi-...`) is generated and saved on
+  first start if you don't set one.
+- Server-fetch: the server can download a page itself from a URL the phone sends, headers included. Headers are used
+  once and never stored.
+- Cross-page context: each page is translated with the previous page's text, including across chapter boundaries.
+  Empty pages are skipped.
+- Model presets for every kind of machine: `gpu-8g`, `gpu-4g`, `cpu-16g`, `mobile-8g`, `lite-4g`, picked from free
+  VRAM and RAM at start (`--tier` to force one).
+- Model catalogue (`model-catalog.toml`, also attached to each release): every model with its size, RAM/VRAM use,
+  quality and speed, download links and checksums. Downloads are verified against it.
+- Model selection screen (press `M`): pick a preset, then a model per stage from the ones that fit it, with an
+  estimate of total memory. The translator can also be any OpenAI-compatible endpoint. Saved as `[models]` in
+  `sumi.toml`.
+- Refresh model list: fetches the catalogue from the latest release (checked first; the old copy is kept on failure).
+- Automatic source language: `auto` picks the script most of the page is written in (ties: Japanese, Chinese,
+  Korean, then the rest). Text that is already in the target language is left alone.
+- Small inpaint model (hayai-inpaint-nano) for phones and low-RAM machines.
+- SFX lexicon: えー -> EHH.
 
 ### Changed
-- Model choice moved from `[runtime].tier` to `[models]` in sumi.toml: `preset` plus optional per-stage overrides by catalogue id (`--tier` still overrides the preset). The per-tier model wiring is gone; tiers are presets read from the catalogue.
-- `sumi serve` now runs the Sumi protocol v1 server (bearer token, default `0.0.0.0:5031`, flags in `sumi serve --help`); the separate `sumi-server` executable is gone. `--tier auto|gpu-8g|gpu-4g|cpu-16g|mobile-8g|lite-4g` picks the model set.
-- Downloads use rustls on Linux (no OpenSSL needed); Windows keeps the system TLS stack.
-- `sumi` runs on sumi-engine (one pipeline for the CLI, TUI, `serve` and `doctor`): Koharu layout-highres detection + glyph masks, charspot OCR (Japanese) / PaddleOCR (Chinese), LaMa picked by free VRAM (whole page, or int8 when VRAM is tight). Pages are pipelined one ahead and carry the previous page's text as translation context. On the 15-page sample corpus: 0 failures (0.6.1: 12 pages out of GPU memory), median 1.6 s/page.
-- `sumi doctor`, the Models dialog and `sumi download-models` list the engine's models (layout-highres, ocr-charspot-base/small, inpaint-lama, inpaint-lama-int8) plus translate, zh-ocr and zh-translate, with what each is needed for.
+- One pipeline for the CLI, TUI, `serve` and `doctor`, built on Koharu's models and image code:
+  layout-highres detection with glyph masks, charspot OCR for Japanese, PaddleOCR for Chinese, LaMa inpainting.
+  Same pages, better OCR, cleaner erasing around art, and about 4x faster on a GPU than 0.6.1.
+- Speech bubbles are handled as one unit: columns of a bubble are read and translated together, and joined
+  bubbles get each part lettered in its own lobe. Fixes overlapping text in multi-column bubbles.
+- Lettering no longer shrinks to unreadable sizes in narrow bubbles.
+- Inpainting runs on the whole page on big GPUs and in tiles on smaller ones, picked from free VRAM.
+- Faster per page: translation overlaps inpainting, the next page is prepared while the GPU works, and models are
+  warmed up at start (first page about 1.2 s instead of 3.7 s on a 5070 Ti).
+- Image preparation before detection is about 1000x faster (a 1600 px page: 2-6 s -> a few ms on CPU).
+- Phones and 8 GB laptops (`mobile-8g`) use a lighter layout model and low-memory settings: about 16 s/page and
+  1.9 GB on a Galaxy M52. `lite-4g` runs in about 11 s/page and 1.4 GB there.
+- CPU-only runs (`cpu-16g`) take about 11-13 s/page.
+- OpenAI-compatible translators: structured JSON output, a tolerant reply parser and one retry. A bad reply now
+  leaves that page's lines untranslated instead of failing the page.
+- Model choice moved from `[runtime].tier` to `[models]` (preset plus per-stage overrides).
+- `--lang` / `[translate].source` default to `auto` instead of Japanese.
+- Downloads use the system TLS on Windows and macOS and rustls elsewhere; no OpenSSL needed. sumi's engine and
+  server now build for Android.
+- `sumi doctor`, the Models dialog and `sumi download-models` list the new models and what each is for.
+- WebP output is encoded in pure Rust and about twice as fast.
+
+### Fixed
+- Pages that ran out of GPU memory on 12 GB cards (12 of 15 sample pages in 0.6.1).
+- "unable to find any user-specified roots" TLS error with OpenAI-compatible endpoints on Windows.
+- If CUDA fails to load, sumi now says so instead of quietly running on the CPU.
+- Signs, ISBNs and other Latin text are no longer covered with garbled lettering.
 
 ### Removed
-- The old unauthenticated `sumi serve` API (`127.0.0.1:7878`, `POST /v1/translate`, `--threads`); use the protocol v1 server.
-- The old 0.6 pipeline and its models (RT-DETR detector, manga-ocr, Moji Detect, Baberu OCR, old Koharu layout): about 520 MB of models no longer used; delete `models/{detector,ocr-manga,moji-detect,baberu-ocr,koharu-layout}` to reclaim the space. Chinese OCR (PaddleOCR) now loads inside sumi-engine.
-- `--conf`, `--min-ocr-conf`, `--sfx-conf`, `--no-layout-mask` and the TUI threshold / glyph-mask controls: the engine's models have no such knobs.
+- The old unauthenticated server (`127.0.0.1:7878`, `POST /v1/translate`, `--threads`) and the separate
+  `sumi-server` executable; `sumi serve` replaces both.
+- The 0.6 pipeline and its models (RT-DETR detector, manga-ocr, Moji Detect, Baberu OCR, old Koharu layout), about
+  520 MB. Delete `models/{detector,ocr-manga,moji-detect,baberu-ocr,koharu-layout}` to get the space back.
+- `--conf`, `--min-ocr-conf`, `--sfx-conf`, `--no-layout-mask` and the TUI threshold / glyph-mask controls.
 
 ### Known issues
-- CPU-only runs are slower than 0.6.1: the layout model always runs (about 16 s/page on CPU).
-
+- On a Galaxy M52 the `mobile-8g` preset is still above 15 s/page once the phone heats up.
+- The lighter phone layout misses a few small text blocks (a price line, a chapter badge) that the GPU preset finds.
 
 ## [0.6.1] - 2026-12-28
 ### Fixed

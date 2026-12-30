@@ -54,7 +54,7 @@ python scripts/check-deps.py
 ## Versioning (strict SemVer)
 - Patch = fixes only. Minor = new features or behaviour changes. Major is not planned.
 - CI- or docs-only changes get no version bump.
-- Every release: bump `cli/Cargo.toml`, add a `## [X.Y.Z] - YYYY-MM-DD` section to `cli/CHANGELOG.md`
+- Every release: bump `cli/Cargo.toml`, add a `## [X.Y.Z] - YYYY-MM-DD` section to `CHANGELOG.md`
   (Keep a Changelog: Added / Changed / Fixed / Removed; short, human, user-facing), and update
   the compare links at the bottom. Unreleased work goes under `## [Unreleased]`.
 

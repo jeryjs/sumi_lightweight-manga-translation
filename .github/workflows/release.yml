@@ -36,7 +36,7 @@ jobs:
           V="${GITHUB_REF_NAME#v}"
           CARGO=$(sed -n 's/^version = "\(.*\)"/\1/p' cli/Cargo.toml | head -1)
           [ "$CARGO" = "$V" ] || { echo "::error::tag $GITHUB_REF_NAME is $V but Cargo.toml is $CARGO"; exit 1; }
-          grep -q "^## \[$V\]" cli/CHANGELOG.md || { echo "::error::CHANGELOG.md has no [$V] section"; exit 1; }
+          grep -q "^## \[$V\]" CHANGELOG.md || { echo "::error::CHANGELOG.md has no [$V] section"; exit 1; }
       - name: Dependency direction (D23, no crates/* -> cli)
         run: python scripts/check-deps.py
       - run: cargo clippy --release --workspace --all-targets -- -D warnings
@@ -49,7 +49,7 @@ jobs:
         run: |
           PKG="sumi-${GITHUB_REF_NAME}-windows-x64"
           mkdir -p "$PKG/assets"
-          cp target/release/sumi.exe LICENSE cli/README.md cli/CHANGELOG.md cli/sumi.toml.example model-catalog.toml "$PKG/"
+          cp target/release/sumi.exe LICENSE cli/README.md CHANGELOG.md cli/sumi.toml.example model-catalog.toml "$PKG/"
           cp -r cli/assets/fonts "$PKG/assets/"
           # CPU ONNX Runtime so the portable zip runs out of the box
           ORT_V=1.32.0
@@ -62,7 +62,7 @@ jobs:
         if: env.IS_TAG == 'true'
         run: |
           V="${GITHUB_REF_NAME#v}"
-          awk -v v="$V" '/^## \[/{f=index($0,"["v"]")>0; next} f' cli/CHANGELOG.md > notes.md
+          awk -v v="$V" '/^## \[/{f=index($0,"["v"]")>0; next} f' CHANGELOG.md > notes.md
           cat >> notes.md <<'EOF'
 
           ---
