@@ -140,6 +140,10 @@
 - Done: M1 model catalogue + selection. Open: host layout-h792/h1272/h1032 (no download URL yet); re-time gpu-8g/gpu-4g
   on an idle GPU (M1 timings contended); first release carrying model-catalog.toml; lite-4g re-letters the cover logo;
   cpu-16g page02 one erased bubble without lettering.
+- Done: T2 (ca4bd1b, 0f2ca5f): OpenAI-compatible backend uses structured output (json_schema -> json_object -> plain),
+  tolerant parser + one retry, a bad reply never aborts a page, native-tls uses the OS root store; D39 page language
+  (auto default, majority script, ja > zh > ko tie-break, target-language blocks skipped); SFX lexicon えー -> EHH.
+  Gemini over HTTPS: 0 page aborts on 30 pages; gpu-8g corpus 1 changed block (checked visually).
 - Later (owner): Language sprint - test es, ko, ru, pt, fr (ExHentai non-H galleries + language filters) and implement proper
   support (OCR routing, fonts, prompts). Not started.
 - Done: P6 (Tachi sumi-translation e8e8ece3da, 86567e9341): background translation queue + worker, download hook via
