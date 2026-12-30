@@ -33,6 +33,12 @@ for the **translation connector** in the owner's TachiyomiSY fork. Read in this 
   sheets worth keeping (research/<task>/...). Every research subagent writes its final report and key artifacts here.
   Not meant for humans; docs/ stays the human-facing summary.
 
+## Visual verification rule (owner, 2026-12-30)
+- Every test, benchmark and quality claim must be checked visually as well as numerically: open the actual output
+  images (compressed first), confirm text is erased, translated and lettered where the numbers say so, and record what
+  was seen (with the sheet/crop paths). A metric that disagrees with what the image shows is a bug in the metric or the
+  run - report it, never pass it. Subagents on claude-auto and deepseek-v4.1 can read images.
+
 ## Working model
 - The main agent is the **orchestrator**: owns the specs, splits work, reviews results, keeps docs
   current. A subagent executes tests, research, experiments and implementation on request.

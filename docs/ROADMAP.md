@@ -124,6 +124,8 @@
 - Done: P8b: deleting chapters removes only their translations; the empty-manga cascade keeps translation-only chapters;
   explicit manga delete removes all (report .references/reports/p8b.md). Rebase note: keep deleteTranslations = false
   on the empty-folder step in DownloadManager.deleteChapters.
+- Running: E7 fix the ~5.3 s/page pure-Rust layout preprocess (all tiers), re-measure h1032 vs h792 on the M52 with visual
+  checks; owner suspects h792 pages were not translated - verify before any mobile-8g decision.
 - Later (owner): Language sprint - test es, ko, ru, pt, fr (ExHentai non-H galleries + language filters) and implement proper
   support (OCR routing, fonts, prompts). Not started.
 - Done: P6 (Tachi sumi-translation e8e8ece3da, 86567e9341): background translation queue + worker, download hook via
