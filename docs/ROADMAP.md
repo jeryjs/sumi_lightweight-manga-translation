@@ -118,6 +118,9 @@
 - Queued after H1: M1 = D37 model catalogue + per-stage selection UI in the CLI (preset filter, manual mode, resource
   estimate, download on confirm, OpenAI-compatible translator choice, refresh from latest release).
 - Done: H1 hybrid research: no hybrid hits target with recall; best path h792 + faster layout preprocess (owner decision).
+- Done: P8 device check on M52 (.references/reports/p8-device.md): online cache cap + clear, .translation tree, no phantom
+  source, rename/delete sync, browse toggle + one-time note all pass. Bug -> P8b: deleting the last downloaded chapter
+  cascades to deleteManga and wipes all translations of that manga (incl. translation-only chapters).
 - Later (owner): Language sprint - test es, ko, ru, pt, fr (ExHentai non-H galleries + language filters) and implement proper
   support (OCR routing, fonts, prompts). Not started.
 - Done: P6 (Tachi sumi-translation e8e8ece3da, 86567e9341): background translation queue + worker, download hook via
