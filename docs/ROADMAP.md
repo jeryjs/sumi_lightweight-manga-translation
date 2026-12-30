@@ -92,6 +92,11 @@
   honorifics") in Translation settings (global + per series), sent as an optional protocol field; applied only by
   backends/models that support prompting (LLM/GGUF translators); /v1/info advertises support so the UI hides it elsewhere.
   Fume and Opus ignore it.
+- Done: E4 D33 tiers (sumi b9d960d, 0a82580, 6b6f438). Follow-ups:
+  (1) Android-portable engine (rustls or gate ureq/HTTP out of the engine) -> real M52 tier run;
+  (2) tier-aware inpaint (Liiesl int8 / hayai-inpaint-nano) so lite/phone fit 4 GB;
+  (3) validate auto-pick floors on a 4-8 GB GPU and the X Elite; (4) fresh-run check of scripts/export-tier.py;
+  (5) visual inpaint-residue audit per tier (B1 sheets).
 - Later (owner): Language sprint - test es, ko, ru, pt, fr (ExHentai non-H galleries + language filters) and implement proper
   support (OCR routing, fonts, prompts). Not started.
 - Done: P6 (Tachi sumi-translation e8e8ece3da, 86567e9341): background translation queue + worker, download hook via

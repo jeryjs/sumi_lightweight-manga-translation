@@ -200,6 +200,16 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
   | Phone/4 GB fast | old phone, i5 server | ogkalu v4-s int8 + LGLayout | LGTextMask + box/ink fallback |
 - Every tier gets a written RAM/VRAM budget and must pass the 15-page corpus before shipping.
 
+## D33 measured (E4, b9d960d..6b6f438)
+- Tier names: gpu-8g | gpu-4g | cpu-16g | phone | lite (--tier / [runtime].tier). gpu-8g uses the FULL head
+  (chunking cost +61 ms and saved no VRAM: inpaint sets the peak); gpu-4g = chunk 16; phone = h1032 chunk 8.
+- Auto-pick floors (free MiB at load, provisional): GPU >=7000 gpu-8g; >=3000 gpu-4g; else RAM >=6000 cpu-16g;
+  >=2500 phone; else lite. Tier + detection file hashes are in the engine identity (D27); /v1/info models.detect lists
+  installed tiers, * = active.
+- Budgets (15 pages, Windows): gpu-8g 802 ms/page, VRAM peak 9.7 GB (whole-page LaMa); gpu-4g 833 ms; cpu-16g 11.0 s,
+  7.4 GB WS; phone 10.4 s, 6.5 GB WS; lite 8.3 s, 5.3 GB WS (CPU LaMa dominates). Quality vs 1920: gpu tiers identical;
+  cpu-16g recall 0.92 / OCR 0.99; phone 0.93 / 0.96; lite 0.72 / 0.96.
+
 ## D32 Best model wins, licence is the user's call (owner, 2026-12-29)
 - Model selection ranks purely on quality and efficiency. Sumi supports the absolute best models found regardless of
   licence; which model a user installs is up to them. Licences may be noted, never used to exclude or down-rank.
