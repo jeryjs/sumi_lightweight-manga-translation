@@ -297,5 +297,17 @@ Follow-ups: lock OCR policy (charspot-base default vs Hayai dialogue), drop font
   mobile-8g on this device and fail.
 - Tachi debug x86_64 installed on WSA with the owner's restored autobackup (585 manga).
 
+## H1 hybrid detection for mobile-8g (2026-12-30, run on M52; report .references/reports/h1.md)
+| Variant | Recall | OCR exact | Mask IoU | M52 wall p50 / p90 | Peak |
+|---|---|---|---|---|---|
+| h1032 (current) | 0.928 | 0.961 | 0.883 | 44.7 / 50.5 s | 2823 MiB |
+| h912 | 0.901 | 0.960 | 0.865 | 28.2 / 33.2 s | 2279 MiB |
+| h792 | 0.901 | 0.980 | 0.840 | 19.6 / 23.0 s (stage total 14.3 s) | 1904 MiB |
+| hybrid1 (cheap boxes + h792 on union crop) | 0.847 | 0.968 | 0.699 | 20.3 / 24.9 s | 2003 MiB |
+| hybrid2 (cheap + LGTextMask + h792 on weak boxes) | 0.730 | 0.963 | 0.661 | 9.9 / 13.7 s | 1995 MiB |
+- Hybrids don't pay off: lite misses are missed boxes, not bad masks, so escalation recovered 0 blocks.
+- ~5.3 s/page of wall time on the M52 is the pure-Rust layout preprocess (not in stage timings) -> fixable.
+- Accelerators: NNAPI rejects h792/h1032 (AddNnapiSplit); XNNPACK slower than CPU; QNN not in the ORT AAR.
+
 ## Scratch clones
 `./.research/`: `koharu`, `Yakuyomi` (with `mihon` remote), `yakuyomi-engine`.

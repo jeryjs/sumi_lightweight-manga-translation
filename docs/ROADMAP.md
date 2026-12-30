@@ -117,6 +117,7 @@
 - Done: export-tier fix (scripts work on torch 2.16 with pinned requirements-export.txt; report .references/reports/export-fix.md).
 - Queued after H1: M1 = D37 model catalogue + per-stage selection UI in the CLI (preset filter, manual mode, resource
   estimate, download on confirm, OpenAI-compatible translator choice, refresh from latest release).
+- Done: H1 hybrid research: no hybrid hits target with recall; best path h792 + faster layout preprocess (owner decision).
 - Later (owner): Language sprint - test es, ko, ru, pt, fr (ExHentai non-H galleries + language filters) and implement proper
   support (OCR routing, fonts, prompts). Not started.
 - Done: P6 (Tachi sumi-translation e8e8ece3da, 86567e9341): background translation queue + worker, download hook via
