@@ -745,8 +745,11 @@ impl Engine {
                 &sfx_lines,
                 &sfx_idx,
             );
+            // the translate thread logs under the current job span too
+            let span = tracing::Span::current();
             let (tres, ires) = std::thread::scope(|s| {
                 let h = s.spawn(move || {
+                    let _job = span.enter();
                     let t = Instant::now();
                     let r = translate_blocks(tr, lines, dl, previous, si, sl);
                     (r, ms(t))
