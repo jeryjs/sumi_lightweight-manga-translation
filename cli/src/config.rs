@@ -119,6 +119,8 @@ pub struct Runtime {
     pub verbose: bool,
     /// CPU threads per model session; 0 = built-in per-stage defaults (4-8)
     pub threads: usize,
+    /// Model tier (D33): auto | gpu-8g | gpu-4g | cpu-16g | phone | lite (`--tier` overrides).
+    pub tier: String,
 }
 
 impl Default for Runtime {
@@ -128,6 +130,7 @@ impl Default for Runtime {
             gpu_mem_mb: 0.0,
             verbose: false,
             threads: 0,
+            tier: "auto".to_string(),
         }
     }
 }
@@ -165,6 +168,9 @@ impl Config {
                 "runtime.device must be \"auto\", \"cuda\" or \"cpu\" (got {:?})",
                 cfg.runtime.device
             );
+        }
+        if let Err(e) = sumi_engine::Tier::parse(&cfg.runtime.tier) {
+            bail!("runtime.tier: {e}");
         }
         if !matches!(cfg.translate.backend.as_str(), "local" | "openai") {
             bail!(

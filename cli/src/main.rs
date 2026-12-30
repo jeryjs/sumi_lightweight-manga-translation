@@ -129,6 +129,11 @@ struct PipelineArgs {
     #[arg(long, value_parser = ["auto", "cuda", "cpu"])]
     device: Option<String>,
 
+    /// model tier (D33): auto (picked from free VRAM/RAM), gpu-8g, gpu-4g, cpu-16g, phone, lite
+    /// (default: `[runtime].tier` from sumi.toml, else auto)
+    #[arg(long, value_parser = ["auto", "gpu-8g", "gpu-4g", "cpu-16g", "phone", "lite"])]
+    tier: Option<String>,
+
     /// disable SFX (onomatopoeia) translation and lettering
     #[arg(long)]
     no_sfx: bool,
@@ -167,6 +172,10 @@ impl PipelineArgs {
                 .unwrap_or_else(|| cfg.translate.source.clone()),
             uppercase: !self.no_uppercase,
             sfx: !self.no_sfx,
+            tier: self
+                .tier
+                .clone()
+                .unwrap_or_else(|| cfg.runtime.tier.clone()),
         };
         Ok((opts, pref))
     }

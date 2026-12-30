@@ -1,0 +1,240 @@
+//! D33 model tiers: one supported model set per memory class, picked at load from free
+//! VRAM/RAM and the device kind (logged with the reason); a config/flag overrides the pick.
+
+use std::path::PathBuf;
+
+use crate::models::{DETECT_TEXT, LAYOUT_H1032, LAYOUT_H1272, LGLAYOUT, LGTEXTMASK};
+use crate::stages::{EngineConfig, free_vram_mib};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Tier {
+    /// GPU >= 8 GB: highres 1920, full head (E4: chunking cost +61 ms, no VRAM saving)
+    Gpu8,
+    /// GPU 4-8 GB: highres 1920, chunked head (16)
+    Gpu4,
+    /// CPU/NPU 16 GB: own h1272 re-export, full head (chunking raises CPU RAM, X2)
+    Cpu16,
+    /// phone quality: own h1032 re-export, chunked head (8)
+    Phone,
+    /// phone / 4 GB fast: ogkalu v4-s int8 + LGLayout + LGTextMask (+ ink fallback)
+    Lite,
+}
+
+/// Auto-pick floors in MiB of *free* memory at load (provisional; E4 budgets refine them).
+pub const GPU8_VRAM: u64 = 7000;
+pub const GPU4_VRAM: u64 = 3000;
+pub const CPU16_RAM: u64 = 6000;
+pub const PHONE_RAM: u64 = 2500;
+
+impl Tier {
+    pub const ALL: [Tier; 5] = [Tier::Gpu8, Tier::Gpu4, Tier::Cpu16, Tier::Phone, Tier::Lite];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Tier::Gpu8 => "gpu-8g",
+            Tier::Gpu4 => "gpu-4g",
+            Tier::Cpu16 => "cpu-16g",
+            Tier::Phone => "phone",
+            Tier::Lite => "lite",
+        }
+    }
+
+    /// `auto` = None.
+    pub fn parse(s: &str) -> Result<Option<Tier>, String> {
+        if s == "auto" {
+            return Ok(None);
+        }
+        Tier::ALL
+            .into_iter()
+            .find(|t| t.as_str() == s)
+            .map(Some)
+            .ok_or_else(|| {
+                format!("unknown tier {s:?} (auto, gpu-8g, gpu-4g, cpu-16g, phone, lite)")
+            })
+    }
+
+    /// Square layout input side; 0 = the lite detector (nothing prepared ahead).
+    pub fn layout_side(self) -> usize {
+        match self {
+            Tier::Gpu8 | Tier::Gpu4 => crate::layout::RES,
+            Tier::Cpu16 => 1272,
+            Tier::Phone => 1032,
+            Tier::Lite => 0,
+        }
+    }
+
+    /// Mask-head queries per call (0 = all in one call).
+    pub fn head_chunk(self) -> usize {
+        match self {
+            Tier::Gpu4 => 16,
+            Tier::Phone => 8,
+            // gpu-8g: the full head is fastest and inpaint sets the VRAM peak anyway (E4)
+            Tier::Gpu8 | Tier::Cpu16 | Tier::Lite => 0,
+        }
+    }
+}
+
+/// Pure auto-pick: (tier, reason). `free_vram` None = no NVIDIA GPU visible.
+pub fn pick(gpu: bool, free_vram: Option<u64>, free_ram: Option<u64>) -> (Tier, String) {
+    if gpu && let Some(v) = free_vram {
+        if v >= GPU8_VRAM {
+            return (Tier::Gpu8, format!("free VRAM {v} MiB >= {GPU8_VRAM}"));
+        }
+        if v >= GPU4_VRAM {
+            return (Tier::Gpu4, format!("free VRAM {v} MiB >= {GPU4_VRAM}"));
+        }
+    }
+    let dev = match (gpu, free_vram) {
+        (false, _) => "cpu requested".to_string(),
+        (true, None) => "no CUDA GPU visible".to_string(),
+        (true, Some(v)) => format!("free VRAM {v} MiB < {GPU4_VRAM}"),
+    };
+    match free_ram {
+        Some(r) if r >= CPU16_RAM => (
+            Tier::Cpu16,
+            format!("{dev}; free RAM {r} MiB >= {CPU16_RAM}"),
+        ),
+        Some(r) if r >= PHONE_RAM => (
+            Tier::Phone,
+            format!("{dev}; free RAM {r} MiB >= {PHONE_RAM}"),
+        ),
+        Some(r) => (Tier::Lite, format!("{dev}; free RAM {r} MiB < {PHONE_RAM}")),
+        None => (Tier::Phone, format!("{dev}; free RAM unknown")),
+    }
+}
+
+/// Available physical RAM in MiB (Windows: GlobalMemoryStatusEx; Linux/Android: MemAvailable).
+#[cfg(windows)]
+pub fn free_ram_mib() -> Option<u64> {
+    #[repr(C)]
+    struct MemoryStatusEx {
+        len: u32,
+        load: u32,
+        total_phys: u64,
+        avail_phys: u64,
+        total_page: u64,
+        avail_page: u64,
+        total_virt: u64,
+        avail_virt: u64,
+        avail_ext: u64,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalMemoryStatusEx(buf: *mut MemoryStatusEx) -> i32;
+    }
+    let mut s = MemoryStatusEx {
+        len: std::mem::size_of::<MemoryStatusEx>() as u32,
+        load: 0,
+        total_phys: 0,
+        avail_phys: 0,
+        total_page: 0,
+        avail_page: 0,
+        total_virt: 0,
+        avail_virt: 0,
+        avail_ext: 0,
+    };
+    // SAFETY: s is a properly sized MEMORYSTATUSEX with dwLength set.
+    let ok = unsafe { GlobalMemoryStatusEx(&mut s) };
+    (ok != 0).then_some(s.avail_phys / (1024 * 1024))
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn free_ram_mib() -> Option<u64> {
+    let s = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let line = s.lines().find(|l| l.starts_with("MemAvailable:"))?;
+    let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kb / 1024)
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
+pub fn free_ram_mib() -> Option<u64> {
+    None
+}
+
+impl EngineConfig {
+    /// The tier to load and why: the configured one, else the auto pick (D33).
+    pub fn resolve_tier(&self) -> (Tier, String) {
+        match self.tier {
+            Some(t) => (t, "configured".into()),
+            None => pick(
+                self.gpu,
+                if self.gpu { free_vram_mib() } else { None },
+                free_ram_mib(),
+            ),
+        }
+    }
+
+    /// Detection model files of `tier`, keyed for the engine identity (D27).
+    pub fn detect_files(&self, tier: Tier) -> Vec<(&'static str, PathBuf)> {
+        let m = &self.models_dir;
+        let hres = |dir: &str, res: usize| {
+            vec![
+                (
+                    "layout.main",
+                    m.join(dir).join(format!("layout-h{res}.onnx")),
+                ),
+                (
+                    "layout.head",
+                    m.join(dir)
+                        .join(format!("layout-h{res}-mask-head-fp16.onnx")),
+                ),
+            ]
+        };
+        match tier {
+            Tier::Gpu8 | Tier::Gpu4 => vec![
+                ("layout.main", self.layout_main.clone()),
+                ("layout.head", self.layout_head.clone()),
+            ],
+            Tier::Cpu16 => hres(LAYOUT_H1272.local, 1272),
+            Tier::Phone => hres(LAYOUT_H1032.local, 1032),
+            Tier::Lite => vec![
+                (
+                    "detect.text",
+                    m.join(DETECT_TEXT.local).join(DETECT_TEXT.info.required[0]),
+                ),
+                (
+                    "detect.layout",
+                    m.join(LGLAYOUT.local).join(LGLAYOUT.info.required[0]),
+                ),
+                (
+                    "detect.mask",
+                    m.join(LGTEXTMASK.local).join(LGTEXTMASK.info.required[0]),
+                ),
+            ],
+        }
+    }
+
+    /// Tiers whose detection files are all present.
+    pub fn installed_tiers(&self) -> Vec<Tier> {
+        Tier::ALL
+            .into_iter()
+            .filter(|&t| self.detect_files(t).iter().all(|(_, p)| p.is_file()))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_pick_follows_free_memory() {
+        assert_eq!(pick(true, Some(10382), Some(20000)).0, Tier::Gpu8);
+        assert_eq!(pick(true, Some(3500), Some(20000)).0, Tier::Gpu4);
+        assert_eq!(pick(true, Some(1000), Some(20000)).0, Tier::Cpu16);
+        assert_eq!(pick(true, None, Some(8000)).0, Tier::Cpu16);
+        assert_eq!(pick(false, Some(12000), Some(4000)).0, Tier::Phone);
+        assert_eq!(pick(false, None, Some(1500)).0, Tier::Lite);
+        assert_eq!(pick(false, None, None).0, Tier::Phone);
+        assert!(pick(true, None, Some(8000)).1.contains("no CUDA GPU"));
+    }
+
+    #[test]
+    fn names_round_trip() {
+        for t in Tier::ALL {
+            assert_eq!(Tier::parse(t.as_str()), Ok(Some(t)));
+        }
+        assert_eq!(Tier::parse("auto"), Ok(None));
+        assert!(Tier::parse("x").is_err());
+    }
+}

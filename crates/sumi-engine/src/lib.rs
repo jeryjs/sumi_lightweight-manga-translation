@@ -3,6 +3,7 @@
 
 pub mod inpaint;
 pub mod layout;
+pub mod lite;
 pub mod models;
 pub mod ocr;
 pub mod ocr_paddle;
@@ -11,6 +12,7 @@ pub mod queue;
 pub mod romaji;
 pub mod runtime;
 pub mod stages;
+pub mod tier;
 
 pub use pipeline::{
     Block, BlockKind, Cancel, Cancelled, Engine, Event, Finisher, Layer, Mid, PageOptions,
@@ -18,3 +20,4 @@ pub use pipeline::{
 };
 pub use queue::{Busy, CancelOutcome, Finish, GpuQueue};
 pub use stages::{EngineConfig, MemCaps, OcrRoute, TranslateConfig};
+pub use tier::Tier;

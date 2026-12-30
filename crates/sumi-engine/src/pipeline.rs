@@ -213,6 +213,10 @@ pub trait Detect {
     fn input_side(&self) -> usize {
         0
     }
+    /// Device the detector's sessions run on (for diagnostics).
+    fn device(&self) -> &'static str {
+        "cpu"
+    }
     /// sub-timings of the last call (name, ms)
     fn split(&self) -> Vec<(&'static str, f64)> {
         Vec::new()
@@ -282,6 +286,9 @@ pub struct Engine {
     pub stage: Option<Stage>,
     /// (stage, device) as loaded
     pub devices: Vec<(&'static str, String)>,
+    /// D33 model tier and why it was chosen
+    pub tier: crate::Tier,
+    pub tier_reason: String,
 }
 
 fn ms(t: Instant) -> f64 {

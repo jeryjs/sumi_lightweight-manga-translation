@@ -42,6 +42,8 @@ pub struct PipelineOptions {
     pub lang: String,
     pub uppercase: bool,
     pub sfx: bool,
+    /// D33 model tier name (auto = pick from free VRAM/RAM at load)
+    pub tier: String,
 }
 
 impl Default for PipelineOptions {
@@ -53,6 +55,7 @@ impl Default for PipelineOptions {
             lang: "ja".to_string(),
             uppercase: true,
             sfx: true,
+            tier: "auto".to_string(),
         }
     }
 }
@@ -150,6 +153,8 @@ fn engine_config(opts: &PipelineOptions, pref: DevicePref) -> Result<EngineConfi
         mem: MemCaps::default(),
         layout_main: layout.join("koharu-layout-highres.onnx"),
         layout_head: layout.join("koharu-layout-highres-mask-head-fp16.onnx"),
+        tier: sumi_engine::Tier::parse(&opts.tier).map_err(anyhow::Error::msg)?,
+        models_dir: models_dir.clone(),
         ocr_dir: models::ocr_dir(&models_dir, &opts.lang),
         inpaint: inpaint.join("lama-manga-dynamic.onnx"),
         inpaint_kind: InpaintKind::Ogkalu,

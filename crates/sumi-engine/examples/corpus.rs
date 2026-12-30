@@ -41,6 +41,53 @@ fn median(mut v: Vec<f64>) -> f64 {
     }
 }
 
+/// (peak working set, peak commit) of this process in MiB.
+#[cfg(windows)]
+fn peak_ram_mib() -> (u64, u64) {
+    #[repr(C)]
+    struct Pmc {
+        cb: u32,
+        faults: u32,
+        peak_ws: usize,
+        ws: usize,
+        qp: [usize; 4],
+        commit: usize,
+        peak_commit: usize,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut core::ffi::c_void;
+        fn K32GetProcessMemoryInfo(p: *mut core::ffi::c_void, c: *mut Pmc, cb: u32) -> i32;
+    }
+    let mut c = Pmc {
+        cb: std::mem::size_of::<Pmc>() as u32,
+        faults: 0,
+        peak_ws: 0,
+        ws: 0,
+        qp: [0; 4],
+        commit: 0,
+        peak_commit: 0,
+    };
+    // SAFETY: c is a PROCESS_MEMORY_COUNTERS-sized struct with cb set.
+    unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) };
+    let _ = (c.ws, c.commit);
+    ((c.peak_ws >> 20) as u64, (c.peak_commit >> 20) as u64)
+}
+
+/// (VmHWM, VmHWM) in MiB on Linux/Android.
+#[cfg(not(windows))]
+fn peak_ram_mib() -> (u64, u64) {
+    let kb = std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("VmHWM:"))
+                .and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
+        })
+        .unwrap_or(0);
+    (kb / 1024, kb / 1024)
+}
+
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let (mut out, mut backend, mut layout, mut ocr, mut inpaint, mut fallback, mut root) =
@@ -52,6 +99,7 @@ fn main() -> Result<()> {
         MemCaps::default().inpaint,
     );
     let (mut warm, mut translate_mem, mut ahead) = (true, None, false);
+    let (mut tier, mut cpu) = (None, false);
     let mut pages: Vec<PathBuf> = Vec::new();
     while let Some(a) = args.next() {
         let mut val = || args.next().context("missing value");
@@ -83,6 +131,8 @@ fn main() -> Result<()> {
             "--inpaint-mem" => inpaint_mem = val()?.parse()?,
             "--no-warm" => warm = false,
             "--ahead" => ahead = true,
+            "--tier" => tier = sumi_engine::Tier::parse(&val()?).map_err(anyhow::Error::msg)?,
+            "--cpu" => cpu = true,
             "--translate-mem" => translate_mem = Some(val()?.parse()?),
             _ => pages.push(PathBuf::from(a)),
         }
@@ -101,15 +151,18 @@ fn main() -> Result<()> {
         runtime: RuntimeConfig {
             translate_mem_mb: translate_mem
                 .unwrap_or(RuntimeConfig::from_root(&root).translate_mem_mb),
+            cuda: !cpu,
             ..RuntimeConfig::from_root(&root)
         },
-        gpu: true,
+        gpu: !cpu,
         mem: MemCaps {
             inpaint: inpaint_mem,
             ..MemCaps::default()
         },
         layout_main: layout.join("koharu-layout-highres.onnx"),
         layout_head: layout.join("koharu-layout-highres-mask-head-fp16.onnx"),
+        tier,
+        models_dir: root.join("models"),
         ocr_dir: ocr.context("--ocr-dir required")?,
         inpaint: inpaint.context("--inpaint required")?,
         inpaint_kind: kind,
@@ -148,7 +201,9 @@ fn main() -> Result<()> {
     let d2 = devices.clone();
     let queue = GpuQueue::start(32, move || {
         let e = Engine::load(&cfg)?;
-        *d2.lock().unwrap() = e.devices.clone();
+        let mut d = e.devices.clone();
+        d.push(("tier", format!("{} ({})", e.tier.as_str(), e.tier_reason)));
+        *d2.lock().unwrap() = d;
         Ok(e)
     })?;
     let load_s = t_load.elapsed().as_secs_f64();
@@ -248,8 +303,10 @@ fn main() -> Result<()> {
         .into_iter()
         .map(|(k, v)| (k, (median(v) * 10.0).round() / 10.0))
         .collect();
+    let (ram_ws, ram_commit) = peak_ram_mib();
     let summary = serde_json::json!({
         "pages": pages.len(), "failed": failed, "load_s": load_s,
+        "peak_ws_mib": ram_ws, "peak_commit_mib": ram_commit, "devices": *devices.lock().unwrap(),
         "vram_idle_mib": idle, "vram_after_load_mib": after_load, "vram_peak_mib": peak, "vram_peak_delta_mib": peak.saturating_sub(idle),
         "median_ms": medians, "context": context, "ahead": ahead, "elapsed_s": elapsed_s, "rows": rows,
     });
@@ -259,7 +316,7 @@ fn main() -> Result<()> {
     )?;
     println!(
         "{}",
-        serde_json::json!({ "pages": pages.len(), "failed": failed, "load_s": load_s, "vram_idle_mib": idle, "vram_peak_mib": peak, "median_ms": summary["median_ms"] })
+        serde_json::json!({ "pages": pages.len(), "failed": failed, "load_s": load_s, "peak_ws_mib": ram_ws, "peak_commit_mib": ram_commit, "vram_idle_mib": idle, "vram_peak_mib": peak, "median_ms": summary["median_ms"] })
     );
     if failed > 0 {
         std::process::exit(3);

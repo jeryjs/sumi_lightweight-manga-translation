@@ -16,10 +16,12 @@ use sumi_runtime::runtime::DevicePref;
 
 use crate::inpaint::{Hole, InpaintKind, InpaintMode, Inpainter};
 use crate::layout::LayoutModel;
+use crate::lite::LiteDetector;
 use crate::ocr::Charspot;
 use crate::ocr_paddle::Paddle;
 use crate::pipeline::{Block, Detect, Engine, Finisher, Inpaint, Letter, Ocr, Sfx, Translate};
 use crate::runtime::{Runtime, RuntimeConfig};
+use crate::tier::Tier;
 
 impl Detect for LayoutModel {
     fn detect(&mut self, page: &RgbImage, pre: Vec<f32>) -> Result<Layout> {
@@ -27,6 +29,27 @@ impl Detect for LayoutModel {
     }
     fn input_side(&self) -> usize {
         self.res
+    }
+    fn device(&self) -> &'static str {
+        self.device.as_str()
+    }
+    fn split(&self) -> Vec<(&'static str, f64)> {
+        let s = self.split;
+        vec![
+            ("detect_pre", s[0]),
+            ("detect_main", s[1]),
+            ("detect_head", s[2]),
+            ("detect_post", s[3]),
+        ]
+    }
+}
+
+impl Detect for LiteDetector {
+    fn detect(&mut self, page: &RgbImage, _pre: Vec<f32>) -> Result<Layout> {
+        LiteDetector::detect(self, page)
+    }
+    fn device(&self) -> &'static str {
+        self.device.as_str()
     }
     fn split(&self) -> Vec<(&'static str, f64)> {
         let s = self.split;
@@ -264,6 +287,10 @@ pub struct EngineConfig {
     pub mem: MemCaps,
     pub layout_main: PathBuf,
     pub layout_head: PathBuf,
+    /// D33 model tier; None = auto-pick at load from free VRAM/RAM (logged with the reason)
+    pub tier: Option<Tier>,
+    /// models folder holding the tier model sets (layout-h1272/, layout-h1032/, lglayout/, ...)
+    pub models_dir: PathBuf,
     /// OCR model dir for the source language (`translate.lang`, default ja; D24): charspot
     /// (model.onnx, config.json, vocab.json) for ja, the `zh-ocr` folder for zh
     pub ocr_dir: PathBuf,
@@ -320,16 +347,35 @@ impl Engine {
             (inp_kind, inp_mode) = (k, m);
             eprintln!("inpaint auto: free VRAM {free:?} MiB -> {k:?} {m:?}");
         }
+        let (tier, tier_reason) = cfg.resolve_tier();
+        eprintln!("tier: {} ({tier_reason})", tier.as_str());
         let rt = Runtime::init(&cfg.runtime)?;
-        let layout = LayoutModel::load(
-            &rt,
-            &cfg.layout_main,
-            &cfg.layout_head,
-            crate::layout::RES,
-            cfg.gpu,
-            cfg.mem.layout,
-        )
-        .context("loading layout")?;
+        let files: Vec<PathBuf> = cfg.detect_files(tier).into_iter().map(|(_, p)| p).collect();
+        let detect: Box<dyn Detect> = if tier == Tier::Lite {
+            Box::new(
+                LiteDetector::load(
+                    &rt,
+                    &files[0],
+                    &files[1],
+                    &files[2],
+                    cfg.gpu,
+                    cfg.mem.layout,
+                )
+                .context("loading lite detector")?,
+            )
+        } else {
+            let mut l = LayoutModel::load(
+                &rt,
+                &files[0],
+                &files[1],
+                tier.layout_side(),
+                cfg.gpu,
+                cfg.mem.layout,
+            )
+            .context("loading layout")?;
+            l.chunk = tier.head_chunk();
+            Box::new(l)
+        };
         let lang = cfg.translate.as_ref().map_or("ja", |t| t.lang.as_str());
         let ocr: Box<dyn Ocr> = match OcrRoute::for_lang(lang) {
             OcrRoute::Charspot => Box::new(
@@ -352,7 +398,7 @@ impl Engine {
         .context("loading inpainter")?;
         inp.set_mode(inp_mode);
         let mut devices = vec![
-            ("detect", layout.device.as_str().to_string()),
+            ("detect", detect.device().to_string()),
             ("ocr", ocr.device().to_string()),
             ("inpaint", inp.device().as_str().to_string()),
         ];
@@ -371,7 +417,7 @@ impl Engine {
             None => None,
         };
         let mut engine = Engine {
-            detect: Box::new(layout),
+            detect,
             ocr,
             inpaint: Box::new(inp),
             translate,
@@ -385,6 +431,8 @@ impl Engine {
             )),
             stage: None,
             devices,
+            tier,
+            tier_reason,
         };
         if cfg.warm_up {
             engine.warm_up().context("warm-up")?;

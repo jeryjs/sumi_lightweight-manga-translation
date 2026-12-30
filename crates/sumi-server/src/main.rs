@@ -49,6 +49,8 @@ Options:
                            else ROOT/models/ocr-charspot-base, or -small if only it is installed)
   --inpaint FILE           LaMa ONNX (default ROOT/models/inpaint-lama/lama-manga-dynamic.onnx)
   --inpaint-fallback FILE  int8 Liiesl fallback (default ROOT/models/inpaint-lama-int8/*.onnx if present)
+  --tier TIER              model tier: auto|gpu-8g|gpu-4g|cpu-16g|phone|lite (default auto =
+                           picked from free VRAM/RAM at start, D33; logged with the reason)
   --inpaint-mode MODE      auto|whole|buckets|windows (default auto)
   --inpaint-kind KIND      ogkalu|liiesl (default ogkalu)
   --inpaint-mem MB         inpaint memory cap (default 4096)
@@ -96,6 +98,7 @@ fn main() -> Result<()> {
     let (mut backend, mut source_lang) = ("local".to_string(), "ja".to_string());
     let (mut mode, mut kind) = (InpaintMode::Auto, InpaintKind::Ogkalu);
     let mut gpu = true;
+    let mut tier: Option<sumi_engine::Tier> = None;
     let mut warm = true;
     let mut inpaint_mem: usize = MemCaps::default().inpaint;
     let mut translate_mem: Option<usize> = None;
@@ -149,6 +152,7 @@ fn main() -> Result<()> {
             "--translate-mem" => translate_mem = Some(val("--translate-mem")?.parse()?),
             "--no-warm" => warm = false,
             "--no-gpu" => gpu = false,
+            "--tier" => tier = sumi_engine::Tier::parse(&val("--tier")?).map_err(|e| anyhow!(e))?,
             "--no-server-fetch" => settings.server_fetch = false,
             "--queue-max" => settings.queue_max = val("--queue-max")?.parse()?,
             "--cache-bytes" => settings.cache_bytes = val("--cache-bytes")?.parse()?,
@@ -278,7 +282,7 @@ fn main() -> Result<()> {
             },
         })
     };
-    let engine = EngineConfig {
+    let mut engine = EngineConfig {
         runtime,
         gpu,
         mem: MemCaps {
@@ -287,6 +291,8 @@ fn main() -> Result<()> {
         },
         layout_main: layout.join("koharu-layout-highres.onnx"),
         layout_head: layout.join("koharu-layout-highres-mask-head-fp16.onnx"),
+        tier,
+        models_dir: root.join("models"),
         ocr_dir: ocr,
         inpaint,
         inpaint_kind: kind,
@@ -297,6 +303,18 @@ fn main() -> Result<()> {
         sfx_font: root.join("assets/fonts/Bangers-Regular.ttf"),
         translate,
     };
+    // D33: resolve once here so the identity (job ids, D27) and /v1/info see the loaded tier
+    let (picked, why) = engine.resolve_tier();
+    eprintln!("sumi-server tier: {} ({why})", picked.as_str());
+    engine.tier = Some(picked);
+    let mut tiers: Vec<String> = engine
+        .installed_tiers()
+        .into_iter()
+        .filter(|t| *t != picked)
+        .map(|t| t.as_str().to_string())
+        .collect();
+    tiers.insert(0, format!("{}*", picked.as_str()));
+    settings.models.insert("detect".into(), tiers);
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;

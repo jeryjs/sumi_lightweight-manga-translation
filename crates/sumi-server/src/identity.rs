@@ -127,8 +127,12 @@ fn sources(cfg: &EngineConfig) -> BTreeMap<String, Src> {
         Src::Text(if cfg.gpu { "cuda" } else { "cpu" }.into()),
     );
     m.insert("ort".into(), Src::File(cfg.runtime.ort_dylib.clone()));
-    m.insert("layout.main".into(), Src::File(cfg.layout_main.clone()));
-    m.insert("layout.head".into(), Src::File(cfg.layout_head.clone()));
+    // D33: the tier and exactly the detection files it loads
+    let tier = cfg.tier.unwrap_or_else(|| cfg.resolve_tier().0);
+    m.insert("tier".into(), Src::Text(tier.as_str().into()));
+    for (k, p) in cfg.detect_files(tier) {
+        m.insert(k.into(), Src::File(p));
+    }
     m.insert("ocr".into(), Src::Dir(cfg.ocr_dir.clone()));
     m.insert("inpaint".into(), Src::File(cfg.inpaint.clone()));
     m.insert(
@@ -356,6 +360,8 @@ mod tests {
             mem: MemCaps::default(),
             layout_main: root.join("models/layout-highres/main.onnx"),
             layout_head: root.join("models/layout-highres/head.onnx"),
+            tier: Some(sumi_engine::Tier::Gpu8),
+            models_dir: root.join("models"),
             ocr_dir: root.join("models/ocr"),
             inpaint: root.join("models/lama.onnx"),
             inpaint_kind: InpaintKind::Ogkalu,

@@ -29,6 +29,88 @@ pub const LAYOUT: ModelSpec = ModelSpec {
     },
 };
 
+/// D33 lite tier: text boxes (ogkalu v4-s int8).
+pub const DETECT_TEXT: ModelSpec = ModelSpec {
+    key: "detect-ogkalu",
+    repo: "ogkalu/comic-text-and-bubble-detector",
+    local: "detector",
+    allow: &["detector-v4-s_int8.onnx"],
+    info: ModelInfo {
+        mb: 11,
+        about: "lite tier: text boxes (ogkalu v4-s int8)",
+        required: &["detector-v4-s_int8.onnx"],
+    },
+};
+
+/// D33 lite tier: bubbles (with masks) + panels.
+pub const LGLAYOUT: ModelSpec = ModelSpec {
+    key: "lglayout",
+    repo: "neavo/LGLayout-20261229",
+    local: "lglayout",
+    allow: &["onnx/model.onnx", "config.json"],
+    info: ModelInfo {
+        mb: 42,
+        about: "lite tier: bubbles + panels (LGLayout)",
+        required: &["onnx/model.onnx"],
+    },
+};
+
+/// D33 lite tier: per-box glyph masks.
+pub const LGTEXTMASK: ModelSpec = ModelSpec {
+    key: "lgtextmask",
+    repo: "neavo/LGTextMask-20261229",
+    local: "lgtextmask",
+    allow: &["onnx/model.onnx", "config.json"],
+    info: ModelInfo {
+        mb: 30,
+        about: "lite tier: per-box text masks (LGTextMask)",
+        required: &["onnx/model.onnx"],
+    },
+};
+
+/// A model Sumi exports itself (D33): never downloaded, produced by `script` from the pinned
+/// source weights; `files` = (name, sha256) of the reference export.
+pub struct LocalExport {
+    pub key: &'static str,
+    pub local: &'static str,
+    pub script: &'static str,
+    pub files: &'static [(&'static str, &'static str)],
+}
+
+/// Source: perennialtech koharu-layout-highres safetensors
+/// (sha256 03de2f77281974f5084cdd8652ace2b55dc15ac0378aed66654e62537cdda255).
+pub const LAYOUT_H1272: LocalExport = LocalExport {
+    key: "layout-h1272",
+    local: "layout-h1272",
+    script: "scripts/export-layout.py 1272",
+    files: &[
+        (
+            "layout-h1272.onnx",
+            "6114a75a739fa9d1d80ec4fd17837d956cd5016f3951f0b441ae417a96446c31",
+        ),
+        (
+            "layout-h1272-mask-head-fp16.onnx",
+            "865c88174725f5464be05b0b606973b394c669344929edfb87fe93d975e22ad4",
+        ),
+    ],
+};
+
+pub const LAYOUT_H1032: LocalExport = LocalExport {
+    key: "layout-h1032",
+    local: "layout-h1032",
+    script: "scripts/export-layout.py 1032",
+    files: &[
+        (
+            "layout-h1032.onnx",
+            "b82b062b49e3bdc3e2baa55cb204894bb0e154f80dfc028fb5ae3013bf22c09b",
+        ),
+        (
+            "layout-h1032-mask-head-fp16.onnx",
+            "5ffcd5186821101dcbd4dcd0515904bd7247c1816b9393f11e09a5bd7e8caa4c",
+        ),
+    ],
+};
+
 pub const OCR_BASE: ModelSpec = ModelSpec {
     key: "ocr-charspot-base",
     repo: "muscgab/manga-ocr-charspot-v2-base",
@@ -132,6 +214,9 @@ pub const ZH_TRANSLATE: ModelSpec = ModelSpec {
 /// Every model the engine can load: the D20 vision set first, then zh OCR and translators.
 pub const SPECS: &[&ModelSpec] = &[
     &LAYOUT,
+    &DETECT_TEXT,
+    &LGLAYOUT,
+    &LGTEXTMASK,
     &OCR_BASE,
     &OCR_SMALL,
     &INPAINT,
