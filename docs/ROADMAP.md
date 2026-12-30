@@ -126,6 +126,8 @@
   on the empty-folder step in DownloadManager.deleteChapters.
 - Running: E7 fix the ~5.3 s/page pure-Rust layout preprocess (all tiers), re-measure h1032 vs h792 on the M52 with visual
   checks; owner suspects h792 pages were not translated - verify before any mobile-8g decision.
+- Done: E7 (5113b04) preprocess fix; mobile-8g h1032 vs h792 decision pending owner. Open: penalise extra blocks in
+  quality metrics (over-erase invisible to recall); empty translator output on some blocks (e.g. vertical title).
 - Later (owner): Language sprint - test es, ko, ru, pt, fr (ExHentai non-H galleries + language filters) and implement proper
   support (OCR routing, fonts, prompts). Not started.
 - Done: P6 (Tachi sumi-translation e8e8ece3da, 86567e9341): background translation queue + worker, download hook via

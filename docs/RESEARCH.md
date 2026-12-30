@@ -309,5 +309,15 @@ Follow-ups: lock OCR policy (charspot-base default vs Hayai dialogue), drop font
 - ~5.3 s/page of wall time on the M52 is the pure-Rust layout preprocess (not in stage timings) -> fixable.
 - Accelerators: NNAPI rejects h792/h1032 (AddNnapiSplit); XNNPACK slower than CPU; QNN not in the ORT AAR.
 
+## E7 layout preprocess + M52 re-measure (2026-12-30, run; report .references/reports/e7.md)
+- Preprocess now reads only non-zero area taps, row-parallel, fused into the CHW write: bit-identical tensor (0 differing
+  bits, 90 cases PC+M52). 1600 px page: PC 1.8-3.6 s -> 2-7 ms; M52 5.8 s -> ~11 ms. timings_ms.prepare added to total.
+- M52 15 pages, 4 threads, 0 failures: mobile-8g h1032 wall p50 30.7 / p90 36.9 s, 2.8 GB; h792 17.0 / 25.4 s, 1.9 GB
+  (ran throttled, 1.32-1.77 GHz); lite-4g 10.3 / 14.0 s, 1.37 GB. PC: gpu-8g 0.81 s unchanged, cpu-16g 14.9 -> 11.3 s.
+- Visual check (sheets .references/research/e7/sheets/): h792 misses 3 small blocks (ch104_p053 price line - page left
+  untranslated, ch101_p001 chapter badge, ch104_p029 small interjection) and over-erases a hand-drawn barcode
+  (ch103_p026) - recall can't see extra blocks. h1032 wipes the ISBN area and letters garbage on ch104_p053.
+  Untranslated blocks elsewhere are empty translator output (same in every tier); no erase-without-lettering anywhere.
+
 ## Scratch clones
 `./.research/`: `koharu`, `Yakuyomi` (with `mihon` remote), `yakuyomi-engine`.
