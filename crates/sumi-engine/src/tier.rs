@@ -14,17 +14,19 @@ pub enum Tier {
     Gpu4,
     /// CPU/NPU 16 GB: own h1272 re-export, full head (chunking raises CPU RAM, X2)
     Cpu16,
-    /// mobile-8g (D34): own h1032 re-export, chunked head (8)
+    /// mobile-8g (D34): own h1032 re-export, full head (chunking raises CPU time, saves no RAM)
     Mobile8,
     /// lite-4g (D34): ogkalu v4-s int8 + LGLayout + LGTextMask (+ ink fallback)
     Lite4,
 }
 
-/// Auto-pick floors in MiB of *free* memory at load (provisional; E4 budgets refine them).
+/// Auto-pick floors in MiB of *free* memory at load.
 pub const GPU8_VRAM: u64 = 7000;
 pub const GPU4_VRAM: u64 = 3000;
 pub const CPU16_RAM: u64 = 6000;
-pub const MOBILE8_RAM: u64 = 2500;
+/// mobile-8g peak RSS on the Galaxy M52 (15-page corpus, 4 threads) was 2798 MiB, set by the
+/// h1032 main graph; ~400 MiB margin on top. Below this lite-4g (1367 MiB peak there) is picked.
+pub const MOBILE8_RAM: u64 = 3200;
 
 impl Tier {
     pub const ALL: [Tier; 5] = [
@@ -73,10 +75,15 @@ impl Tier {
     pub fn head_chunk(self) -> usize {
         match self {
             Tier::Gpu4 => 16,
-            Tier::Mobile8 => 8,
-            // gpu-8g: the full head is fastest and inpaint sets the VRAM peak anyway (E4)
-            Tier::Gpu8 | Tier::Cpu16 | Tier::Lite4 => 0,
+            // gpu-8g: the full head is fastest and inpaint sets the VRAM peak anyway; on CPU
+            // chunking cost ~3x head time for the same peak memory
+            Tier::Gpu8 | Tier::Cpu16 | Tier::Mobile8 | Tier::Lite4 => 0,
         }
+    }
+
+    /// Low-memory CPU sessions (see [`crate::runtime::Runtime::low_mem`]).
+    pub fn low_mem(self) -> bool {
+        matches!(self, Tier::Mobile8 | Tier::Lite4)
     }
 }
 
@@ -234,6 +241,9 @@ mod tests {
         assert_eq!(pick(true, None, Some(8000)).0, Tier::Cpu16);
         assert_eq!(pick(false, Some(12000), Some(4000)).0, Tier::Mobile8);
         assert_eq!(pick(false, None, Some(1500)).0, Tier::Lite4);
+        // a 6 GB device with ~3 GB free must not get mobile-8g (peak ~2.8 GB)
+        assert_eq!(pick(false, None, Some(3000)).0, Tier::Lite4);
+        assert_eq!(pick(false, None, Some(3200)).0, Tier::Mobile8);
         assert_eq!(pick(false, None, None).0, Tier::Mobile8);
         assert!(pick(true, None, Some(8000)).1.contains("no CUDA GPU"));
     }

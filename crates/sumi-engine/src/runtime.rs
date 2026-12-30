@@ -129,6 +129,9 @@ pub struct Runtime {
     env: &'static Environment,
     pub cuda: bool,
     pub threads: usize,
+    /// CPU sessions trade a little speed for memory: no memory patterns, and no arena for
+    /// detector sessions. Set for the phone/low-memory tiers.
+    pub low_mem: bool,
 }
 
 static CUDA_OK: OnceLock<bool> = OnceLock::new();
@@ -176,12 +179,35 @@ impl Runtime {
             env,
             cuda,
             threads: cfg.threads.max(1),
+            low_mem: false,
         })
     }
 
     /// Build a session. `gpu` = wanted on CUDA; `mem_mb` = arena cap (0 = none).
     /// Falls back to CPU if CUDA is unavailable or fails.
     pub fn session(&self, model: &Path, gpu: bool, mem_mb: usize) -> Result<(Session, Device)> {
+        self.session_with(model, gpu, mem_mb, true)
+    }
+
+    /// [`Runtime::session`] for detector graphs. With `low_mem` their CPU session runs without
+    /// the arena: the arena keeps the largest page's activations for the life of the process
+    /// (h1032 main: +1.5 GB held after the first page), while OCR and inpaint are slower without it.
+    pub fn detector_session(
+        &self,
+        model: &Path,
+        gpu: bool,
+        mem_mb: usize,
+    ) -> Result<(Session, Device)> {
+        self.session_with(model, gpu, mem_mb, false)
+    }
+
+    fn session_with(
+        &self,
+        model: &Path,
+        gpu: bool,
+        mem_mb: usize,
+        arena: bool,
+    ) -> Result<(Session, Device)> {
         let base = || -> ort::Result<ort::session::builder::SessionBuilder> {
             Ok(Session::builder(self.env)?
                 .with_optimization_level(GraphOptimizationLevel::All)?
@@ -209,9 +235,21 @@ impl Runtime {
                 ),
             }
         }
-        let s = (|| -> ort::Result<Session> { base()?.commit_from_file(model) })()
-            .map_err(oe)
-            .with_context(|| format!("loading {}", model.display()))?;
+        let s = (|| -> ort::Result<Session> {
+            let mut b = base()?;
+            if self.low_mem {
+                // Memory patterns pre-plan one block per input shape and keep it; page sizes vary.
+                b = b.with_memory_pattern(false)?;
+                if !arena {
+                    b = b.with_execution_providers([ort::ep::CPU::default()
+                        .with_arena_allocator(false)
+                        .build()])?;
+                }
+            }
+            b.commit_from_file(model)
+        })()
+        .map_err(oe)
+        .with_context(|| format!("loading {}", model.display()))?;
         Ok((s, Device::Cpu))
     }
 }

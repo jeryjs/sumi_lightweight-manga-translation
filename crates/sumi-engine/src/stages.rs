@@ -371,7 +371,8 @@ impl Engine {
             "inpaint: {inp_kind:?} {inp_mode:?} ({})",
             inp_path.display()
         );
-        let rt = Runtime::init(&cfg.runtime)?;
+        let mut rt = Runtime::init(&cfg.runtime)?;
+        rt.low_mem = tier.low_mem();
         let files: Vec<PathBuf> = cfg.detect_files(tier).into_iter().map(|(_, p)| p).collect();
         let detect: Box<dyn Detect> = if tier == Tier::Lite4 {
             Box::new(

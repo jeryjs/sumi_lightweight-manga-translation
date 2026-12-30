@@ -166,8 +166,8 @@ pub struct LayoutModel {
     /// input side the main graph was exported for (D33)
     pub res: usize,
     pub thresholds: Thresholds,
-    /// Queries per mask-head call (D33): 0 = all in one call (CPU tiers; chunking raises CPU
-    /// RAM), 8-16 on GPU tiers (X2: +-1 px, 1920 head 3.8 GB -> ~3.5 GB total VRAM).
+    /// Queries per mask-head call: 0 = all in one call (CPU tiers: chunking costs time and saves
+    /// no RAM), 16 on gpu-4g (+-1 px, 1920 head 3.8 GB -> ~3.5 GB total VRAM).
     pub chunk: usize,
     /// last detect: (pre, main, head, post) ms
     pub split: [f64; 4],
@@ -182,8 +182,8 @@ impl LayoutModel {
         gpu: bool,
         mem_mb: usize,
     ) -> Result<Self> {
-        let (main, device) = rt.session(main, gpu, mem_mb)?;
-        let (head, _) = rt.session(head, gpu, mem_mb)?;
+        let (main, device) = rt.detector_session(main, gpu, mem_mb)?;
+        let (head, _) = rt.detector_session(head, gpu, mem_mb)?;
         Ok(Self {
             main,
             head,

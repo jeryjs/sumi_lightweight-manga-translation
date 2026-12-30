@@ -210,9 +210,9 @@ impl LiteDetector {
         gpu: bool,
         mem_mb: usize,
     ) -> Result<Self> {
-        let (text, device) = rt.session(text, gpu, mem_mb)?;
-        let (layout, _) = rt.session(layout, gpu, mem_mb)?;
-        let (mask, _) = rt.session(mask, gpu, mem_mb)?;
+        let (text, device) = rt.detector_session(text, gpu, mem_mb)?;
+        let (layout, _) = rt.detector_session(layout, gpu, mem_mb)?;
+        let (mask, _) = rt.detector_session(mask, gpu, mem_mb)?;
         Ok(Self {
             text,
             layout,
