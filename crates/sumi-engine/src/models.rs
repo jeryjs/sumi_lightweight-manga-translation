@@ -68,13 +68,23 @@ pub const LGTEXTMASK: ModelSpec = ModelSpec {
     },
 };
 
-/// A model Sumi exports itself (D33): never downloaded, produced by `script` from the pinned
-/// source weights; `files` = (name, sha256) of the reference export.
+/// A model Sumi exports itself: never downloaded, produced by `script` from the pinned source
+/// weights; `side` = square input side; `files` = (name, sha256) of the export, main graph first,
+/// then the fp16 mask head.
 pub struct LocalExport {
     pub key: &'static str,
     pub local: &'static str,
     pub script: &'static str,
+    pub side: usize,
     pub files: &'static [(&'static str, &'static str)],
+}
+
+impl LocalExport {
+    /// (main graph, mask head) paths under `models`.
+    pub fn paths(&self, models: &Path) -> (PathBuf, PathBuf) {
+        let dir = models.join(self.local);
+        (dir.join(self.files[0].0), dir.join(self.files[1].0))
+    }
 }
 
 /// Source: perennialtech koharu-layout-highres safetensors
@@ -83,6 +93,7 @@ pub const LAYOUT_H1272: LocalExport = LocalExport {
     key: "layout-h1272",
     local: "layout-h1272",
     script: "scripts/export-tier.py 1272",
+    side: 1272,
     files: &[
         (
             "layout-h1272.onnx",
@@ -95,10 +106,12 @@ pub const LAYOUT_H1272: LocalExport = LocalExport {
     ],
 };
 
+/// Alternate for mobile-8g: higher recall than h792, ~1.8x slower and ~0.9 GB more RAM on the M52.
 pub const LAYOUT_H1032: LocalExport = LocalExport {
     key: "layout-h1032",
     local: "layout-h1032",
     script: "scripts/export-tier.py 1032",
+    side: 1032,
     files: &[
         (
             "layout-h1032.onnx",
@@ -110,6 +123,27 @@ pub const LAYOUT_H1032: LocalExport = LocalExport {
         ),
     ],
 };
+
+/// mobile-8g detection. Main graph exported with scripts/requirements-export.txt (byte-reproducible).
+pub const LAYOUT_H792: LocalExport = LocalExport {
+    key: "layout-h792",
+    local: "layout-h792",
+    script: "scripts/export-tier.py 792",
+    side: 792,
+    files: &[
+        (
+            "layout-h792.onnx",
+            "c54b13ee59b141936501377d46edec27ca9dcf5b5d81fd0c00f4fe4d15f87691",
+        ),
+        (
+            "layout-h792-mask-head-fp16.onnx",
+            "ea57abdee8b6945bafd9b771d855b54da587afa7226c7e2b8f6eae89a847f894",
+        ),
+    ],
+};
+
+/// Every model Sumi exports itself.
+pub const LOCAL_EXPORTS: &[&LocalExport] = &[&LAYOUT_H1272, &LAYOUT_H1032, &LAYOUT_H792];
 
 pub const OCR_BASE: ModelSpec = ModelSpec {
     key: "ocr-charspot-base",
@@ -270,6 +304,25 @@ mod tests {
                     None => p == r,
                 });
                 assert!(allowed, "{} requires {r} but does not download it", s.key);
+            }
+        }
+    }
+
+    #[test]
+    fn local_exports_are_consistent() {
+        let mut keys: Vec<&str> = LOCAL_EXPORTS.iter().map(|e| e.key).collect();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), LOCAL_EXPORTS.len());
+        for e in LOCAL_EXPORTS {
+            let h = format!("layout-h{}", e.side);
+            assert_eq!(e.local, h);
+            assert_eq!(e.script, format!("scripts/export-tier.py {}", e.side));
+            assert_eq!(e.files[0].0, format!("{h}.onnx"));
+            assert_eq!(e.files[1].0, format!("{h}-mask-head-fp16.onnx"));
+            assert!(e.side % 24 == 0, "{} side must be a multiple of 24", e.key);
+            for (_, sha) in e.files {
+                assert!(sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()));
             }
         }
     }

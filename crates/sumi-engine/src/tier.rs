@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use crate::models::{DETECT_TEXT, LAYOUT_H1032, LAYOUT_H1272, LGLAYOUT, LGTEXTMASK};
+use crate::models::{DETECT_TEXT, LAYOUT_H792, LAYOUT_H1272, LGLAYOUT, LGTEXTMASK, LocalExport};
 use crate::stages::{EngineConfig, free_vram_mib};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -14,7 +14,7 @@ pub enum Tier {
     Gpu4,
     /// CPU/NPU 16 GB: own h1272 re-export, full head (chunking raises CPU RAM, X2)
     Cpu16,
-    /// mobile-8g (D34): own h1032 re-export, full head (chunking raises CPU time, saves no RAM)
+    /// mobile-8g: own h792 re-export, full head (chunking raises CPU time, saves no RAM)
     Mobile8,
     /// lite-4g (D34): ogkalu v4-s int8 + LGLayout + LGTextMask (+ ink fallback)
     Lite4,
@@ -24,9 +24,9 @@ pub enum Tier {
 pub const GPU8_VRAM: u64 = 7000;
 pub const GPU4_VRAM: u64 = 3000;
 pub const CPU16_RAM: u64 = 6000;
-/// mobile-8g peak RSS on the Galaxy M52 (15-page corpus, 4 threads) was 2798 MiB, set by the
-/// h1032 main graph; ~400 MiB margin on top. Below this lite-4g (1367 MiB peak there) is picked.
-pub const MOBILE8_RAM: u64 = 3200;
+/// mobile-8g peak RSS on the Galaxy M52 (15-page corpus, 4 threads) was 1898 MiB, set by the
+/// h792 main graph; ~400 MiB margin on top. Below this lite-4g (1366 MiB peak there) is picked.
+pub const MOBILE8_RAM: u64 = 2300;
 
 impl Tier {
     pub const ALL: [Tier; 5] = [
@@ -65,8 +65,8 @@ impl Tier {
     pub fn layout_side(self) -> usize {
         match self {
             Tier::Gpu8 | Tier::Gpu4 => crate::layout::RES,
-            Tier::Cpu16 => 1272,
-            Tier::Mobile8 => 1032,
+            Tier::Cpu16 => LAYOUT_H1272.side,
+            Tier::Mobile8 => LAYOUT_H792.side,
             Tier::Lite4 => 0,
         }
     }
@@ -183,26 +183,17 @@ impl EngineConfig {
     /// Detection model files of `tier`, keyed for the engine identity (D27).
     pub fn detect_files(&self, tier: Tier) -> Vec<(&'static str, PathBuf)> {
         let m = &self.models_dir;
-        let hres = |dir: &str, res: usize| {
-            vec![
-                (
-                    "layout.main",
-                    m.join(dir).join(format!("layout-h{res}.onnx")),
-                ),
-                (
-                    "layout.head",
-                    m.join(dir)
-                        .join(format!("layout-h{res}-mask-head-fp16.onnx")),
-                ),
-            ]
+        let export = |e: &LocalExport| {
+            let (main, head) = e.paths(m);
+            vec![("layout.main", main), ("layout.head", head)]
         };
         match tier {
             Tier::Gpu8 | Tier::Gpu4 => vec![
                 ("layout.main", self.layout_main.clone()),
                 ("layout.head", self.layout_head.clone()),
             ],
-            Tier::Cpu16 => hres(LAYOUT_H1272.local, 1272),
-            Tier::Mobile8 => hres(LAYOUT_H1032.local, 1032),
+            Tier::Cpu16 => export(&LAYOUT_H1272),
+            Tier::Mobile8 => export(&LAYOUT_H792),
             Tier::Lite4 => vec![
                 (
                     "detect.text",
@@ -241,9 +232,10 @@ mod tests {
         assert_eq!(pick(true, None, Some(8000)).0, Tier::Cpu16);
         assert_eq!(pick(false, Some(12000), Some(4000)).0, Tier::Mobile8);
         assert_eq!(pick(false, None, Some(1500)).0, Tier::Lite4);
-        // a 6 GB device with ~3 GB free must not get mobile-8g (peak ~2.8 GB)
-        assert_eq!(pick(false, None, Some(3000)).0, Tier::Lite4);
-        assert_eq!(pick(false, None, Some(3200)).0, Tier::Mobile8);
+        // mobile-8g peaks at ~1.9 GB: below the floor lite-4g is picked
+        assert_eq!(pick(false, None, Some(2200)).0, Tier::Lite4);
+        assert_eq!(pick(false, None, Some(2300)).0, Tier::Mobile8);
+        assert_eq!(pick(false, None, Some(3000)).0, Tier::Mobile8);
         assert_eq!(pick(false, None, None).0, Tier::Mobile8);
         assert!(pick(true, None, Some(8000)).1.contains("no CUDA GPU"));
     }
