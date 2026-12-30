@@ -130,6 +130,9 @@
   quality metrics (over-erase invisible to recall); empty translator output on some blocks (e.g. vertical title).
 - Running: E8 switch mobile-8g to h792 (D38): reproducible export, spec + hash, auto-pick floor from measured peak,
   M52 + visual re-check.
+- Done: T1 (empty translations = filters/detection, not translator). Queued T2 (after E8): OpenAI-compatible backend
+  hardening - structured output (json_schema), tolerant parser + one retry, per-page failure never aborts other blocks,
+  fix native-tls root-cert failure; optional SFX lexicon entries (えー etc.) and SFX routing to the LLM when configured.
 - Later (owner): Language sprint - test es, ko, ru, pt, fr (ExHentai non-H galleries + language filters) and implement proper
   support (OCR routing, fonts, prompts). Not started.
 - Done: P6 (Tachi sumi-translation e8e8ece3da, 86567e9341): background translation queue + worker, download hook via

@@ -319,5 +319,15 @@ Follow-ups: lock OCR policy (charspot-base default vs Hayai dialogue), drop font
   (ch103_p026) - recall can't see extra blocks. h1032 wipes the ISBN area and letters garbage on ch104_p053.
   Untranslated blocks elsewhere are empty translator output (same in every tier); no erase-without-lettering anywhere.
 
+## T1 empty translations (2026-12-30; report .references/reports/t1.md)
+- 13/111 blocks empty on gpu-8g, none caused by the translator, context or JSON: 6 punctuation/symbol, 4 Latin/digit
+  captions (ISBN, barcode, author, an English package label - keeping them is correct), 3 SFX (lexicon miss + romaji
+  fallback rejects vowel-only/ASCII noise). Fume never returned empty dialogue.
+- E7's examples were detection misses: page02 title missed by h1032/h792/h1272; the real 鉛筆 sign is missed by every tier.
+- Real defects: (1) layout misses; (2) ISBN+price merged into one block at h1032/cpu-16g/lite-4g -> garbage lettering;
+  (3) OpenAI-compatible path: native-tls cert-chain failure on this PC, and malformed model JSON ("[json]" prefix,
+  corrupted bracket) aborts the whole page (2/5 page requests). Gemini accepts response_format json_schema -> clean arrays.
+- Depth-1 context changed wording on 34/111 blocks, some worse - quality risk to watch.
+
 ## Scratch clones
 `./.research/`: `koharu`, `Yakuyomi` (with `mihon` remote), `yakuyomi-engine`.
