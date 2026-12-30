@@ -16,6 +16,7 @@ use sumi_runtime::runtime::DevicePref;
 
 use super::inputs::{InputSet, parse_dropped};
 use super::models_dialog::{Download, MHit};
+use super::select_dialog::{SHit, Select};
 use super::worker::{Event, Job};
 
 /// Clickable things, registered by the renderer each frame.
@@ -37,6 +38,7 @@ pub enum Hit {
     Serve,
     Quit,
     Models(MHit),
+    Select(SHit),
     Lang(usize),
 }
 
@@ -86,6 +88,8 @@ pub struct App {
     pub models_open: bool,
     pub models_sel: usize,
     pub dl: Option<Download>,
+    /// model selection screen (open when Some)
+    pub select: Option<Select>,
 }
 
 impl App {
@@ -133,6 +137,7 @@ impl App {
             models_open: false,
             models_sel: 0,
             dl: None,
+            select: None,
         };
         app.refresh_models();
         if let Some(b) = app.blocker() {
@@ -165,7 +170,9 @@ impl App {
     pub fn on_event(&mut self, ev: CEvent) {
         match ev {
             CEvent::Key(k) if k.kind != KeyEventKind::Release => {
-                if self.models_open {
+                if self.select.is_some() {
+                    self.select_key(k)
+                } else if self.models_open {
                     self.models_key(k)
                 } else {
                     self.on_key(k)
@@ -198,6 +205,7 @@ impl App {
                 )
             }
             KeyCode::Char('m') => self.open_models(),
+            KeyCode::Char('M') => self.open_select(),
             KeyCode::Up => self.tree_scroll = self.tree_scroll.saturating_sub(1),
             KeyCode::Down => self.tree_scroll += 1,
             _ => {}
@@ -243,6 +251,7 @@ impl App {
                 *v = !*v;
             }
             Hit::Models(m) => self.models_click(m),
+            Hit::Select(s) => self.select_click(s),
             Hit::Lang(i) if !busy => self.opts.lang = LANGS[i].to_string(),
             Hit::Start => self.start(),
             Hit::Cancel => self.cancel(),
@@ -379,6 +388,7 @@ impl App {
     /// Drain worker events and reap the server process; call once per frame.
     pub fn tick(&mut self) {
         self.tick_download();
+        self.tick_select();
         self.refresh_models();
         if let Some((child, _)) = &mut self.server
             && let Ok(Some(st)) = child.try_wait()

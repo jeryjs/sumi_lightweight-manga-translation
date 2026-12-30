@@ -34,7 +34,10 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     draw_output(f, app, out);
     draw_config(f, app, cfg);
     draw_footer(f, app, footer);
-    if app.models_open {
+    if app.select.is_some() {
+        app.hits.clear();
+        super::select_dialog::draw(f, app, area);
+    } else if app.models_open {
         // modal: only the dialog's controls are clickable
         app.hits.clear();
         super::models_dialog::draw(f, app, area);
@@ -466,7 +469,7 @@ fn draw_config(f: &mut Frame, app: &mut App, r: Rect) {
                     }
                     _ => ("○", Style::default().fg(t::warn())),
                 };
-                spans.push(Span::styled(format!("{icon} {}  ", m.spec.key), st));
+                spans.push(Span::styled(format!("{icon} {}  ", m.model.id), st));
             }
             (spans, missing)
         };
@@ -487,7 +490,16 @@ fn draw_config(f: &mut Frame, app: &mut App, r: Rect) {
             } else {
                 "Manage models  m".to_string()
             };
-            button(f, app, (xv, y), &txt, Hit::Models(MHit::Open), true, alert);
+            let w = button(f, app, (xv, y), &txt, Hit::Models(MHit::Open), true, alert);
+            button(
+                f,
+                app,
+                (xv + w + 1, y),
+                "Choose models  M",
+                Hit::Select(super::select_dialog::SHit::Open),
+                !busy,
+                false,
+            );
             y += 1;
         }
     }

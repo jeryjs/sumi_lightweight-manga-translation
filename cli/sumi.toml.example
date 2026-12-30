@@ -22,6 +22,15 @@ gpu_mem_mb = 0        # CUDA arena cap in MiB; 0 = no cap
 verbose = false       # model load time, unrounded stage timings, non-fatal errors
 threads = 0          # CPU threads per model; 0 = tuned defaults (more is often slower)
 
+[models]
+# Preset = one recommended model per stage (model-catalog.toml). Also set from the TUI: press M.
+# auto (picked from free VRAM/RAM) | gpu-8g | gpu-4g | cpu-16g | mobile-8g | lite-4g | manual
+preset = "auto"      # (--tier overrides)
+# Per-stage overrides by catalogue id; unset stages follow the preset. Examples:
+# detect = "layout-h1032"     # higher-recall alternate for mobile-8g
+# ocr = "ocr-charspot-small"
+# inpaint = "inpaint-lama-int8"
+
 [translate]
 backend = "local"     # local (Fume ONNX) | openai (OpenAI-compatible endpoint)
 source = "auto"       # auto (each page's majority script) | ja (Japanese manga) | zh (Chinese manhua)  (--lang overrides)

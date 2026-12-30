@@ -114,8 +114,8 @@ struct PipelineArgs {
     #[arg(long, value_parser = ["auto", "cuda", "cpu"])]
     device: Option<String>,
 
-    /// model tier (D33): auto (picked from free VRAM/RAM), gpu-8g, gpu-4g, cpu-16g, mobile-8g, lite-4g
-    /// (default: `[runtime].tier` from sumi.toml, else auto)
+    /// model preset: auto (picked from free VRAM/RAM), gpu-8g, gpu-4g, cpu-16g, mobile-8g, lite-4g
+    /// (default: `[models].preset` from sumi.toml, else auto; `[models]` stage overrides still apply)
     #[arg(long, value_parser = ["auto", "gpu-8g", "gpu-4g", "cpu-16g", "mobile-8g", "lite-4g"])]
     tier: Option<String>,
 
@@ -160,7 +160,7 @@ impl PipelineArgs {
             tier: self
                 .tier
                 .clone()
-                .unwrap_or_else(|| cfg.runtime.tier.clone()),
+                .unwrap_or_else(|| cfg.models.preset.clone()),
         };
         Ok((opts, pref))
     }
@@ -226,7 +226,8 @@ fn run() -> Result<()> {
                 runtime: sumi::engine::runtime_config(cfg.runtime.device != "cpu"),
                 translate: config::translate_settings(),
                 config: Some((label, cfg.serve.layer())),
-                tier: sumi_engine::Tier::parse(&cfg.runtime.tier).map_err(anyhow::Error::msg)?,
+                tier: models::preset_tier(&cfg.models.preset)?,
+                overrides: cfg.models.overrides(),
                 gpu: cfg.runtime.device != "cpu",
             };
             return sumi_server::launch::run(args, &host);
@@ -379,8 +380,8 @@ fn doctor(cfg: &Config) -> Result<()> {
     };
     for m in models::status(&opts) {
         println!(
-            "model      {:<18} {:<8} ({})",
-            m.spec.key,
+            "model      {:<20} {:<8} ({})",
+            m.model.id,
             ok(m.present),
             m.need.label()
         );

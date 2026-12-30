@@ -128,6 +128,10 @@ pub fn faint_c() -> Color {
 pub fn accent_c() -> Color {
     p().accent
 }
+pub fn secondary_style() -> Style {
+    Style::default().fg(secondary())
+}
+
 pub fn secondary() -> Color {
     p().secondary
 }

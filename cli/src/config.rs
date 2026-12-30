@@ -44,6 +44,50 @@ pub struct Config {
     pub output: Output,
     pub ui: Ui,
     pub serve: Serve,
+    pub models: Models,
+}
+
+/// Model selection: a preset recommends one model per stage (model-catalog.toml); a stage set
+/// here overrides it with a catalogue model id. `--tier` overrides the preset.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Models {
+    /// auto | gpu-8g | gpu-4g | cpu-16g | mobile-8g | lite-4g | manual (manual = auto pick, every
+    /// model offered in the selection screen)
+    pub preset: String,
+    pub detect: Option<String>,
+    pub ocr: Option<String>,
+    pub inpaint: Option<String>,
+    /// local translator id; the OpenAI-compatible endpoint is `[translate] backend = "openai"`
+    pub translate: Option<String>,
+}
+
+impl Default for Models {
+    fn default() -> Self {
+        Self {
+            preset: "auto".to_string(),
+            detect: None,
+            ocr: None,
+            inpaint: None,
+            translate: None,
+        }
+    }
+}
+
+impl Models {
+    /// Per-stage overrides for the engine.
+    pub fn overrides(&self) -> sumi_engine::catalog::Overrides {
+        use sumi_engine::catalog::Stage;
+        [
+            (Stage::Detect, &self.detect),
+            (Stage::Ocr, &self.ocr),
+            (Stage::Inpaint, &self.inpaint),
+            (Stage::Translate, &self.translate),
+        ]
+        .into_iter()
+        .filter_map(|(s, v)| v.clone().filter(|v| !v.is_empty()).map(|v| (s, v)))
+        .collect()
+    }
 }
 
 /// TUI appearance.
@@ -119,8 +163,6 @@ pub struct Runtime {
     pub verbose: bool,
     /// CPU threads per model session; 0 = built-in per-stage defaults (4-8)
     pub threads: usize,
-    /// Model tier (D33): auto | gpu-8g | gpu-4g | cpu-16g | mobile-8g | lite-4g (`--tier` overrides).
-    pub tier: String,
 }
 
 impl Default for Runtime {
@@ -130,7 +172,6 @@ impl Default for Runtime {
             gpu_mem_mb: 0.0,
             verbose: false,
             threads: 0,
-            tier: "auto".to_string(),
         }
     }
 }
@@ -169,8 +210,12 @@ impl Config {
                 cfg.runtime.device
             );
         }
-        if let Err(e) = sumi_engine::Tier::parse(&cfg.runtime.tier) {
-            bail!("runtime.tier: {e}");
+        if crate::models::preset_tier(&cfg.models.preset).is_err() {
+            bail!(
+                "models.preset must be one of {} (got {:?})",
+                crate::models::PRESETS.join(", "),
+                cfg.models.preset
+            );
         }
         if !matches!(cfg.translate.backend.as_str(), "local" | "openai") {
             bail!(
@@ -324,6 +369,57 @@ pub fn models_dir() -> PathBuf {
     }
 }
 
+/// Selection saved in this session (TUI); None = the config file values.
+static SELECTION: RwLock<Option<(Models, Translate)>> = RwLock::new(None);
+
+/// [models] in effect (the saved TUI selection, else the config file).
+pub fn models_settings() -> Models {
+    SELECTION
+        .read()
+        .ok()
+        .and_then(|g| g.as_ref().map(|s| s.0.clone()))
+        .unwrap_or_else(|| get().models.clone())
+}
+
+/// [translate] in effect (the saved TUI selection, else the config file).
+pub fn translate_cfg() -> Translate {
+    SELECTION
+        .read()
+        .ok()
+        .and_then(|g| g.as_ref().map(|s| s.1.clone()))
+        .unwrap_or_else(|| get().translate.clone())
+}
+
+/// Persist [models] and [translate] to the active config file and apply them now.
+pub fn save_selection(models: Models, translate: Translate) -> Result<PathBuf> {
+    let path = CONFIG_FILE
+        .get()
+        .cloned()
+        .unwrap_or_else(default_config_path);
+    let mut cfg = if path.is_file() {
+        Config::load(&path)?
+    } else {
+        get().clone()
+    };
+    cfg.models = models.clone();
+    cfg.translate = translate.clone();
+    let body = toml::to_string_pretty(&cfg).context("serialising config")?;
+    Config::parse(&body)?;
+    std::fs::write(
+        &path,
+        format!(
+            "# sumi configuration
+
+{body}"
+        ),
+    )
+    .with_context(|| format!("writing {}", path.display()))?;
+    if let Ok(mut g) = SELECTION.write() {
+        *g = Some((models, translate));
+    }
+    Ok(path)
+}
+
 /// Persist [paths].models (None = default) to the active config file and apply it now.
 pub fn save_models_dir(dir: Option<&Path>) -> Result<PathBuf> {
     let path = CONFIG_FILE
@@ -362,7 +458,7 @@ pub fn runtime_settings() -> sumi_runtime::runtime::RuntimeSettings {
 /// Translator settings from `[translate]` + the models folder. An empty `api_key` falls back to
 /// `$GEMINI_API_KEY` / `$GOOGLE_API_KEY`.
 pub fn translate_settings() -> sumi_translate::TranslateSettings {
-    let t = &get().translate;
+    let t = &translate_cfg();
     let env = |k: &str| std::env::var(k).ok().filter(|s| !s.is_empty());
     sumi_translate::TranslateSettings {
         models_dir: models_dir(),

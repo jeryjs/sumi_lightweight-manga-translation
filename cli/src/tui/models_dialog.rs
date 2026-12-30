@@ -14,6 +14,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Gauge, Paragraph};
 
 use sumi::models::{self, DlEvent, Need};
+use sumi_engine::catalog::Model;
 
 use super::app::{App, Hit};
 use super::theme as t;
@@ -35,14 +36,14 @@ pub enum MHit {
 
 enum Msg {
     Ev(DlEvent),
-    Failed(&'static str, String),
+    Failed(String, String),
     Finished,
 }
 
 pub struct Download {
     rx: Receiver<Msg>,
     cancel: Arc<AtomicBool>,
-    pub current: &'static str,
+    pub current: String,
     pub file: String,
     pub done: u64,
     pub total: u64,
@@ -50,7 +51,7 @@ pub struct Download {
 }
 
 impl Download {
-    fn spawn(keys: Vec<&'static str>) -> Self {
+    fn spawn(list: Vec<Model>) -> Self {
         let (tx, rx) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let c = cancel.clone();
@@ -58,24 +59,15 @@ impl Download {
         std::thread::Builder::new()
             .name("sumi-download".into())
             .spawn(move || {
-                for key in keys {
+                for m in list {
                     if c.load(Ordering::Relaxed) {
                         break;
                     }
-                    let Some(spec) = models::specs().iter().find(|s| s.key == key).copied() else {
-                        continue;
-                    };
                     let txe = tx.clone();
-                    if let Err(e) = models::fetch(
-                        spec,
-                        &dir,
-                        sumi::models::hf_token().as_deref(),
-                        &c,
-                        &mut |ev| {
-                            let _ = txe.send(Msg::Ev(ev));
-                        },
-                    ) {
-                        let _ = tx.send(Msg::Failed(key, format!("{e:#}")));
+                    if let Err(e) = models::fetch_model(&m, &dir, &c, &mut |ev| {
+                        let _ = txe.send(Msg::Ev(ev));
+                    }) {
+                        let _ = tx.send(Msg::Failed(m.id.clone(), format!("{e:#}")));
                     }
                 }
                 let _ = tx.send(Msg::Finished);
@@ -84,7 +76,7 @@ impl Download {
         Self {
             rx,
             cancel,
-            current: "",
+            current: String::new(),
             file: String::new(),
             done: 0,
             total: 0,
@@ -123,7 +115,7 @@ impl App {
             .models
             .iter()
             .filter(|m| m.need == Need::Required && !m.present)
-            .map(|m| m.spec.key)
+            .map(|m| m.model.id.as_str())
             .collect();
         (!miss.is_empty()).then(|| format!("{} required model(s) missing · press m", miss.len()))
     }
@@ -133,12 +125,22 @@ impl App {
         self.models_open = true;
     }
 
-    fn download(&mut self, keys: Vec<&'static str>) {
-        if self.dl.is_some() || keys.is_empty() || self.running() {
+    /// Download these models (re-exports without a URL are reported, not fetched).
+    pub fn download(&mut self, list: Vec<Model>) {
+        if self.dl.is_some() || self.running() {
             return;
         }
-        self.status = format!("downloading {}…", keys.join(", "));
-        self.dl = Some(Download::spawn(keys));
+        let (get, skip): (Vec<Model>, Vec<Model>) =
+            list.into_iter().partition(|m| !m.urls.is_empty());
+        if let Some(m) = skip.first() {
+            self.status = format!("{}: {}", m.id, models::export_hint(m));
+        }
+        if get.is_empty() {
+            return;
+        }
+        let ids: Vec<&str> = get.iter().map(|m| m.id.as_str()).collect();
+        self.status = format!("downloading {}…", ids.join(", "));
+        self.dl = Some(Download::spawn(get));
     }
 
     fn set_models_dir(&mut self, d: Option<PathBuf>) {
@@ -164,17 +166,17 @@ impl App {
                     .models
                     .get(i)
                     .filter(|m| !m.present)
-                    .map(|m| m.spec.key)
+                    .map(|m| m.model.clone())
                 {
                     self.download(vec![k]);
                 }
             }
             MHit::GetAll => {
-                let keys: Vec<&'static str> = self
+                let keys: Vec<Model> = self
                     .models
                     .iter()
                     .filter(|m| !m.present && m.need != Need::Unused)
-                    .map(|m| m.spec.key)
+                    .map(|m| m.model.clone())
                     .collect();
                 self.download(keys);
             }
@@ -206,6 +208,7 @@ impl App {
             KeyCode::Char('c') if ctrl => self.quit = true,
             KeyCode::Esc | KeyCode::Char('m') | KeyCode::Char('q') => self.models_open = false,
             KeyCode::Char('a') => self.models_click(MHit::GetAll),
+            KeyCode::Char('M') => self.open_select(),
             KeyCode::Char('r') => self.models_click(MHit::Rescan),
             KeyCode::Char('p') => self.models_click(MHit::PickDir),
             KeyCode::Char('x') => self.models_click(MHit::Cancel),
@@ -225,15 +228,16 @@ impl App {
         let msgs: Vec<Msg> = d.rx.try_iter().collect();
         for m in msgs {
             match m {
-                Msg::Ev(DlEvent::Listing { key }) => {
-                    d.current = key;
-                    d.file = "listing files…".into();
-                    d.done = 0;
-                    d.total = 0;
-                }
                 Msg::Ev(DlEvent::File {
-                    path, index, count, ..
-                }) => d.file = format!("{path} ({}/{count})", index + 1),
+                    key,
+                    path,
+                    index,
+                    count,
+                    ..
+                }) => {
+                    d.current = key;
+                    d.file = format!("{path} ({}/{count})", index + 1);
+                }
                 Msg::Ev(DlEvent::Bytes { done, total, .. }) => {
                     d.done = done;
                     d.total = total;
@@ -362,13 +366,16 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect) {
         let line = Line::from(vec![
             Span::styled(format!(" {icon} "), ist),
             Span::styled(
-                format!("{:<18}", m.spec.key),
+                format!("{:<20}", m.model.id),
                 if unused { t::muted() } else { t::title() },
             ),
             Span::styled(format!("{:<9}", m.need.label()), tag),
-            Span::styled(format!("{:>8}  ", format!("~{} MB", m.info.mb)), t::muted()),
             Span::styled(
-                m.info.about.to_string(),
+                format!("{:>8}  ", format!("~{} MB", m.model.size_mb)),
+                t::muted(),
+            ),
+            Span::styled(
+                m.model.description.clone(),
                 if unused {
                     t::faint()
                 } else {
@@ -400,10 +407,26 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect) {
     if let Some(m) = rows.get(app.models_sel) {
         let details = [
             ("needed", format!("{} ({})", m.need.label(), m.why)),
-            ("source", format!("huggingface.co/{}", m.spec.repo)),
+            (
+                "source",
+                m.model
+                    .urls
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| models::export_hint(&m.model)),
+            ),
             (
                 "files",
-                format!("{}  →  {}", m.info.required.join(", "), m.dir.display()),
+                format!(
+                    "{}  →  {}",
+                    m.model
+                        .files
+                        .iter()
+                        .map(|f| f.path.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    m.dir.display()
+                ),
             ),
         ];
         for (k, v) in details {
@@ -488,7 +511,7 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect) {
         .models
         .iter()
         .filter(|m| !m.present && m.need != Need::Unused)
-        .fold((0usize, 0u32), |a, m| (a.0 + 1, a.1 + m.info.mb));
+        .fold((0usize, 0u32), |a, m| (a.0 + 1, a.1 + m.model.size_mb));
     let mut x = x0;
     if app.dl.is_some() {
         x += button(

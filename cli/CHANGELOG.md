@@ -5,10 +5,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+
 ### Added
+- Model catalogue (model-catalog.toml, also a release asset): every model with size, measured RAM/VRAM, quality and speed, download URLs and sha256; downloads are verified against it.
+- Model selection screen (press M): pick a preset, then a model per stage from the ones safe for it, with the estimated total; the translator can be an OpenAI-compatible endpoint. Saved as [models] in sumi.toml.
+- Refresh model list: fetches the catalogue of the latest release (validated, the old one kept on failure).
 - `sumi serve` also takes its address from the `HOST` / `PORT` environment variables and `[serve]` in `sumi.toml` (`--host` / `--port` still win) and prints the address it bound and where it came from. A bad `HOST` / `PORT` is a clear error.
 
 ### Changed
+- Model choice moved from `[runtime].tier` to `[models]` in sumi.toml: `preset` plus optional per-stage overrides by catalogue id (`--tier` still overrides the preset). The per-tier model wiring is gone; tiers are presets read from the catalogue.
 - `sumi serve` now runs the Sumi protocol v1 server (bearer token, default `0.0.0.0:5031`, flags in `sumi serve --help`); the separate `sumi-server` executable is gone. `--tier auto|gpu-8g|gpu-4g|cpu-16g|mobile-8g|lite-4g` picks the model set.
 - Downloads use rustls on Linux (no OpenSSL needed); Windows keeps the system TLS stack.
 - `sumi` runs on sumi-engine (one pipeline for the CLI, TUI, `serve` and `doctor`): Koharu layout-highres detection + glyph masks, charspot OCR (Japanese) / PaddleOCR (Chinese), LaMa picked by free VRAM (whole page, or int8 when VRAM is tight). Pages are pipelined one ahead and carry the previous page's text as translation context. On the 15-page sample corpus: 0 failures (0.6.1: 12 pages out of GPU memory), median 1.6 s/page.

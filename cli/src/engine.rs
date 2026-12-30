@@ -148,21 +148,22 @@ fn engine_config(opts: &PipelineOptions, pref: DevicePref) -> Result<EngineConfi
     let models_dir = config::models_dir();
     let gpu = pref != DevicePref::Cpu;
     let rc = runtime_config(gpu);
-    let layout = models_dir.join(sumi_engine::models::LAYOUT.local);
-    let inpaint = models_dir.join(sumi_engine::models::INPAINT.local);
-    let fallback = models_dir
-        .join(sumi_engine::models::INPAINT_INT8.local)
-        .join("lama-manga_int8.onnx");
+    let (cat, _) = models::catalog();
+    let file = |id: &str, i: usize| {
+        models::dir_of(&cat, id).join(&cat.get(id).expect("required catalogue id").files[i].path)
+    };
+    let fallback = file("inpaint-lama-int8", 0);
     Ok(EngineConfig {
         runtime: rc,
         gpu,
         mem: MemCaps::default(),
-        layout_main: layout.join("koharu-layout-highres.onnx"),
-        layout_head: layout.join("koharu-layout-highres-mask-head-fp16.onnx"),
-        tier: sumi_engine::Tier::parse(&opts.tier).map_err(anyhow::Error::msg)?,
+        layout_main: file("layout-highres", 0),
+        layout_head: file("layout-highres", 1),
+        tier: models::preset_tier(&opts.tier)?,
+        overrides: models::overrides(),
         models_dir: models_dir.clone(),
         ocr_dir: models::ocr_dir(&models_dir, &opts.lang),
-        inpaint: inpaint.join("lama-manga-dynamic.onnx"),
+        inpaint: file("inpaint-lama", 0),
         inpaint_kind: InpaintKind::Ogkalu,
         // D20/I3c: whole-page LaMa when VRAM allows, buckets / int8 fallback otherwise
         inpaint_mode: InpaintMode::Auto,
