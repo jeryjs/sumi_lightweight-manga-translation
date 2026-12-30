@@ -101,6 +101,9 @@
   translation_channel, work name TranslationWorker, 3 user-facing texts; pref keys + folders were already neutral.
 - Done: P9b (Tachi adbd7b786b): D36 - layer code renamed to Translation* (5 files, ~100 identifiers, logcat tags);
   Sumi* kept only for backend client/protocol/job/SSE models + // Sumi --> markers.
+- Done: E5 (88b09d6, b62e4d3): tier rename, Android-buildable engine/server (rustls), nano inpaint on low tiers, sumi serve
+  only. Open: M52 run of mobile-8g/lite-4g (phone was offline; h1032 detector likely misses 15 s there); crates/sumi-android
+  shim; check gpu-8g +6% (848 vs 802 ms); lite-4g on the real Latitude.
 - Later (owner): Language sprint - test es, ko, ru, pt, fr (ExHentai non-H galleries + language filters) and implement proper
   support (OCR routing, fonts, prompts). Not started.
 - Done: P6 (Tachi sumi-translation e8e8ece3da, 86567e9341): background translation queue + worker, download hook via

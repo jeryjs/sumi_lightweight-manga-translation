@@ -200,6 +200,14 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
   | Phone/4 GB fast | old phone, i5 server | ogkalu v4-s int8 + LGLayout | LGTextMask + box/ink fallback |
 - Every tier gets a written RAM/VRAM budget and must pass the 15-page corpus before shipping.
 
+## D34/D35 measured (E5, 88b09d6 + b62e4d3)
+- Inpaint per tier: gpu/cpu-16g ogkalu whole-page; mobile-8g and lite-4g hayai-inpaint-nano 512 windows (Liiesl int8 if
+  nano not installed). ureq: native-tls on Windows/macOS, rustls elsewhere (no OpenSSL; builds for aarch64-linux-android).
+- `sumi serve` is the only server entry point; server config lives in [serve] in sumi.toml (no separate --config file).
+- Budgets on the owner's PC (15 pages median): gpu-8g 0.85 s; gpu-4g 0.88 s; cpu-16g 12.3 s / 7.1 GB WS; mobile-8g 3.9 s /
+  3.2 GB; lite-4g 1.6 s / 2.0 GB; Latitude proxy (2 threads, 3.5 GB cap) 3.7 s. M52 not measured yet.
+- ju server (Hyper-V, 4 vCPU Xeon Gold 5218, ~8 GB free, no GPU): auto picks cpu-16g; recommend --tier mobile-8g.
+
 ## D36 Translation is the layer, Sumi is one backend (owner, 2026-12-30) - supersedes D31 REVISED for code names
 - In TachiyomiSY, all code of the connector layer uses neutral Translation* naming (classes, files, functions, internal ids,
   logcat tags, resource section comments).
