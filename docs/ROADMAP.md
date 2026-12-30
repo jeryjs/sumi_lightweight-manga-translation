@@ -108,6 +108,9 @@
   fit <=4 GB RSS and <=15 s on dense pages - try: no head chunking on CPU (X2: chunking raises CPU RAM), charspot-small
   per D20, release/reuse sessions between stages, fp16/int8 h1032, or ogkalu+LGLayout detection with the h1032 mask head
   only on boxes; raise the mobile-8g auto floor to measured RSS + margin. Verify on WSA, then M52 when back.
+- Done: P8 (Tachi 507d056995): online translations in cacheDir/translations (size pref + Clear), downloaded in
+  downloads/<Source>.translation/<Manga>/<Chapter> (id fallback, rename/delete hooks), browse long-press Add/Remove
+  auto-translate. 99 tests. DownloadCache ignoring .translation dirs verified by code reading only; no device run yet.
 - Later (owner): Language sprint - test es, ko, ru, pt, fr (ExHentai non-H galleries + language filters) and implement proper
   support (OCR routing, fonts, prompts). Not started.
 - Done: P6 (Tachi sumi-translation e8e8ece3da, 86567e9341): background translation queue + worker, download hook via
