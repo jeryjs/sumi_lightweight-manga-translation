@@ -200,6 +200,16 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
   | Phone/4 GB fast | old phone, i5 server | ogkalu v4-s int8 + LGLayout | LGTextMask + box/ink fallback |
 - Every tier gets a written RAM/VRAM budget and must pass the 15-page corpus before shipping.
 
+## D34 Tier names + latency target (owner, 2026-12-30) - supersedes D33 tier names
+- Tiers: auto | gpu-8g | gpu-4g | cpu-16g | mobile-8g | lite-4g ("phone" -> mobile-8g, "lite" -> lite-4g).
+- mobile-8g: above-average to high-end phones and 8 GB laptops with an average CPU. The M52 (SD778G, 8 GB) is the
+  bare-minimum device that must pass this tier.
+- lite-4g: potato devices - 4 GB phones and the Latitude home server (i5-3230M, 4 GB, no GPU).
+- Target for EVERY tier: one page processed in <= 10-15 s on its reference device, excluding upload/download.
+  Reference devices: gpu tiers = owner's 5070 Ti (gpu-4g also under a 4-8 GB VRAM cap); cpu-16g = desktop CPU-only;
+  mobile-8g = M52; lite-4g = Latitude or an equivalent 4 GB / 2-core-class constrained run.
+- Nothing shipped: no aliases for the old names.
+
 ## D33 measured (E4, b9d960d..6b6f438)
 - Tier names: gpu-8g | gpu-4g | cpu-16g | phone | lite (--tier / [runtime].tier). gpu-8g uses the FULL head
   (chunking cost +61 ms and saved no VRAM: inpaint sets the peak); gpu-4g = chunk 16; phone = h1032 chunk 8.
