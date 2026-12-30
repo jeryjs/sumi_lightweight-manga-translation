@@ -104,6 +104,10 @@
 - Done: E5 (88b09d6, b62e4d3): tier rename, Android-buildable engine/server (rustls), nano inpaint on low tiers, sumi serve
   only. Open: M52 run of mobile-8g/lite-4g (phone was offline; h1032 detector likely misses 15 s there); crates/sumi-android
   shim; check gpu-8g +6% (848 vs 802 ms); lite-4g on the real Latitude.
+- Done: WSA tier run (lite-4g passes; mobile-8g fails on 6 GB). Queued E6 (next claude-auto, after P8): make mobile-8g
+  fit <=4 GB RSS and <=15 s on dense pages - try: no head chunking on CPU (X2: chunking raises CPU RAM), charspot-small
+  per D20, release/reuse sessions between stages, fp16/int8 h1032, or ogkalu+LGLayout detection with the h1032 mask head
+  only on boxes; raise the mobile-8g auto floor to measured RSS + margin. Verify on WSA, then M52 when back.
 - Later (owner): Language sprint - test es, ko, ru, pt, fr (ExHentai non-H galleries + language filters) and implement proper
   support (OCR routing, fonts, prompts). Not started.
 - Done: P6 (Tachi sumi-translation e8e8ece3da, 86567e9341): background translation queue + worker, download hook via

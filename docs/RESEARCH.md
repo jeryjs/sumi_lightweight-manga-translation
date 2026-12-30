@@ -289,5 +289,13 @@ Follow-ups: lock OCR policy (charspot-base default vs Hayai dialogue), drop font
   104 ms CPU, 304 ms / 239 MB M52; no panels). LGLayout = panels 71/71 + bubbles 0.94 (1.1 s / 363 MB M52) but no in-bubble
   text boxes. moji-rfdetr/deimv2 are bubble detectors (lettering recall <0.19). Low-tier pair: ogkalu + LGLayout ~1.4 s / ~600 MB M52.
 
+## WSA tier run (2026-12-30; WSA Android 13 x86_64, 6 GB, no root; host Ultra 9 = high-end proxy, not a phone CPU)
+- Engine + ORT AAR 1.31.1 build and run for x86_64-linux-android (report .references/reports/wsa.md).
+- lite-4g PASS: 15 pages x2, 0 failures, 1.49-1.57 s/page, peak RSS 2.0 GB.
+- mobile-8g FAIL at 6 GB: sparse page 5.6 s but 4.5 GB RSS; dense page 600 s at 5.1 GB RSS (memory thrash: CPU mask head
+  51 s, OCR 430 s). E5's 3.2 GB WS understates Android RSS (4.5-5.1 GB). Auto-pick floor (2500 MiB free) would choose
+  mobile-8g on this device and fail.
+- Tachi debug x86_64 installed on WSA with the owner's restored autobackup (585 manga).
+
 ## Scratch clones
 `./.research/`: `koharu`, `Yakuyomi` (with `mihon` remote), `yakuyomi-engine`.
