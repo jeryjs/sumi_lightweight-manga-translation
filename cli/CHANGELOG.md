@@ -9,10 +9,13 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - `sumi serve` also takes its address from the `HOST` / `PORT` environment variables and `[serve]` in `sumi.toml` (`--host` / `--port` still win) and prints the address it bound and where it came from. A bad `HOST` / `PORT` is a clear error.
 
 ### Changed
+- `sumi serve` now runs the Sumi protocol v1 server (bearer token, default `0.0.0.0:5031`, flags in `sumi serve --help`); the separate `sumi-server` executable is gone. `--tier auto|gpu-8g|gpu-4g|cpu-16g|mobile-8g|lite-4g` picks the model set.
+- Downloads use rustls on Linux (no OpenSSL needed); Windows keeps the system TLS stack.
 - `sumi` runs on sumi-engine (one pipeline for the CLI, TUI, `serve` and `doctor`): Koharu layout-highres detection + glyph masks, charspot OCR (Japanese) / PaddleOCR (Chinese), LaMa picked by free VRAM (whole page, or int8 when VRAM is tight). Pages are pipelined one ahead and carry the previous page's text as translation context. On the 15-page sample corpus: 0 failures (0.6.1: 12 pages out of GPU memory), median 1.6 s/page.
 - `sumi doctor`, the Models dialog and `sumi download-models` list the engine's models (layout-highres, ocr-charspot-base/small, inpaint-lama, inpaint-lama-int8) plus translate, zh-ocr and zh-translate, with what each is needed for.
 
 ### Removed
+- The old unauthenticated `sumi serve` API (`127.0.0.1:7878`, `POST /v1/translate`, `--threads`); use the protocol v1 server.
 - The old 0.6 pipeline and its models (RT-DETR detector, manga-ocr, Moji Detect, Baberu OCR, old Koharu layout): about 520 MB of models no longer used; delete `models/{detector,ocr-manga,moji-detect,baberu-ocr,koharu-layout}` to reclaim the space. Chinese OCR (PaddleOCR) now loads inside sumi-engine.
 - `--conf`, `--min-ocr-conf`, `--sfx-conf`, `--no-layout-mask` and the TUI threshold / glyph-mask controls: the engine's models have no such knobs.
 

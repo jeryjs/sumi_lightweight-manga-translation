@@ -41,6 +41,7 @@ fn fetch_bytes(
 ) -> Result<Vec<u8>, (&'static str, String)> {
     let timeout = Duration::from_secs_f64(st.settings.fetch_timeout_secs.max(0.05));
     let config = ureq::Agent::config_builder()
+        .tls_config(sumi_runtime::http::tls_config())
         .timeout_global(Some(timeout))
         .http_status_as_error(false)
         .max_redirects(5)

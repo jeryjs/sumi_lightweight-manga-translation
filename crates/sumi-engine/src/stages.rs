@@ -351,7 +351,7 @@ impl Engine {
         eprintln!("tier: {} ({tier_reason})", tier.as_str());
         let rt = Runtime::init(&cfg.runtime)?;
         let files: Vec<PathBuf> = cfg.detect_files(tier).into_iter().map(|(_, p)| p).collect();
-        let detect: Box<dyn Detect> = if tier == Tier::Lite {
+        let detect: Box<dyn Detect> = if tier == Tier::Lite4 {
             Box::new(
                 LiteDetector::load(
                     &rt,

@@ -1,7 +1,6 @@
-//! `sumi` CLI library: config, the sumi-engine front-end (`engine`), the model catalog and
-//! `sumi serve`. The pipeline itself lives in sumi-engine (D17/D23).
+//! `sumi` CLI library: config, the sumi-engine front-end (`engine`), the model catalog. `sumi serve`
+//! runs the sumi-server library (D35). The pipeline itself lives in sumi-engine (D17/D23).
 
 pub mod config;
 pub mod engine;
 pub mod models;
-pub mod server;

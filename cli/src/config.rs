@@ -119,7 +119,7 @@ pub struct Runtime {
     pub verbose: bool,
     /// CPU threads per model session; 0 = built-in per-stage defaults (4-8)
     pub threads: usize,
-    /// Model tier (D33): auto | gpu-8g | gpu-4g | cpu-16g | phone | lite (`--tier` overrides).
+    /// Model tier (D33): auto | gpu-8g | gpu-4g | cpu-16g | mobile-8g | lite-4g (`--tier` overrides).
     pub tier: String,
 }
 

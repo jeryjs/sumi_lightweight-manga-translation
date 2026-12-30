@@ -125,7 +125,7 @@ impl App {
             started: None,
             finished: false,
             server: None,
-            serve_port: 7878,
+            serve_port: sumi_server::DEFAULT_PORT,
             quit: false,
             models: Vec::new(),
             ort: None,
@@ -348,21 +348,18 @@ impl App {
             return;
         };
         let mut cmd = Command::new(exe);
+        // protocol v1 server (D35); casing and SFX are per-job options in the protocol
         cmd.args([
             "serve",
             "--port",
             &self.serve_port.to_string(),
-            "--device",
-            DEVICES[self.device],
             "--backend",
             BACKENDS[self.backend],
+            "--source-lang",
+            self.opts.lang.as_str(),
         ]);
-        cmd.args(["--lang", self.opts.lang.as_str()]);
-        if !self.opts.sfx {
-            cmd.arg("--no-sfx");
-        }
-        if !self.opts.uppercase {
-            cmd.arg("--no-uppercase");
+        if DEVICES[self.device] == "cpu" {
+            cmd.arg("--no-gpu");
         }
         match cmd
             .stdin(Stdio::null())

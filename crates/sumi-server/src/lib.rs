@@ -2,7 +2,8 @@
 //!
 //! - `Settings` is the protocol-facing config published in `/v1/info`; `ServerConfig` adds the
 //!   engine configuration.
-//! - Library entry points: [`serve`] (bind + run) and [`router`] (axum router for embedding/tests).
+//! - Library entry points: [`launch::run`] (`sumi serve`: flags -> config -> [`serve`]), [`serve`]
+//!   (bind + run) and [`router`] (axum router for embedding/tests).
 
 mod blob;
 mod config;
@@ -11,6 +12,7 @@ mod fetch;
 mod hooks;
 mod http;
 mod identity;
+pub mod launch;
 mod protocol;
 mod runner;
 mod state;
@@ -18,8 +20,7 @@ mod state;
 use std::sync::Arc;
 
 pub use config::{
-    ConfigFile, ContextConfig, DEFAULT_HOST, DEFAULT_PORT, Defaults, PROTOCOL, ServerConfig,
-    Settings,
+    ContextConfig, DEFAULT_HOST, DEFAULT_PORT, Defaults, PROTOCOL, ServerConfig, Settings,
 };
 pub use hooks::TestHooks;
 pub use http::router;

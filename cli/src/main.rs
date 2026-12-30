@@ -2,7 +2,7 @@
 //!   sumi [tui] [INPUT...]          interactive mouse TUI
 //!   sumi config                    edit sumi.toml in a TUI
 //!   sumi [--config FILE] [-v] INPUT... [-o OUTDIR] [PIPELINE FLAGS]
-//!   sumi serve [--host 127.0.0.1] [--port 7878] [--threads 4] [PIPELINE FLAGS]
+//!   sumi serve [SERVER FLAGS]          protocol v1 server (sumi-server library; `sumi serve --help`)
 //!   sumi download-models [KEY...]
 //!
 //! PIPELINE FLAGS: --backend local|openai, --lang ja|zh, --device auto|cuda|cpu,
@@ -21,7 +21,6 @@ use clap::{Args, Parser, Subcommand};
 use sumi::config::{self, Config};
 use sumi::engine::{BatchEvent, EngineHost, PageInfo, PipelineOptions, default_out_dir};
 use sumi::models;
-use sumi::server::{self, ServeOptions};
 use sumi_runtime::runtime::{DevicePref, project_root};
 
 mod tui;
@@ -82,33 +81,19 @@ enum Command {
     Config,
     /// Show detected hardware, the defaults picked for it, and model/runtime status
     Doctor,
-    /// Serve the pipeline over a local HTTP API (models load once)
-    Serve(ServeArgs),
+    /// Run the Sumi protocol v1 server (bearer token; flags: `sumi serve --help`)
+    #[command(disable_help_flag = true)]
+    Serve {
+        /// server flags, parsed by the sumi-server library
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Download the free ONNX model stack from Hugging Face into `models/`
     DownloadModels {
         /// only fetch these models: layout-highres, ocr-charspot-base, ocr-charspot-small,
         /// inpaint-lama, inpaint-lama-int8, translate, zh-ocr, zh-translate (default: all used)
         keys: Vec<String>,
     },
-}
-
-#[derive(Args, Debug)]
-struct ServeArgs {
-    /// address to bind, e.g. 0.0.0.0 to expose on the network (no auth: trusted networks only)
-    /// (default: env HOST, else `[serve].host` from sumi.toml, else 127.0.0.1)
-    #[arg(long)]
-    host: Option<String>,
-
-    /// port to listen on (default: env PORT, else `[serve].port` from sumi.toml, else 7878)
-    #[arg(long, short = 'p')]
-    port: Option<u16>,
-
-    /// HTTP worker threads (pages still run one at a time)
-    #[arg(long, default_value_t = 4)]
-    threads: usize,
-
-    #[command(flatten)]
-    pipe: PipelineArgs,
 }
 
 /// Pipeline flags shared by the batch run and `serve`.
@@ -129,9 +114,9 @@ struct PipelineArgs {
     #[arg(long, value_parser = ["auto", "cuda", "cpu"])]
     device: Option<String>,
 
-    /// model tier (D33): auto (picked from free VRAM/RAM), gpu-8g, gpu-4g, cpu-16g, phone, lite
+    /// model tier (D33): auto (picked from free VRAM/RAM), gpu-8g, gpu-4g, cpu-16g, mobile-8g, lite-4g
     /// (default: `[runtime].tier` from sumi.toml, else auto)
-    #[arg(long, value_parser = ["auto", "gpu-8g", "gpu-4g", "cpu-16g", "phone", "lite"])]
+    #[arg(long, value_parser = ["auto", "gpu-8g", "gpu-4g", "cpu-16g", "mobile-8g", "lite-4g"])]
     tier: Option<String>,
 
     /// disable SFX (onomatopoeia) translation and lettering
@@ -231,30 +216,20 @@ fn run() -> Result<()> {
             };
             return models::download_models(&keys, &opts);
         }
-        Some(Command::Serve(s)) => {
-            // bind first, so a bad HOST / PORT fails before the models load
+        Some(Command::Serve { args }) => {
             let label = config::config_path(cli.config.as_deref())
                 .display()
                 .to_string();
-            let listen = sumi_runtime::bind::resolve(
-                &sumi_runtime::bind::Layer {
-                    host: s.host,
-                    port: s.port,
-                },
-                sumi_runtime::bind::process_env,
-                Some((label.as_str(), &cfg.serve.layer())),
-                server::DEFAULT_HOST,
-                server::DEFAULT_PORT,
-            )?;
-            eprintln!("sumi serve bind: {listen}");
-            let (opts, pref) = s.pipe.resolve(cfg)?;
-            let pipeline = load(&opts, pref)?;
-            let so = ServeOptions {
-                host: listen.host,
-                port: listen.port,
-                threads: s.threads,
+            let host = sumi_server::launch::Host {
+                root: config::project_root(),
+                models_dir: config::models_dir(),
+                runtime: sumi::engine::runtime_config(cfg.runtime.device != "cpu"),
+                translate: config::translate_settings(),
+                config: Some((label, cfg.serve.layer())),
+                tier: sumi_engine::Tier::parse(&cfg.runtime.tier).map_err(anyhow::Error::msg)?,
+                gpu: cfg.runtime.device != "cpu",
             };
-            return server::serve(pipeline, opts, &so);
+            return sumi_server::launch::run(args, &host);
         }
         Some(Command::Tui { inputs, out, pipe }) => {
             let (opts, pref) = pipe.resolve(cfg)?;

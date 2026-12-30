@@ -10,4 +10,9 @@ license = "MIT"
 anyhow = "1"
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "cuda", "preload-dylibs", "api-31"] }
 serde_json = "1"
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
+
+[target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
+ureq = { version = "3", default-features = false, features = ["rustls"] }

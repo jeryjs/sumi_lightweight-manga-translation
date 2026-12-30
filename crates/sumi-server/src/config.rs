@@ -1,11 +1,9 @@
 //! Server settings (protocol config published in /v1/info) and the engine config wrapper.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use anyhow::Context as _;
 use sumi_engine::EngineConfig;
-use sumi_runtime::bind::Layer;
 
 use crate::hooks::TestHooks;
 
@@ -100,7 +98,7 @@ impl Default for Settings {
         Self {
             host: DEFAULT_HOST.into(),
             port: DEFAULT_PORT,
-            // empty = `sumi-server` generates (and persists) a `sumi-<random>` token at start
+            // empty = `sumi serve` generates (and persists) a `sumi-<random>` token at start
             token: String::new(),
             device: "cuda".into(),
             server_name: concat!("sumi-server ", env!("CARGO_PKG_VERSION")).into(),
@@ -150,62 +148,18 @@ pub struct ServerConfig {
     pub hooks: TestHooks,
 }
 
-/// `--config FILE` (TOML). Only the bind address so far; unknown keys are rejected. Below flags
-/// and the `HOST` / `PORT` environment in precedence (S1).
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ConfigFile {
-    pub host: Option<String>,
-    pub port: Option<u16>,
-}
-
-impl ConfigFile {
-    pub fn parse(text: &str) -> anyhow::Result<Self> {
-        Ok(toml::from_str(text)?)
-    }
-
-    pub fn load(path: &Path) -> anyhow::Result<Self> {
-        let text = std::fs::read_to_string(path)
-            .with_context(|| format!("read config {}", path.display()))?;
-        Self::parse(&text).with_context(|| format!("in config {}", path.display()))
-    }
-
-    /// The bind layer for [`sumi_runtime::bind::resolve`].
-    pub fn layer(&self) -> Layer {
-        Layer {
-            host: self.host.clone(),
-            port: self.port,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sumi_runtime::bind::{Source, resolve};
-
-    #[test]
-    fn config_file_parses_bind_and_rejects_unknown_keys() {
-        let c = ConfigFile::parse("host = \"127.0.0.1\"\nport = 6000\n").unwrap();
-        assert_eq!(
-            c.layer(),
-            Layer {
-                host: Some("127.0.0.1".into()),
-                port: Some(6000)
-            }
-        );
-        assert_eq!(ConfigFile::parse("").unwrap().layer(), Layer::default());
-        assert!(ConfigFile::parse("token = \"x\"").is_err());
-        assert!(ConfigFile::parse("port = 70000").is_err());
-        assert!(ConfigFile::parse("port = \"5031\"").is_err());
-    }
+    use sumi_runtime::bind::{Layer, Source, resolve};
 
     #[test]
     fn server_bind_precedence() {
         assert_eq!(Settings::default().host, DEFAULT_HOST);
-        let file = ConfigFile::parse("host = \"10.0.0.2\"\nport = 6000")
-            .unwrap()
-            .layer();
+        let file = Layer {
+            host: Some("10.0.0.2".into()),
+            port: Some(6000),
+        };
         let none = |_: &str| None::<String>;
         let env = |k: &str| (k == "PORT").then(|| "7000".to_string());
         let b = resolve(&Layer::default(), none, None, DEFAULT_HOST, DEFAULT_PORT).unwrap();

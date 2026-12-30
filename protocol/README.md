@@ -52,15 +52,15 @@ optimistic POST / HEAD-less PUT, connection-reuse guidance. See PROTOCOL.md.
 ## Running against the real server
 
 ```
-cargo build --release --locked -p sumi-server
-python protocol/tests/test_protocol.py --target target/release/sumi-server.exe
+cargo build --release --locked -p manga-translate
+python protocol/tests/test_protocol.py --target target/release/sumi.exe --target-args serve
 ```
 
 Bind address (S1): host and port each come from `--host` / `--port`, else env `HOST` / `PORT`, else
-`--config FILE` (TOML `host` / `port`), else `0.0.0.0:5031`. The server prints the result and its source to
-stderr at start (`sumi-server bind: 0.0.0.0:5031 (host: default, port: env PORT)`); an invalid `HOST` / `PORT`
+`[serve]` in `sumi.toml` (`host` / `port`; `sumi --config FILE serve` picks another file), else `0.0.0.0:5031`. The server prints the result and its source to
+stderr at start (`sumi serve bind: 0.0.0.0:5031 (host: default, port: env PORT)`); an invalid `HOST` / `PORT`
 aborts with an error naming the variable. On a wildcard bind `LISTENING` prints the loopback URL
 (`http://127.0.0.1:PORT`) so harnesses can connect. The harness passes `--port 0`, so only `HOST` can reach it.
 
-`--target-args "..."` passes extra server flags. Fault-injection tests start the server with `--test-hooks` (test-only;
+`--target-args "..."` passes the subcommand and extra server flags (`serve` is required for sumi.exe). Fault-injection tests start the server with `--test-hooks` (test-only;
 any hook flag without it is refused). Run on an idle GPU.

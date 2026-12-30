@@ -1,4 +1,4 @@
-//! D33 "phone / 4 GB fast" detector: ogkalu comic-text-and-bubble-detector v4-s int8 (text
+//! D34 lite-4g detector: ogkalu comic-text-and-bubble-detector v4-s int8 (text
 //! boxes), LGLayout (bubbles with instance masks, panels) and LGTextMask (per-box glyph masks),
 //! with an ink-threshold fallback where LGTextMask clearly fails (SFX, logos, barcodes, thick
 //! glyphs; X2b). Feeds Koharu's own `layout_from`, so the rest of the pipeline is unchanged.

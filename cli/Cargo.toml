@@ -24,8 +24,8 @@ toml = "1"
 sumi-engine = { path = "../crates/sumi-engine" }
 sumi-text = { path = "../crates/sumi-text" }
 sumi-runtime = { path = "../crates/sumi-runtime" }
+sumi-server = { path = "../crates/sumi-server" }
 sumi-translate = { path = "../crates/sumi-translate" }
-tiny_http = "0.12"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm", "layout-cache"] }
 crossterm = { version = "0.29", default-features = false, features = ["events", "windows", "bracketed-paste"] }
 rfd = "0.15"

@@ -14,28 +14,34 @@ pub enum Tier {
     Gpu4,
     /// CPU/NPU 16 GB: own h1272 re-export, full head (chunking raises CPU RAM, X2)
     Cpu16,
-    /// phone quality: own h1032 re-export, chunked head (8)
-    Phone,
-    /// phone / 4 GB fast: ogkalu v4-s int8 + LGLayout + LGTextMask (+ ink fallback)
-    Lite,
+    /// mobile-8g (D34): own h1032 re-export, chunked head (8)
+    Mobile8,
+    /// lite-4g (D34): ogkalu v4-s int8 + LGLayout + LGTextMask (+ ink fallback)
+    Lite4,
 }
 
 /// Auto-pick floors in MiB of *free* memory at load (provisional; E4 budgets refine them).
 pub const GPU8_VRAM: u64 = 7000;
 pub const GPU4_VRAM: u64 = 3000;
 pub const CPU16_RAM: u64 = 6000;
-pub const PHONE_RAM: u64 = 2500;
+pub const MOBILE8_RAM: u64 = 2500;
 
 impl Tier {
-    pub const ALL: [Tier; 5] = [Tier::Gpu8, Tier::Gpu4, Tier::Cpu16, Tier::Phone, Tier::Lite];
+    pub const ALL: [Tier; 5] = [
+        Tier::Gpu8,
+        Tier::Gpu4,
+        Tier::Cpu16,
+        Tier::Mobile8,
+        Tier::Lite4,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Tier::Gpu8 => "gpu-8g",
             Tier::Gpu4 => "gpu-4g",
             Tier::Cpu16 => "cpu-16g",
-            Tier::Phone => "phone",
-            Tier::Lite => "lite",
+            Tier::Mobile8 => "mobile-8g",
+            Tier::Lite4 => "lite-4g",
         }
     }
 
@@ -49,7 +55,7 @@ impl Tier {
             .find(|t| t.as_str() == s)
             .map(Some)
             .ok_or_else(|| {
-                format!("unknown tier {s:?} (auto, gpu-8g, gpu-4g, cpu-16g, phone, lite)")
+                format!("unknown tier {s:?} (auto, gpu-8g, gpu-4g, cpu-16g, mobile-8g, lite-4g)")
             })
     }
 
@@ -58,8 +64,8 @@ impl Tier {
         match self {
             Tier::Gpu8 | Tier::Gpu4 => crate::layout::RES,
             Tier::Cpu16 => 1272,
-            Tier::Phone => 1032,
-            Tier::Lite => 0,
+            Tier::Mobile8 => 1032,
+            Tier::Lite4 => 0,
         }
     }
 
@@ -67,9 +73,9 @@ impl Tier {
     pub fn head_chunk(self) -> usize {
         match self {
             Tier::Gpu4 => 16,
-            Tier::Phone => 8,
+            Tier::Mobile8 => 8,
             // gpu-8g: the full head is fastest and inpaint sets the VRAM peak anyway (E4)
-            Tier::Gpu8 | Tier::Cpu16 | Tier::Lite => 0,
+            Tier::Gpu8 | Tier::Cpu16 | Tier::Lite4 => 0,
         }
     }
 }
@@ -94,12 +100,15 @@ pub fn pick(gpu: bool, free_vram: Option<u64>, free_ram: Option<u64>) -> (Tier, 
             Tier::Cpu16,
             format!("{dev}; free RAM {r} MiB >= {CPU16_RAM}"),
         ),
-        Some(r) if r >= PHONE_RAM => (
-            Tier::Phone,
-            format!("{dev}; free RAM {r} MiB >= {PHONE_RAM}"),
+        Some(r) if r >= MOBILE8_RAM => (
+            Tier::Mobile8,
+            format!("{dev}; free RAM {r} MiB >= {MOBILE8_RAM}"),
         ),
-        Some(r) => (Tier::Lite, format!("{dev}; free RAM {r} MiB < {PHONE_RAM}")),
-        None => (Tier::Phone, format!("{dev}; free RAM unknown")),
+        Some(r) => (
+            Tier::Lite4,
+            format!("{dev}; free RAM {r} MiB < {MOBILE8_RAM}"),
+        ),
+        None => (Tier::Mobile8, format!("{dev}; free RAM unknown")),
     }
 }
 
@@ -186,8 +195,8 @@ impl EngineConfig {
                 ("layout.head", self.layout_head.clone()),
             ],
             Tier::Cpu16 => hres(LAYOUT_H1272.local, 1272),
-            Tier::Phone => hres(LAYOUT_H1032.local, 1032),
-            Tier::Lite => vec![
+            Tier::Mobile8 => hres(LAYOUT_H1032.local, 1032),
+            Tier::Lite4 => vec![
                 (
                     "detect.text",
                     m.join(DETECT_TEXT.local).join(DETECT_TEXT.info.required[0]),
@@ -223,9 +232,9 @@ mod tests {
         assert_eq!(pick(true, Some(3500), Some(20000)).0, Tier::Gpu4);
         assert_eq!(pick(true, Some(1000), Some(20000)).0, Tier::Cpu16);
         assert_eq!(pick(true, None, Some(8000)).0, Tier::Cpu16);
-        assert_eq!(pick(false, Some(12000), Some(4000)).0, Tier::Phone);
-        assert_eq!(pick(false, None, Some(1500)).0, Tier::Lite);
-        assert_eq!(pick(false, None, None).0, Tier::Phone);
+        assert_eq!(pick(false, Some(12000), Some(4000)).0, Tier::Mobile8);
+        assert_eq!(pick(false, None, Some(1500)).0, Tier::Lite4);
+        assert_eq!(pick(false, None, None).0, Tier::Mobile8);
         assert!(pick(true, None, Some(8000)).1.contains("no CUDA GPU"));
     }
 

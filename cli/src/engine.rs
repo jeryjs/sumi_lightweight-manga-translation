@@ -125,12 +125,10 @@ pub fn default_out_dir() -> PathBuf {
     config::project_root().join("outputs")
 }
 
-fn engine_config(opts: &PipelineOptions, pref: DevicePref) -> Result<EngineConfig> {
+/// Runtime config from sumi.toml (`[paths]`, `[runtime]`); shared by the pipeline and `sumi serve`.
+pub fn runtime_config(gpu: bool) -> RuntimeConfig {
     let c = config::get();
-    let root = config::project_root();
-    let models_dir = config::models_dir();
-    let gpu = pref != DevicePref::Cpu;
-    let mut rc = RuntimeConfig::from_root(&root);
+    let mut rc = RuntimeConfig::from_root(&config::project_root());
     if let Some(p) = &c.paths.ort_dylib {
         rc.ort_dylib = p.clone();
     }
@@ -142,6 +140,14 @@ fn engine_config(opts: &PipelineOptions, pref: DevicePref) -> Result<EngineConfi
     }
     rc.cuda = gpu;
     rc.translate_mem_mb = c.runtime.gpu_mem_mb as usize;
+    rc
+}
+
+fn engine_config(opts: &PipelineOptions, pref: DevicePref) -> Result<EngineConfig> {
+    let root = config::project_root();
+    let models_dir = config::models_dir();
+    let gpu = pref != DevicePref::Cpu;
+    let rc = runtime_config(gpu);
     let layout = models_dir.join(sumi_engine::models::LAYOUT.local);
     let inpaint = models_dir.join(sumi_engine::models::INPAINT.local);
     let fallback = models_dir

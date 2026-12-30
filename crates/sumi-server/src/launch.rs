@@ -1,13 +1,33 @@
-//! `sumi-server` binary. Flags mirror the CLI's engine wiring; defaults point at `cli/` models.
+//! `sumi serve` (D35): argument parsing and start-up of the protocol v1 server. The `sumi`
+//! executable is the only host; it passes the raw arguments after `serve` plus the defaults it
+//! owns ([`Host`]: project root, runtime, translator settings, tier and `[serve]` from sumi.toml).
 
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, anyhow, bail};
 use sumi_engine::inpaint::{InpaintKind, InpaintMode};
 use sumi_engine::runtime::RuntimeConfig;
-use sumi_engine::{EngineConfig, MemCaps, TranslateConfig};
+use sumi_engine::{EngineConfig, MemCaps, Tier, TranslateConfig};
 use sumi_runtime::bind::{self, Layer};
-use sumi_server::{ConfigFile, DEFAULT_HOST, DEFAULT_PORT, ServerConfig, Settings, TestHooks};
+
+use crate::{DEFAULT_HOST, DEFAULT_PORT, ServerConfig, Settings, TestHooks};
+
+/// Defaults the host application owns; every one can be overridden by a flag.
+#[derive(Debug, Clone)]
+pub struct Host {
+    /// folder with runtime/ and assets/ (`--root` overrides)
+    pub root: PathBuf,
+    /// folder with the model sub-folders
+    pub models_dir: PathBuf,
+    pub runtime: RuntimeConfig,
+    pub translate: sumi_translate::TranslateSettings,
+    /// (label, bind layer) of the host's config file, below flags and env (S1)
+    pub config: Option<(String, Layer)>,
+    /// None = auto-pick at load (`--tier` overrides)
+    pub tier: Option<Tier>,
+    /// try CUDA (`--no-gpu` turns it off)
+    pub gpu: bool,
+}
 
 /// The token in `DATA_DIR/token`, or a new `sumi-<32 hex>` one written there (D29).
 fn generated_token(data_dir: &std::path::Path) -> Result<String> {
@@ -30,26 +50,25 @@ fn generated_token(data_dir: &std::path::Path) -> Result<String> {
 }
 
 const USAGE: &str = "\
-sumi-server — Sumi protocol v1 HTTP server
+sumi serve — Sumi protocol v1 HTTP server
 
 USAGE:
-  sumi-server [OPTIONS]
+  sumi [--config FILE] serve [OPTIONS]
 
 Options:
   --host HOST              bind address (default 0.0.0.0 = all interfaces; env HOST)
   --port PORT              bind port (default 5031; 0 = free port; env PORT)
-  --config FILE            TOML file with host / port (below flags and env)
   --token TOKEN            bearer token (default: a generated sumi-<random> token, saved as
                            DATA_DIR/token and reused on later starts; printed at start)
   --token-file PATH        read the bearer token from a file (overrides --token)
   --data-dir DIR           spool/cache directory (default sumi-server-data)
-  --root DIR               cli dir with models/, runtime/, assets/ (default cli)
+  --root DIR               dir with models/, runtime/, assets/ (default: the sumi project root)
   --layout-dir DIR         layout model dir (default ROOT/models/layout-highres)
   --ocr-dir DIR            OCR model dir (default by --source-lang: zh ROOT/models/ocr-paddle-zh,
                            else ROOT/models/ocr-charspot-base, or -small if only it is installed)
   --inpaint FILE           LaMa ONNX (default ROOT/models/inpaint-lama/lama-manga-dynamic.onnx)
   --inpaint-fallback FILE  int8 Liiesl fallback (default ROOT/models/inpaint-lama-int8/*.onnx if present)
-  --tier TIER              model tier: auto|gpu-8g|gpu-4g|cpu-16g|phone|lite (default auto =
+  --tier TIER              model tier: auto|gpu-8g|gpu-4g|cpu-16g|mobile-8g|lite-4g (default auto =
                            picked from free VRAM/RAM at start, D33; logged with the reason)
   --inpaint-mode MODE      auto|whole|buckets|windows (default auto)
   --inpaint-kind KIND      ogkalu|liiesl (default ogkalu)
@@ -79,15 +98,15 @@ Options:
   --help                   show this help
 
 Bind address: host and port each come from --host / --port, else env HOST / PORT,
-else --config FILE, else 0.0.0.0:5031. The result and its source go to stderr at start.
+else [serve] in sumi.toml, else 0.0.0.0:5031. The result and its source go to stderr at start.
 ";
 
-fn main() -> Result<()> {
-    let mut args = std::env::args().skip(1);
+/// Parse `args` (everything after `sumi serve`) and serve until Ctrl-C.
+pub fn run(args: impl IntoIterator<Item = String>, host: &Host) -> Result<()> {
+    let mut args = args.into_iter();
     let mut settings = Settings::default();
     let mut token_file: Option<PathBuf> = None;
-    let (mut flag_host, mut flag_port, mut config_file) =
-        (None::<String>, None::<u16>, None::<PathBuf>);
+    let (mut flag_host, mut flag_port) = (None::<String>, None::<u16>);
     let (mut root, mut layout_dir, mut ocr_dir, mut inpaint, mut inpaint_fallback) = (
         None::<PathBuf>,
         None::<PathBuf>,
@@ -97,8 +116,8 @@ fn main() -> Result<()> {
     );
     let (mut backend, mut source_lang) = ("local".to_string(), "ja".to_string());
     let (mut mode, mut kind) = (InpaintMode::Auto, InpaintKind::Ogkalu);
-    let mut gpu = true;
-    let mut tier: Option<sumi_engine::Tier> = None;
+    let mut gpu = host.gpu;
+    let mut tier = host.tier;
     let mut warm = true;
     let mut inpaint_mem: usize = MemCaps::default().inpaint;
     let mut translate_mem: Option<usize> = None;
@@ -119,7 +138,6 @@ fn main() -> Result<()> {
                 let v = val("--port")?;
                 flag_port = Some(bind::parse_port(&v).map_err(|e| anyhow!("--port {v:?}: {e}"))?)
             }
-            "--config" => config_file = Some(PathBuf::from(val("--config")?)),
             "--token" => settings.token = val("--token")?,
             "--token-file" => token_file = Some(PathBuf::from(val("--token-file")?)),
             "--data-dir" => settings.data_dir = PathBuf::from(val("--data-dir")?),
@@ -213,23 +231,19 @@ fn main() -> Result<()> {
             hook_flags.join(", ")
         );
     }
-    // S1: host and port each: flag > env HOST / PORT > --config FILE > 0.0.0.0:5031
-    let file = config_file
-        .as_ref()
-        .map(|p| ConfigFile::load(p).map(|c| (p.display().to_string(), c.layer())))
-        .transpose()?;
+    // S1: host and port each: flag > env HOST / PORT > [serve] in sumi.toml > 0.0.0.0:5031
     let listen = bind::resolve(
         &Layer {
             host: flag_host,
             port: flag_port,
         },
         bind::process_env,
-        file.as_ref().map(|(p, l)| (p.as_str(), l)),
+        host.config.as_ref().map(|(p, l)| (p.as_str(), l)),
         DEFAULT_HOST,
         DEFAULT_PORT,
     )?;
     // stderr: stdout's first line stays `LISTENING ...` for harnesses
-    eprintln!("sumi-server bind: {listen}");
+    eprintln!("sumi serve bind: {listen}");
     settings.host = listen.host;
     settings.port = listen.port;
     if let Some(f) = token_file {
@@ -241,19 +255,33 @@ fn main() -> Result<()> {
     if settings.token.is_empty() {
         settings.token = generated_token(&settings.data_dir)?;
         // stderr: stdout's first line stays `LISTENING ...` for harnesses
-        eprintln!("sumi-server token: {}", settings.token);
+        eprintln!("sumi serve token: {}", settings.token);
     }
-    let root = root.unwrap_or_else(|| PathBuf::from("cli"));
-    let layout = layout_dir.unwrap_or_else(|| root.join("models/layout-highres"));
+    // --root replaces every host default derived from the project root
+    let (root, models, runtime_base, translate_base) = match root {
+        Some(r) => {
+            let m = r.join("models");
+            let t = sumi_translate::TranslateSettings {
+                models_dir: m.clone(),
+                ..host.translate.clone()
+            };
+            (r.clone(), m, RuntimeConfig::from_root(&r), t)
+        }
+        None => (
+            host.root.clone(),
+            host.models_dir.clone(),
+            host.runtime.clone(),
+            host.translate.clone(),
+        ),
+    };
+    let layout = layout_dir.unwrap_or_else(|| models.join("layout-highres"));
     // D24 routing: zh -> Paddle, ja -> charspot (small tier if only it is installed)
-    let ocr =
-        ocr_dir.unwrap_or_else(|| sumi_engine::models::ocr_dir(&root.join("models"), &source_lang));
-    let inpaint =
-        inpaint.unwrap_or_else(|| root.join("models/inpaint-lama/lama-manga-dynamic.onnx"));
+    let ocr = ocr_dir.unwrap_or_else(|| sumi_engine::models::ocr_dir(&models, &source_lang));
+    let inpaint = inpaint.unwrap_or_else(|| models.join("inpaint-lama/lama-manga-dynamic.onnx"));
     let fallback = match inpaint_fallback {
         Some(v) => v,
         None => {
-            let p = root.join("models/inpaint-lama-int8/lama-manga_int8.onnx");
+            let p = models.join("inpaint-lama-int8/lama-manga_int8.onnx");
             p.is_file().then_some(p)
         }
     };
@@ -267,8 +295,9 @@ fn main() -> Result<()> {
     settings.device = device.unwrap_or_else(|| if gpu { "cuda".into() } else { "cpu".into() });
 
     let runtime = RuntimeConfig {
-        translate_mem_mb: translate_mem.unwrap_or(RuntimeConfig::from_root(&root).translate_mem_mb),
-        ..RuntimeConfig::from_root(&root)
+        translate_mem_mb: translate_mem.unwrap_or(runtime_base.translate_mem_mb),
+        cuda: gpu,
+        ..runtime_base
     };
     let translate = if backend == "none" {
         None
@@ -276,10 +305,7 @@ fn main() -> Result<()> {
         Some(TranslateConfig {
             backend,
             lang: source_lang,
-            settings: sumi_translate::TranslateSettings {
-                models_dir: root.join("models"),
-                openai: sumi_translate::OpenAiSettings::default(),
-            },
+            settings: translate_base,
         })
     };
     let mut engine = EngineConfig {
@@ -292,7 +318,7 @@ fn main() -> Result<()> {
         layout_main: layout.join("koharu-layout-highres.onnx"),
         layout_head: layout.join("koharu-layout-highres-mask-head-fp16.onnx"),
         tier,
-        models_dir: root.join("models"),
+        models_dir: models,
         ocr_dir: ocr,
         inpaint,
         inpaint_kind: kind,
@@ -305,7 +331,7 @@ fn main() -> Result<()> {
     };
     // D33: resolve once here so the identity (job ids, D27) and /v1/info see the loaded tier
     let (picked, why) = engine.resolve_tier();
-    eprintln!("sumi-server tier: {} ({why})", picked.as_str());
+    eprintln!("sumi serve tier: {} ({why})", picked.as_str());
     engine.tier = Some(picked);
     let mut tiers: Vec<String> = engine
         .installed_tiers()
@@ -318,7 +344,7 @@ fn main() -> Result<()> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    rt.block_on(sumi_server::serve(ServerConfig {
+    rt.block_on(crate::serve(ServerConfig {
         settings,
         engine,
         hooks,

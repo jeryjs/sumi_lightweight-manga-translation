@@ -29,7 +29,7 @@ pub const LAYOUT: ModelSpec = ModelSpec {
     },
 };
 
-/// D33 lite tier: text boxes (ogkalu v4-s int8).
+/// D34 lite-4g tier: text boxes (ogkalu v4-s int8).
 pub const DETECT_TEXT: ModelSpec = ModelSpec {
     key: "detect-ogkalu",
     repo: "ogkalu/comic-text-and-bubble-detector",
@@ -37,12 +37,12 @@ pub const DETECT_TEXT: ModelSpec = ModelSpec {
     allow: &["detector-v4-s_int8.onnx"],
     info: ModelInfo {
         mb: 11,
-        about: "lite tier: text boxes (ogkalu v4-s int8)",
+        about: "lite-4g tier: text boxes (ogkalu v4-s int8)",
         required: &["detector-v4-s_int8.onnx"],
     },
 };
 
-/// D33 lite tier: bubbles (with masks) + panels.
+/// D34 lite-4g tier: bubbles (with masks) + panels.
 pub const LGLAYOUT: ModelSpec = ModelSpec {
     key: "lglayout",
     repo: "neavo/LGLayout-20261229",
@@ -50,12 +50,12 @@ pub const LGLAYOUT: ModelSpec = ModelSpec {
     allow: &["onnx/model.onnx", "config.json"],
     info: ModelInfo {
         mb: 42,
-        about: "lite tier: bubbles + panels (LGLayout)",
+        about: "lite-4g tier: bubbles + panels (LGLayout)",
         required: &["onnx/model.onnx"],
     },
 };
 
-/// D33 lite tier: per-box glyph masks.
+/// D34 lite-4g tier: per-box glyph masks.
 pub const LGTEXTMASK: ModelSpec = ModelSpec {
     key: "lgtextmask",
     repo: "neavo/LGTextMask-20261229",
@@ -63,7 +63,7 @@ pub const LGTEXTMASK: ModelSpec = ModelSpec {
     allow: &["onnx/model.onnx", "config.json"],
     info: ModelInfo {
         mb: 30,
-        about: "lite tier: per-box text masks (LGTextMask)",
+        about: "lite-4g tier: per-box text masks (LGTextMask)",
         required: &["onnx/model.onnx"],
     },
 };

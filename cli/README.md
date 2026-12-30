@@ -69,7 +69,7 @@ sumi INPUT... [-o OUTDIR]          # files or folders (searched recursively)
      [--debug] [--meta] [--json] [--theme NAME] [--config FILE] [-v]
 sumi tui [INPUT...]                # TUI with pages pre-loaded
 sumi config                        # edit sumi.toml
-sumi serve [--host 127.0.0.1] [-p 7878]   # or env HOST / PORT, or [serve] in sumi.toml
+sumi serve [--host 0.0.0.0] [--port 5031] # protocol v1 server; env HOST / PORT, or [serve] in sumi.toml
 sumi download-models [KEY...]
 ```
 
@@ -88,22 +88,20 @@ detect/mask/clean images, `--meta` adds `<name>.json`.
 
 Exit codes: `0` ok, `1` fatal error, `2` bad arguments, `3` some pages failed.
 
-### HTTP API (`sumi serve`)
+### Protocol v1 server (`sumi serve`)
 
-Models load once; pages run one at a time.
+`sumi serve` runs the Sumi protocol v1 server (the API the Tachiyomi connector talks to; spec in
+`protocol/`). Models load once; jobs share one GPU queue. `sumi serve --help` lists every flag
+(`--tier auto|gpu-8g|gpu-4g|cpu-16g|mobile-8g|lite-4g`, `--backend`, `--no-gpu`, `--data-dir`, ...).
 
 Listen address: host and port each come from `--host` / `--port`, else env `HOST` / `PORT`, else
-`[serve]` in `sumi.toml`, else `127.0.0.1:7878`; the result and its source are printed at start
-(`sumi serve bind: 127.0.0.1:7878 (host: default, port: env PORT)`). An invalid `HOST` / `PORT` is an
-error. The API has no auth, so bind beyond loopback only on a trusted network.
-
-- `GET /health`, `GET /v1/info`
-- `POST /v1/translate` with raw image bytes → translated PNG
-  (`?format=json` for metadata; per-request `uppercase`, `sfx`, `layout_mask`, `conf`,
-  `sfx_conf`, `min_ocr_conf`)
+`[serve]` in `sumi.toml`, else `0.0.0.0:5031`; the result and its source are printed at start
+(`sumi serve bind: 0.0.0.0:5031 (host: default, port: env PORT)`). An invalid `HOST` / `PORT` is an
+error. Every request needs `Authorization: Bearer <token>`: `--token` / `--token-file`, else a
+generated `sumi-<random>` token saved in `DATA_DIR/token`, reused on later starts and printed at start.
 
 ```bash
-curl --data-binary @page.jpg localhost:7878/v1/translate -o page-en.png
+curl -H "Authorization: Bearer $TOKEN" localhost:5031/v1/info
 ```
 
 ## Configuration (`sumi.toml`)
@@ -136,8 +134,8 @@ meta = false
 theme = "system"          # system | ai | matcha | sakura | sumi
 
 [serve]
-# host = "127.0.0.1"      # sumi serve; --host and env HOST win
-# port = 7878             # --port and env PORT win
+# host = "0.0.0.0"        # sumi serve; --host and env HOST win
+# port = 5031             # --port and env PORT win
 ```
 
 Only standard env vars are read: `HF_TOKEN`, NVIDIA's `CUDA_PATH`, and `HOST` / `PORT` for `sumi serve`.

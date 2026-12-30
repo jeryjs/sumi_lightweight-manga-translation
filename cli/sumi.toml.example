@@ -37,6 +37,6 @@ meta = false         # also write <stem>.json page metadata       (--meta overri
 theme = "system"     # system (terminal colours) | ai | matcha | sakura | sumi  (--theme, or `t` in the TUI)
 
 [serve]
-# `sumi serve` listen address. Order: --host / --port > env HOST / PORT > here > 127.0.0.1:7878.
-# host = "0.0.0.0"   # all interfaces; the API has no auth, trusted networks only
-# port = 7878
+# `sumi serve` listen address. Order: --host / --port > env HOST / PORT > here > 0.0.0.0:5031.
+# host = "127.0.0.1" # loopback only (default: all interfaces; a bearer token guards the API)
+# port = 5031
