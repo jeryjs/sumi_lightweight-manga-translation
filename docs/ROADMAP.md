@@ -97,6 +97,8 @@
   (2) tier-aware inpaint (Liiesl int8 / hayai-inpaint-nano) so lite/phone fit 4 GB;
   (3) validate auto-pick floors on a 4-8 GB GPU and the X Elite; (4) fresh-run check of scripts/export-tier.py;
   (5) visual inpaint-residue audit per tier (B1 sheets).
+- Done: P9 (Tachi 3e47a625c0): neutral persisted/user-visible names - 70 string keys sumi_* -> translation_*, channel id
+  translation_channel, work name TranslationWorker, 3 user-facing texts; pref keys + folders were already neutral.
 - Later (owner): Language sprint - test es, ko, ru, pt, fr (ExHentai non-H galleries + language filters) and implement proper
   support (OCR routing, fonts, prompts). Not started.
 - Done: P6 (Tachi sumi-translation e8e8ece3da, 86567e9341): background translation queue + worker, download hook via
