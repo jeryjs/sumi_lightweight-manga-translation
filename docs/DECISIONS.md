@@ -215,6 +215,21 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
   lite-4g 11.1 s/page, 1.37 GB. h792 measured: 20.7 s, 1.9 GB, recall 0.901 (not adopted). int8 main graph breaks detection.
 - Android test device: M52 only. WSA is not used (owner ruling, unstable and a poor proxy).
 
+## D37 Model catalogue + selection in the Sumi CLI (owner, 2026-12-30) - implemented as M1
+- Tier = preset and recommendation, not a hard-wired bundle. Models are chosen per stage (detect, mask, OCR, inpaint,
+  translate); anything not overridden follows the preset.
+- Catalogue file `model-catalog.toml`, shipped with each release and attached as a release asset. "Refresh model list"
+  replaces the local copy with the one from the latest release. Per model: id, name, stage, description, notes (testing),
+  size, measured requirements (RAM/VRAM, budgets per reference device), quality and speed (relative scores that read the
+  same across device specs), tags, tiers[] (one model may serve several tiers), download urls[] (fallback order), hashes.
+- Model selection UI (TUI): Preset first (auto | gpu-8g | gpu-4g | cpu-16g | mobile-8g | lite-4g | manual). Per stage it
+  lists only models safe for the chosen preset and lower, with the recommended one pre-selected; "manual" shows all.
+  Each model shows size, notes, weight, quality and speed. Below the list: estimated total resource use and notes for the
+  current combination. Confirm -> the existing download dialog for whatever is missing.
+- Translation stage also accepts an OpenAI-compatible endpoint (url, model, key) as a choice next to local models.
+- Config: [models] in sumi.toml holds preset + per-stage overrides. Engine identity (D27) and /v1/info report the
+  resolved set. The catalogue replaces per-tier code paths; adding a model = a catalogue entry.
+
 ## D36 Translation is the layer, Sumi is one backend (owner, 2026-12-30) - supersedes D31 REVISED for code names
 - In TachiyomiSY, all code of the connector layer uses neutral Translation* naming (classes, files, functions, internal ids,
   logcat tags, resource section comments).
