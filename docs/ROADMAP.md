@@ -148,7 +148,7 @@
   redesign) -> owner approves plan -> U1.. implementation. H2 Hugging Face draft for h792/h1032/h1272 (owner submits).
 - Approved (D40), in order: U1 logging -> U2 shell -> U3 Logs tab + U4 Requests (TUI-started API only) and S2 themed
   pm2-friendly `sumi serve` console (parallel) -> U5 Status -> U6 Translator overlay -> U7 mouse polish + visual pass.
-  Running: U1.
+  Done: U1 (01cab88, 3f5ea95, bf065cf). Running: U2.
 - Done: H2 layout re-exports hosted at huggingface.co/jeryjs/koharu-layout-highres-sumi-onnx; catalogue urls added.
   Follow-up: re-host h1032/h1272 from the pinned toolchain to drop the LEGACY_MAIN exception in export-tier.py.
 - Later (owner): Language sprint - test es, ko, ru, pt, fr (ExHentai non-H galleries + language filters) and implement proper

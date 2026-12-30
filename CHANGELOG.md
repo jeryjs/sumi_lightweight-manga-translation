@@ -31,6 +31,8 @@ A rewrite: sumi now runs on its own engine built around Koharu's models, and add
 - The lighter layout models for phones and CPU-only machines download directly from Hugging Face.
 - Small inpaint model (hayai-inpaint-nano) for phones and low-RAM machines.
 - SFX lexicon: えー -> EHH.
+- Log levels: `[log] level` in `sumi.toml` (error, warn, info, debug, trace, or per module), `-q` / `-v` / `-vv`, and
+  `SUMI_LOG` / `RUST_LOG`. Logs always go to `data/logs/sumi.log` (rotated, 2 x 10 MB).
 
 ### Changed
 - One pipeline for the CLI, TUI, `serve` and `doctor`, built on Koharu's models and image code:
@@ -49,6 +51,8 @@ A rewrite: sumi now runs on its own engine built around Koharu's models, and add
 - OpenAI-compatible translators: structured JSON output, a tolerant reply parser and one retry. A bad reply now
   leaves that page's lines untranslated instead of failing the page.
 - Model choice moved from `[runtime].tier` to `[models]` (preset plus per-stage overrides).
+- `[runtime] verbose` is replaced by `[log] level` (old files still load, with a warning).
+- `sumi serve --quiet` now means errors only.
 - `--lang` / `[translate].source` default to `auto` instead of Japanese.
 - Downloads use the system TLS on Windows and macOS and rustls elsewhere; no OpenSSL needed. sumi's engine and
   server now build for Android.
@@ -60,6 +64,7 @@ A rewrite: sumi now runs on its own engine built around Koharu's models, and add
 - "unable to find any user-specified roots" TLS error with OpenAI-compatible endpoints on Windows.
 - If CUDA fails to load, sumi now says so instead of quietly running on the CPU.
 - Signs, ISBNs and other Latin text are no longer covered with garbled lettering.
+- Warnings and native ONNX Runtime/CUDA output no longer break the TUI screen; they go to the log instead.
 
 ### Removed
 - The old unauthenticated server (`127.0.0.1:7878`, `POST /v1/translate`, `--threads`) and the separate
