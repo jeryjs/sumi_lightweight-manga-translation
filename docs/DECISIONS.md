@@ -414,3 +414,12 @@ and reader/settings strings say "translation". Code markers stay `// Sumi -->`.
 - Joined balloons (stacked/offset lobes) stay separate units, each lettered inside its own Koharu room.
 - Glyph-sized ink the layout missed inside a bubble is added to the erase mask of the nearest text being erased.
 - No artificial delays anywhere: patches stream as soon as each unit finishes; client fades (ImageSwap.SWAP_FADE_MS / PATCH_FADE_MS) only smooth the swap.
+
+## D42 Keep the name "Sumi" despite mangasumi.com (owner, 2026-12-31)
+- Found 2026-12-31: mangasumi.com (Rainverse LLC) ships a commercial cloud manga translator called "Sumi" (iOS/iPad/Mac,
+  Android since 2026-12-25, browser extensions, web; paid credits, Gemini/Grok/Qwen via OpenRouter). Details in RESEARCH.md.
+- Owner decision: keep "Sumi". No rename sweep.
+- Lesson: the earlier "name is unused" claim was never verified. Name, trademark and store checks must be run and
+  recorded with links before being stated.
+- Consequences: say "self-hosted" / "local" next to the name where people could confuse the two (README, release
+  notes). Re-check if the project is ever published to an app store or crates.io under this name.

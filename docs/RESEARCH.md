@@ -331,3 +331,15 @@ Follow-ups: lock OCR policy (charspot-base default vs Hayai dialogue), drop font
 
 ## Scratch clones
 `./.research/`: `koharu`, `Yakuyomi` (with `mihon` remote), `yakuyomi-engine`.
+
+## Name clash: mangasumi.com "Sumi" (checked 2026-12-31, web search)
+- Commercial, closed, cloud-only (no self-hosting), so it's outside the prior-art list; recorded for naming only.
+- Product: translates the page open in the user's browser or in-app browser, erases the original text and re-letters it in
+  place; JA/KO/ZH source, 34-134 target languages; offline pack only on iOS (4 GB+ RAM).
+- Backend: page image -> Cloudflare relay -> OpenRouter VLM (Gemini; Grok/Qwen fallback). Credits: 1 page = 1 credit.
+- Reach (store pages): Android 1K+ installs (listing published 2026-12-25); iOS 10 ratings, 3.6. Self-reported: 200K+
+  pages, 50K+/week, 400+ sites tested.
+- Sources: https://mangasumi.com/ , https://mangasumi.com/faq , https://mangasumi.com/privacy ,
+  https://play.google.com/store/apps/details?id=com.mangasumi.app ,
+  https://apps.apple.com/us/app/sumi-ai-manga-translator/id6774242495
+- Quality vs ours: not measured. Possible B1 comparison on a few free pages.
