@@ -273,4 +273,4 @@
 - C1 run (claude-auto): instructions, capabilities, reasoning, persisted step-downs, page-image option (server, TUI, Tachi).
 - P11 run (claude-auto): pairing QR (serve/TUI + PNG), Tachi scan, quick guide, Advanced switch, plain wording.
 - AG1 (research): agent-use audit of every command, install-by-prompt design, task split.
-- Open: switch the guide link to the github.io site when it exists. C2 A/B measurement: owner decides.
+- Open: switch the guide link to the github.io site when it exists. C2 A/B approved (owner, 2026-12-31): run after C1 lands, on the real page-image option; design in .references/reports/cr.md Q6 (current page only, 1024 px; Gemma/Pepe for volume, flash-lite lightly).
