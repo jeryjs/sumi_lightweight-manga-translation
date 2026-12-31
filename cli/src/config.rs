@@ -459,11 +459,22 @@ fn bootstrap_root() -> PathBuf {
         .and_then(|e| e.parent().map(Path::to_path_buf));
     if let Some(dir) = &exe_dir {
         let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let in_target = dir
-            .ancestors()
-            .any(|a| a.file_name().is_some_and(|n| n == "target"));
-        // dev build: target/ sits in the crate or (workspace layout) in its parent
-        let built_here = dir.starts_with(crate_dir)
+        // CARGO_TARGET_DIR at build time (relative = against the workspace root)
+        let custom_target = option_env!("CARGO_TARGET_DIR").map(|t| {
+            let t = Path::new(t);
+            match crate_dir.parent() {
+                Some(ws) if t.is_relative() => ws.join(t),
+                _ => t.to_path_buf(),
+            }
+        });
+        let in_custom = custom_target.as_ref().is_some_and(|t| dir.starts_with(t));
+        let in_target = in_custom
+            || dir
+                .ancestors()
+                .any(|a| a.file_name().is_some_and(|n| n == "target"));
+        // dev build: target/ sits in the crate, (workspace layout) in its parent, or CARGO_TARGET_DIR
+        let built_here = in_custom
+            || dir.starts_with(crate_dir)
             || crate_dir
                 .parent()
                 .is_some_and(|ws| dir.starts_with(ws.join("target")));
