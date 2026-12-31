@@ -254,16 +254,7 @@ fn run() -> Result<()> {
             let label = config::config_path(cli.config.as_deref())
                 .display()
                 .to_string();
-            let host = sumi_server::launch::Host {
-                root: config::project_root(),
-                models_dir: config::models_dir(),
-                runtime: sumi::engine::runtime_config(cfg.runtime.device != "cpu"),
-                translate: config::translate_settings(),
-                config: Some((label, cfg.serve.layer())),
-                tier: models::preset_tier(&cfg.models.preset)?,
-                overrides: cfg.models.overrides(),
-                gpu: cfg.runtime.device != "cpu",
-            };
+            let host = sumi::engine::serve_host(label)?;
             return sumi_server::launch::run(args, &host);
         }
         Some(Command::Tui { inputs, out, pipe }) => {

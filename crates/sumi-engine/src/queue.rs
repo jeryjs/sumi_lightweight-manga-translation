@@ -1,8 +1,9 @@
 //! Single-owner GPU queue (P0b/P1b saw OOM under parallel load): one worker thread owns
 //! every model session and runs GPU phases strictly one page at a time. Admission control: at
 //! most `capacity` jobs wait; more are refused with [`Busy`] (protocol `busy` + Retry-After).
-//! Stream jobs (someone is watching) run before background jobs; within each class jobs run in
-//! `order` (submit order, or the caller's key via [`GpuQueue::submit_ordered`]).
+//! Stream jobs (someone is watching) run before background jobs, and local jobs (the host's own
+//! pages, [`GpuQueue::submit_local`]) run after both; within each class jobs run in `order`
+//! (submit order, or the caller's key via [`GpuQueue::submit_ordered`]).
 //!
 //! E1: priority is not fixed at submit. [`GpuQueue::promote`] / [`GpuQueue::set_stream`] move a
 //! waiting job between the classes (e.g. an SSE subscriber attached to a background job).
@@ -144,10 +145,30 @@ struct Job {
     events: Sender<Event>,
 }
 
+/// Priority class of a waiting job, in pick order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Class {
+    Stream,
+    Background,
+    Local,
+}
+
+impl Class {
+    fn of(stream: bool) -> Self {
+        if stream {
+            Class::Stream
+        } else {
+            Class::Background
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
     stream: VecDeque<Job>,
     background: VecDeque<Job>,
+    /// the host's own pages (TUI batches while it serves the API): picked after every API job
+    local: VecDeque<Job>,
     /// cancel handles of jobs past the queue (GPU phase, hand-off, post)
     active: HashMap<u64, Cancel>,
     closed: bool,
@@ -155,26 +176,54 @@ struct State {
 
 impl State {
     fn waiting(&self) -> usize {
-        self.stream.len() + self.background.len()
+        self.stream.len() + self.background.len() + self.local.len()
     }
 
-    fn insert(&mut self, job: Job, stream: bool) {
-        let q = if stream {
-            &mut self.stream
-        } else {
-            &mut self.background
-        };
+    fn class(&mut self, c: Class) -> &mut VecDeque<Job> {
+        match c {
+            Class::Stream => &mut self.stream,
+            Class::Background => &mut self.background,
+            Class::Local => &mut self.local,
+        }
+    }
+
+    fn insert(&mut self, job: Job, c: Class) {
+        let q = self.class(c);
         let at = q.partition_point(|j| j.order <= job.order);
         q.insert(at, job);
     }
 
-    /// Remove a waiting job; returns it and whether it was a stream job.
-    fn take(&mut self, id: u64) -> Option<(Job, bool)> {
-        if let Some(i) = self.stream.iter().position(|j| j.input.id == id) {
-            return self.stream.remove(i).map(|j| (j, true));
+    /// Waiting jobs in pick order.
+    fn iter(&self) -> impl Iterator<Item = &Job> {
+        self.stream
+            .iter()
+            .chain(self.background.iter())
+            .chain(self.local.iter())
+    }
+
+    fn iter_mut(&mut self) -> impl Iterator<Item = &mut Job> {
+        self.stream
+            .iter_mut()
+            .chain(self.background.iter_mut())
+            .chain(self.local.iter_mut())
+    }
+
+    fn pop_next(&mut self) -> Option<Job> {
+        self.stream
+            .pop_front()
+            .or_else(|| self.background.pop_front())
+            .or_else(|| self.local.pop_front())
+    }
+
+    /// Remove a waiting job; returns it and its class.
+    fn take(&mut self, id: u64) -> Option<(Job, Class)> {
+        for c in [Class::Stream, Class::Background, Class::Local] {
+            let q = self.class(c);
+            if let Some(i) = q.iter().position(|j| j.input.id == id) {
+                return q.remove(i).map(|j| (j, c));
+            }
         }
-        let i = self.background.iter().position(|j| j.input.id == id)?;
-        self.background.remove(i).map(|j| (j, false))
+        None
     }
 }
 
@@ -265,7 +314,42 @@ impl GpuQueue {
         options: PageOptions,
         stream: bool,
     ) -> Result<(u64, Receiver<Event>), Busy> {
-        self.push(image, options, stream, None)
+        self.push(image, options, Class::of(stream), None)
+    }
+
+    /// Queue a page of the host itself (the TUI's own batch while it serves the API). Local
+    /// jobs run after every stream and background job, so API clients never wait for them.
+    pub fn submit_local(
+        &self,
+        image: RgbImage,
+        options: PageOptions,
+    ) -> Result<(u64, Receiver<Event>), Busy> {
+        self.push(image, options, Class::Local, None)
+    }
+
+    /// Stop taking work: refuse new jobs, drop every waiting job (its event channel closes
+    /// without an event) and stop the running ones at their next check. Dropping the queue
+    /// afterwards joins the workers promptly and frees the models.
+    pub fn close(&self) {
+        let (lock, cv) = &*self.shared;
+        let mut st = lock.lock().expect("queue lock");
+        st.closed = true;
+        let s = &mut *st;
+        let waiting: Vec<Job> = s
+            .stream
+            .drain(..)
+            .chain(s.background.drain(..))
+            .chain(s.local.drain(..))
+            .collect();
+        for j in &waiting {
+            j.input.cancel.cancel();
+        }
+        for c in s.active.values() {
+            c.cancel();
+        }
+        drop(st);
+        cv.notify_all();
+        drop(waiting);
     }
 
     /// Like [`GpuQueue::submit`], but picked by `order` within its class instead of submit
@@ -278,14 +362,14 @@ impl GpuQueue {
         stream: bool,
         order: u64,
     ) -> Result<(u64, Receiver<Event>), Busy> {
-        self.push(image, options, stream, Some(order))
+        self.push(image, options, Class::of(stream), Some(order))
     }
 
     fn push(
         &self,
         image: RgbImage,
         options: PageOptions,
-        stream: bool,
+        class: Class,
         order: Option<u64>,
     ) -> Result<(u64, Receiver<Event>), Busy> {
         let (lock, cv) = &*self.shared;
@@ -308,7 +392,7 @@ impl GpuQueue {
             pre: Prep::Todo,
             events: tx,
         };
-        st.insert(job, stream);
+        st.insert(job, class);
         cv.notify_all();
         Ok((id, rx))
     }
@@ -334,14 +418,19 @@ impl GpuQueue {
     }
 
     /// Move a waiting job to the stream (`true`) or background class, keeping its `order`.
-    /// Returns false if it is not waiting (running, finished or unknown).
+    /// Returns false if it is not waiting (running, finished or unknown) or is a local job.
     pub fn set_stream(&self, id: u64, stream: bool) -> bool {
         let (lock, cv) = &*self.shared;
         let mut st = lock.lock().expect("queue lock");
         match st.take(id) {
+            Some((job, Class::Local)) => {
+                st.insert(job, Class::Local);
+                false
+            }
             Some((job, was)) => {
-                st.insert(job, stream);
-                if was != stream {
+                let c = Class::of(stream);
+                st.insert(job, c);
+                if was != c {
                     cv.notify_all();
                 }
                 true
@@ -358,10 +447,7 @@ impl GpuQueue {
     /// 0-based place of a waiting job in pick order (0 = next); `None` if not waiting.
     pub fn position(&self, id: u64) -> Option<usize> {
         let st = self.shared.0.lock().expect("queue lock");
-        st.stream
-            .iter()
-            .chain(st.background.iter())
-            .position(|j| j.input.id == id)
+        st.iter().position(|j| j.input.id == id)
     }
 }
 
@@ -375,11 +461,8 @@ fn prep_loop(shared: &Shared, prepare: impl Fn(&JobInput) -> AnyPre) {
                 if st.closed {
                     return;
                 }
-                let s = &mut *st;
-                if let Some(j) = s
-                    .stream
+                if let Some(j) = st
                     .iter_mut()
-                    .chain(s.background.iter_mut())
                     .take(AHEAD)
                     .find(|j| matches!(j.pre, Prep::Todo))
                 {
@@ -394,14 +477,8 @@ fn prep_loop(shared: &Shared, prepare: impl Fn(&JobInput) -> AnyPre) {
             recoverable(AssertUnwindSafe(|| prepare(&input)))
         };
         let mut st = lock.lock().expect("queue lock");
-        let s = &mut *st;
         // a job cancelled meanwhile is gone: its preparation is dropped
-        if let Some(j) = s
-            .stream
-            .iter_mut()
-            .chain(s.background.iter_mut())
-            .find(|j| j.input.id == input.id)
-        {
+        if let Some(j) = st.iter_mut().find(|j| j.input.id == input.id) {
             // a panicking prepare is retried inline by the GPU thread, which reports it
             j.pre = p.map_or(Prep::Todo, Prep::Ready);
         }
@@ -422,16 +499,12 @@ fn work<R: Runner>(shared: &Shared, runner: &mut R, post: &SyncSender<PostItem<R
         let job = {
             let mut st = lock.lock().expect("queue lock");
             loop {
-                let front = st.stream.front().or_else(|| st.background.front());
-                match front.map(|j| matches!(j.pre, Prep::Busy)) {
+                let front_busy = st.iter().next().map(|j| matches!(j.pre, Prep::Busy));
+                match front_busy {
                     // being prepared: wait (re-picks if a stream job arrives meanwhile)
                     Some(true) => {}
                     Some(false) => {
-                        let j = st
-                            .stream
-                            .pop_front()
-                            .or_else(|| st.background.pop_front())
-                            .expect("front exists");
+                        let j = st.pop_next().expect("front exists");
                         st.active.insert(j.input.id, j.input.cancel.clone());
                         break j;
                     }
@@ -777,6 +850,55 @@ mod tests {
 
     fn img() -> RgbImage {
         RgbImage::new(1, 1)
+    }
+
+    #[test]
+    fn local_jobs_run_after_every_api_job() {
+        let (q, seen, gate) = gated(1, 0);
+        let (_, r1) = q.submit(img(), opts(), false).unwrap();
+        assert_eq!(seen.recv().unwrap(), ('g', 1));
+        let (l, rl) = q.submit_local(img(), opts()).unwrap();
+        let (b, rb) = q.submit(img(), opts(), false).unwrap();
+        let (s, rs) = q.submit(img(), opts(), true).unwrap();
+        assert_eq!(
+            [s, b, l].map(|i| q.position(i)),
+            [Some(0), Some(1), Some(2)]
+        );
+        assert!(
+            !q.set_stream(l, true),
+            "a local job never joins the API classes"
+        );
+        assert_eq!(q.position(l), Some(2));
+        open_gate(&gate);
+        for r in [&r1, &rs, &rb, &rl] {
+            assert_eq!(drain(r), ["detect", "ocr", "letter"]);
+        }
+        let ran: Vec<u64> = seen
+            .try_iter()
+            .filter(|x| x.0 == 'g')
+            .map(|x| x.1)
+            .collect();
+        assert_eq!(ran, [s, b, l]);
+    }
+
+    #[test]
+    fn close_drops_waiting_jobs_and_refuses_new_ones() {
+        let (q, seen, gate) = gated(1, 0);
+        let (_, r1) = q.submit(img(), opts(), false).unwrap();
+        assert_eq!(seen.recv().unwrap(), ('g', 1));
+        let (_, r2) = q.submit(img(), opts(), true).unwrap();
+        let (_, r3) = q.submit_local(img(), opts()).unwrap();
+        q.close();
+        assert_eq!(q.queued(), 0);
+        assert!(r2.recv().is_err() && r3.recv().is_err());
+        assert!(q.submit(img(), opts(), true).is_err());
+        open_gate(&gate);
+        // the running job was cancelled: it ends without a terminal event
+        let ev = drain(&r1);
+        assert!(!ev.iter().any(|e| e.starts_with("Done")), "{ev:?}");
+        let t = Instant::now();
+        drop(q);
+        assert!(t.elapsed() < Duration::from_secs(5), "workers joined");
     }
 
     #[test]

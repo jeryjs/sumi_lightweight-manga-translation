@@ -42,6 +42,8 @@ pub enum Msg {
     Copied(Result<usize, String>),
     /// new log records in the ring (sent only while a view follows the log)
     Log,
+    /// the in-process API server (start/stop result, job feed)
+    Server(super::server::ServerMsg),
     Wake,
 }
 
@@ -162,6 +164,28 @@ impl Shell {
         self.views[i].shown(true);
     }
 
+    /// Append a tab (no-op if one with that scope exists); the active tab stays.
+    pub fn add_view(&mut self, v: Box<dyn Layer>) {
+        if self.views.iter().any(|x| x.scope() == v.scope()) {
+            return;
+        }
+        self.views.push(v);
+    }
+
+    /// Remove the tab with `scope`; if it was active, tab 1 becomes active.
+    pub fn remove_view(&mut self, scope: Scope) {
+        let Some(i) = self.views.iter().position(|v| v.scope() == scope) else {
+            return;
+        };
+        if i == self.active {
+            self.switch(0);
+        }
+        self.views.remove(i);
+        if self.active > i {
+            self.active -= 1;
+        }
+    }
+
     fn top(&mut self) -> &mut Box<dyn Layer> {
         match self.overlays.last_mut() {
             Some(o) => o,
@@ -221,8 +245,12 @@ impl Shell {
         // right: server state, palette, settings
         let pal = commands::labeled("⌘ Commands", Scope::Global, Cmd::Palette);
         let set = commands::labeled("⚙ Settings", Scope::Global, Cmd::Settings);
-        let (srv, srv_st) = match &st.server {
-            Some((_, url)) => (format!("● serving {url} "), Style::default().fg(t::ok())),
+        let (srv, srv_st) = match st.server.as_ref() {
+            Some(s) if s.running() => (
+                format!("● serving {} ", s.url),
+                Style::default().fg(t::ok()),
+            ),
+            Some(_) => ("◌ server … ".to_string(), t::muted()),
             None => ("○ server off ".to_string(), t::faint()),
         };
         let pw = Btn::new(&pal, Bar::Palette).width();
@@ -290,6 +318,16 @@ impl Shell {
                 true
             }
             Msg::Log => self.views.iter_mut().fold(false, |d, v| v.on_log() | d),
+            Msg::Server(m) => {
+                match st.on_server(m) {
+                    Some(super::server::Tab::Show) => {
+                        self.add_view(Box::new(super::views::requests::Requests::default()))
+                    }
+                    Some(super::server::Tab::Hide) => self.remove_view(Scope::Requests),
+                    None => {}
+                }
+                true
+            }
             Msg::Wake => true,
         }
     }

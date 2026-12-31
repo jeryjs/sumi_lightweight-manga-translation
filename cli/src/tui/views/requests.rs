@@ -1,0 +1,407 @@
+//! Requests tab: exists only while the API server started from this TUI runs (D40). A header
+//! with the URL and the token (masked, Ctrl+R reveals) with copy buttons, then one row per
+//! server job with its live stage, queue place, blocks and timings. Click a row (or Enter on
+//! the selection) to expand it into the job's events and its log lines (sumi-log per-job index).
+
+use std::time::Instant;
+
+use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
+
+use super::super::clipboard;
+use super::super::commands::{Cmd, Scope, labeled};
+use super::super::server::Row;
+use super::super::shell::{Effect, Layer};
+use super::super::state::State;
+use super::super::theme as t;
+use super::super::widgets::{Btn, Flow, Scroll, Ui, clip, line, pane, row_bg, scrollbar};
+
+const R: Scope = Scope::Requests;
+/// log lines shown per expanded job (newest)
+const LOG_LINES: usize = 12;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum A {
+    CopyUrl,
+    CopyToken,
+    Reveal,
+    Stop,
+    Row(usize),
+    List,
+}
+
+#[derive(Default)]
+pub struct Requests {
+    ui: Ui<A>,
+    list: Scroll,
+    /// selected row (index into st.requests.rows)
+    sel: Option<usize>,
+    /// expanded job id (kept across row reordering)
+    open: Option<String>,
+    reveal: bool,
+}
+
+fn state_style(r: &Row) -> Style {
+    match r.state {
+        "done" => Style::default().fg(t::ok()),
+        "failed" => Style::default().fg(t::warn()).add_modifier(Modifier::BOLD),
+        "cancelled" => t::faint(),
+        "running" => t::accent(),
+        _ => t::muted(),
+    }
+}
+
+fn ms(v: f64) -> String {
+    if v >= 1000.0 {
+        format!("{:.1}s", v / 1000.0)
+    } else {
+        format!("{v:.0}ms")
+    }
+}
+
+/// "detect 210ms · ocr 95ms · …" from the engine's timings (in stage order).
+fn timings(r: &Row) -> String {
+    [
+        "prepare",
+        "detect",
+        "ocr",
+        "translate",
+        "inpaint",
+        "letter",
+        "sfx",
+    ]
+    .iter()
+    .filter_map(|k| r.timings_ms.get(*k).map(|v| format!("{k} {}", ms(*v))))
+    .collect::<Vec<_>>()
+    .join(" · ")
+}
+
+/// The row's one-line status: queued #n / ▶ stage / ✓ total / ✗ error.
+fn status(r: &Row) -> String {
+    match r.state {
+        "queued" => match r.queue_position {
+            Some(p) => format!("queued #{p}"),
+            None => "queued".into(),
+        },
+        "running" => format!("▶ {}", r.stage.as_deref().unwrap_or("…")),
+        "done" => format!(
+            "✓ {}",
+            r.timings_ms
+                .get("total")
+                .map_or_else(String::new, |v| ms(*v))
+        ),
+        "failed" => format!("✗ {}", r.error.as_deref().unwrap_or("failed")),
+        s => s.to_string(),
+    }
+}
+
+impl Requests {
+    fn act(&mut self, a: A, st: &mut State) -> Option<Effect> {
+        let srv = st.server.as_ref()?;
+        match a {
+            A::CopyUrl => clipboard::copy(srv.url.clone(), &st.waker),
+            A::CopyToken => clipboard::copy(srv.token.clone(), &st.waker),
+            A::Reveal => self.reveal = !self.reveal,
+            A::Stop => st.toggle_server(),
+            A::Row(i) => {
+                self.sel = Some(i);
+                let id = st.requests.rows.get(i).map(|r| r.id.clone());
+                self.open = if self.open == id { None } else { id };
+            }
+            A::List => {}
+        }
+        Some(Effect::Redraw)
+    }
+
+    fn draw_header(&mut self, f: &mut Frame, r: Rect, st: &State) {
+        let Some(s) = &st.server else { return };
+        let token = if self.reveal {
+            s.token.clone()
+        } else {
+            "•••••••• set".into()
+        };
+        let y = r.y;
+        let mut x = r.x + 1;
+        let head = format!("● {}  ", s.url);
+        line(
+            f,
+            Rect::new(x, y, r.width.saturating_sub(2), 1),
+            Line::from(vec![
+                Span::styled(head.clone(), Style::default().fg(t::ok())),
+                Span::styled(format!("device {}", s.device), t::muted()),
+            ]),
+        );
+        let y2 = y + 1;
+        line(
+            f,
+            Rect::new(x, y2, 7, 1),
+            Line::styled("token  ", t::muted()),
+        );
+        x += 7;
+        let tw = super::super::widgets::width(&token).min(r.width / 2);
+        line(
+            f,
+            Rect::new(x, y2, tw, 1),
+            Line::styled(clip(&token, tw as usize), t::title()),
+        );
+        x += tw + 2;
+        let cu = labeled("⧉ Copy URL", R, Cmd::CopyUrl);
+        let ct = labeled("⧉ Copy token", R, Cmd::CopyToken);
+        let rv = labeled(if self.reveal { "Hide" } else { "Reveal" }, R, Cmd::Reveal);
+        let sp = labeled("■ Stop server", R, Cmd::Serve);
+        for (l, a) in [
+            (&cu, A::CopyUrl),
+            (&ct, A::CopyToken),
+            (&rv, A::Reveal),
+            (&sp, A::Stop),
+        ] {
+            let b = Btn::new(l, a);
+            if x + b.width() > r.right() {
+                b.hidden(&mut self.ui);
+                continue;
+            }
+            x += b.draw(f, &mut self.ui, x, y2) + 1;
+        }
+    }
+
+    fn draw_list(&mut self, f: &mut Frame, area: Rect, st: &State) {
+        let rows = &st.requests.rows;
+        let title = format!("Requests ({})", rows.len());
+        let blk = pane(&title, true);
+        let inner = blk.inner(area);
+        f.render_widget(blk, area);
+        self.ui.scroll_region(inner, A::List);
+        if rows.is_empty() {
+            line(
+                f,
+                inner,
+                Line::styled(
+                    "no requests yet — point a client (e.g. Tachiyomi) at the URL above",
+                    t::faint(),
+                ),
+            );
+            self.list = Scroll::default();
+            return;
+        }
+        let body = Rect::new(
+            inner.x,
+            inner.y,
+            inner.width.saturating_sub(1),
+            inner.height,
+        );
+        let now = Instant::now();
+        let w = body.width as usize;
+        let mut fl = Flow::new(body, &mut self.list);
+        // newest first
+        for i in (0..rows.len()).rev() {
+            let r = &rows[i];
+            let open = self.open.as_deref() == Some(r.id.as_str());
+            let vy = fl.vy();
+            if let Some(rr) = fl.next(1) {
+                let hot = self.sel == Some(i) || self.ui.hovered(A::Row(i));
+                row_bg(f, rr, hot);
+                let left = format!(
+                    "{} {:<12} {:>6.1}s  ",
+                    if open { "▾" } else { "▸" },
+                    r.log_key(),
+                    r.elapsed(now)
+                );
+                let st_txt = status(r);
+                let rest = w.saturating_sub(left.chars().count() + 26);
+                let src = clip(&r.source, rest.max(8));
+                // a hot row's background is light: plain title text stays readable on it
+                let (dim, faint, state) = if hot {
+                    (t::title(), t::title(), t::title())
+                } else {
+                    (t::muted(), t::faint(), state_style(r))
+                };
+                let spans = vec![
+                    Span::styled(left, dim),
+                    Span::styled(format!("{:<26}", clip(&st_txt, 25)), state),
+                    Span::styled(src, faint),
+                    Span::styled(
+                        if r.blocks > 0 {
+                            format!("  {} blk", r.blocks)
+                        } else {
+                            String::new()
+                        },
+                        faint,
+                    ),
+                ];
+                line(f, rr, Line::from(spans));
+                self.ui.focusable(Some(rr), A::Row(i), Some(vy));
+            } else {
+                self.ui.focusable(None, A::Row(i), Some(vy));
+            }
+            if open {
+                for l in detail(r, w) {
+                    if let Some(rr) = fl.next(1) {
+                        line(f, rr, l);
+                    }
+                }
+            }
+        }
+        fl.finish();
+        scrollbar(f, inner, &self.list);
+    }
+}
+
+/// Expanded lines: request, options, timings, events, then this job's log lines.
+fn detail(r: &Row, w: usize) -> Vec<Line<'static>> {
+    let ind = "    ";
+    let kv = |k: &str, v: String| {
+        Line::from(vec![
+            Span::styled(format!("{ind}{k:<9}"), t::muted()),
+            Span::styled(clip(&v, w.saturating_sub(13)), t::title()),
+        ])
+    };
+    let mut out = vec![
+        kv("job", r.id.clone()),
+        kv("request", r.request_id.clone()),
+        kv("options", r.opts.clone()),
+    ];
+    let tm = timings(r);
+    if !tm.is_empty() {
+        out.push(kv("timings", tm));
+    }
+    if let Some(e) = &r.error {
+        out.push(Line::from(Span::styled(
+            clip(&format!("{ind}error    {e}"), w),
+            Style::default().fg(t::warn()),
+        )));
+    }
+    let t0 = r.created;
+    for (at, text) in &r.events {
+        let dt = at.saturating_duration_since(t0).as_secs_f64();
+        out.push(Line::from(vec![
+            Span::styled(format!("{ind}+{dt:>6.2}s "), t::faint()),
+            Span::styled(
+                clip(text, w.saturating_sub(14)),
+                Style::default().fg(t::text()),
+            ),
+        ]));
+    }
+    let logs = sumi_log::ring()
+        .map(|g| g.job(r.log_key()))
+        .unwrap_or_default();
+    out.push(Line::styled(
+        format!("{ind}log ({} lines for this job)", logs.len()),
+        t::muted(),
+    ));
+    for rec in logs.iter().rev().take(LOG_LINES).rev() {
+        let lvl = rec.level.as_str();
+        let style = match lvl {
+            "ERROR" | "WARN" => Style::default().fg(t::warn()),
+            _ => t::faint(),
+        };
+        let fields: String = rec
+            .fields
+            .iter()
+            .map(|(k, v)| format!(" {k}={v}"))
+            .collect();
+        out.push(Line::styled(
+            clip(
+                &format!("{ind}{lvl:<5} {} {}{fields}", rec.target, rec.message),
+                w,
+            ),
+            style,
+        ));
+    }
+    out.push(Line::raw(""));
+    out
+}
+
+impl Layer for Requests {
+    fn scope(&self) -> Scope {
+        R
+    }
+
+    fn title(&self) -> &str {
+        "Requests"
+    }
+
+    fn draw(&mut self, f: &mut Frame, area: Rect, st: &State) {
+        self.ui.begin();
+        let [head, list, foot] = Layout::vertical([
+            Constraint::Length(3),
+            Constraint::Min(0),
+            Constraint::Length(1),
+        ])
+        .areas(area);
+        self.draw_header(f, head, st);
+        self.draw_list(f, list, st);
+        f.render_widget(
+            Paragraph::new(clip(&format!(" {}", st.status), foot.width as usize)).style(t::muted()),
+            foot,
+        );
+        self.ui.end();
+    }
+
+    fn command(&mut self, c: Cmd, st: &mut State) -> Option<Effect> {
+        match c {
+            Cmd::CopyUrl => self.act(A::CopyUrl, st),
+            Cmd::CopyToken => self.act(A::CopyToken, st),
+            Cmd::Reveal => self.act(A::Reveal, st),
+            Cmd::Serve => self.act(A::Stop, st),
+            _ => None,
+        }
+    }
+
+    fn key(&mut self, k: KeyEvent, st: &mut State) -> Option<Effect> {
+        let n = st.requests.rows.len();
+        if n == 0 {
+            return None;
+        }
+        // rows are drawn newest first: Down moves to an older (lower) index
+        let cur = self.sel.unwrap_or(n - 1).min(n - 1);
+        let next = match k.code {
+            KeyCode::Up => (cur + 1).min(n - 1),
+            KeyCode::Down => cur.saturating_sub(1),
+            KeyCode::Home => n - 1,
+            KeyCode::End => 0,
+            KeyCode::Right | KeyCode::Left => {
+                let id = st.requests.rows[cur].id.clone();
+                self.open = (k.code == KeyCode::Right).then_some(id);
+                return Some(Effect::Redraw);
+            }
+            _ => return None,
+        };
+        self.sel = Some(next);
+        self.ui.focus = Some(A::Row(next));
+        Some(Effect::Redraw)
+    }
+
+    fn mouse(&mut self, m: MouseEvent, st: &mut State) -> Option<Effect> {
+        match m.kind {
+            MouseEventKind::Moved => self.ui.hover_at(m.column, m.row).then_some(Effect::Redraw),
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                let d = if m.kind == MouseEventKind::ScrollUp {
+                    -2
+                } else {
+                    2
+                };
+                (self.ui.scroll_at(m.column, m.row) == Some(A::List) && self.list.by(d))
+                    .then_some(Effect::Redraw)
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                let a = self.ui.at(m.column, m.row)?;
+                self.ui.focus = Some(a);
+                self.act(a, st)
+            }
+            _ => None,
+        }
+    }
+
+    fn focus(&mut self, back: bool) -> bool {
+        self.ui.cycle(back)
+    }
+
+    fn activate(&mut self, st: &mut State) -> Option<Effect> {
+        let a = self.ui.focus?;
+        self.act(a, st)
+    }
+}

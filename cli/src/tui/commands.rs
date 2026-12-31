@@ -51,6 +51,10 @@ pub enum Cmd {
     LogMore,
     LogLess,
     LogJob,
+    // requests view
+    CopyUrl,
+    CopyToken,
+    Reveal,
 }
 
 /// Where a binding applies: the shell (always) or one view / overlay (when it is on top).
@@ -63,6 +67,7 @@ pub enum Scope {
     Settings,
     Palette,
     Logs,
+    Requests,
 }
 
 impl Scope {
@@ -75,6 +80,7 @@ impl Scope {
             Scope::Settings => "settings",
             Scope::Palette => "palette",
             Scope::Logs => "logs",
+            Scope::Requests => "requests",
         }
     }
 }
@@ -170,8 +176,8 @@ const fn b(scope: Scope, cmd: Cmd, title: &'static str, keys: &'static [Key]) ->
 }
 
 use Scope::{
-    Global as G, Logs as L, Models as Mo, Palette as P, Select as Se, Settings as St,
-    Translate as T,
+    Global as G, Logs as L, Models as Mo, Palette as P, Requests as Rq, Select as Se,
+    Settings as St, Translate as T,
 };
 
 /// The table. Order matters inside a scope: the first enabled binding of a key wins
@@ -272,6 +278,12 @@ pub const BINDINGS: &[Binding] = &[
     b(L, Cmd::LogLess, "Less detail (log level down)", &[ch('-')]),
     b(L, Cmd::LogJob, "Next job filter", &[ch('j')]),
     b(L, Cmd::Quit, "Quit", &[ch('q')]),
+    // requests view
+    b(Rq, Cmd::CopyUrl, "Copy the server URL", &[ch('u')]),
+    b(Rq, Cmd::CopyToken, "Copy the bearer token", &[ch('y')]),
+    b(Rq, Cmd::Reveal, "Show / hide the token", &[ctrl('r')]),
+    b(Rq, Cmd::Serve, "Stop the API server", &[ch('s')]),
+    b(Rq, Cmd::Quit, "Quit", &[ch('q')]),
 ];
 
 /// Bindings of `scope` whose keys match `e`, in table order.

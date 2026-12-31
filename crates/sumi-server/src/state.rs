@@ -1,7 +1,7 @@
 //! Server state: jobs, aliases, queue positions, SSE event log, cancellation, context index and
 //! the engine bridge. One mutex guards all job state; GPU work happens on `GpuQueue` workers.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -17,6 +17,7 @@ use tokio::sync::{broadcast, mpsc};
 use crate::blob::BlobStore;
 use crate::config::{ServerConfig, Settings};
 use crate::encode::{base64_encode, draw_boxes, encode_image};
+use crate::events::{FEED_CAP, JobEvent, JobSummary, Kind, Source};
 use crate::hooks::{Hold, TestHooks, key as run_key};
 use crate::protocol::{
     ApiError, CanonicalOptions, ContextReq, ContextUsed, CreateRequest, CreateResp, ErrorObj,
@@ -67,6 +68,10 @@ pub struct Job {
     ocr_done: bool,
     translate_done: bool,
     pins: Vec<String>,
+    /// typed feed (crate::events); every `emit` publishes here too
+    feed: broadcast::Sender<JobEvent>,
+    created: Instant,
+    timings_ms: BTreeMap<String, f64>,
 }
 
 #[derive(Default)]
@@ -88,6 +93,8 @@ pub struct State {
     pub blobs: Arc<BlobStore>,
     pub db: Mutex<Db>,
     pub changed: broadcast::Sender<()>,
+    /// typed job feed for embedders (the TUI's Requests tab); see [`State::snapshot`]
+    pub jobs: broadcast::Sender<JobEvent>,
     submit_tx: mpsc::UnboundedSender<SubmitReq>,
     pub req_seq: AtomicU64,
     /// identity of models + backend + build that goes into every job id (crate::identity)
@@ -132,6 +139,7 @@ impl State {
             cfg.settings.cache_bytes,
         )?);
         let (changed, _) = broadcast::channel(1024);
+        let (jobs, _) = broadcast::channel(FEED_CAP);
         let (submit_tx, mut submit_rx) = mpsc::unbounded_channel::<SubmitReq>();
         // identity hashing (cached by size+mtime) overlaps the engine load
         let id_cfg = cfg.engine.clone();
@@ -163,18 +171,21 @@ impl State {
                 ..Db::default()
             }),
             changed,
+            jobs,
             submit_tx,
             req_seq: AtomicU64::new(1),
             engine_version: identity.version,
             hooks: cfg.hooks,
             hold,
         });
-        let st = state.clone();
+        // weak: the thread must not keep State alive (an embedded server is stopped and dropped)
+        let st = Arc::downgrade(&state);
         std::thread::Builder::new()
             .name("sumi-submit".into())
             .spawn(move || {
                 // Engine events arrive on std channels; each submitted job gets a bridge thread.
                 while let Some(req) = submit_rx.blocking_recv() {
+                    let Some(st) = st.upgrade() else { break };
                     submit_one(&st, &queue, req);
                 }
                 drop(queue);
@@ -184,6 +195,51 @@ impl State {
 
     pub fn notify(&self) {
         let _ = self.changed.send(());
+    }
+
+    /// Every job as it is now, oldest first (URL jobs that forwarded to another job are left
+    /// out: their requests show on the target). Take it after subscribing to [`State::jobs`].
+    pub fn snapshot(&self) -> Vec<JobSummary> {
+        let db = self.db.lock().expect("state lock");
+        let mut v: Vec<JobSummary> = db
+            .jobs
+            .values()
+            .filter(|j| j.forward.is_none())
+            .map(|j| JobSummary {
+                id: j.id.clone(),
+                request_id: j.request_id.clone(),
+                created: j.created,
+                source: source_of(j),
+                position: j.position.clone(),
+                opts: opts_summary(&j.opts),
+                state: j.state,
+                stage: j.stage.clone(),
+                queue_position: j.queue_position,
+                blocks: j.blocks.len(),
+                patches: j.patches.len(),
+                timings_ms: j.timings_ms.clone(),
+                error: j
+                    .error
+                    .as_ref()
+                    .map(|e| (e.code.clone(), e.message.clone())),
+            })
+            .collect();
+        v.sort_by_key(|s| s.created);
+        v
+    }
+
+    /// The engine queue, for the host's own pages ([`sumi_engine::GpuQueue::submit_local`]).
+    pub fn queue(&self) -> Option<Arc<GpuQueue>> {
+        self.db.lock().expect("state lock").queue.clone()
+    }
+
+    /// Stop the engine: waiting jobs are dropped, running ones stop at their next check; the
+    /// workers exit once the last handle is gone (graceful shutdown of an embedded server).
+    pub fn close_engine(&self) {
+        let q = self.db.lock().expect("state lock").queue.take();
+        if let Some(q) = q {
+            q.close();
+        }
     }
 
     /// Remove finished jobs whose blobs were evicted by the cache cap.
@@ -217,6 +273,14 @@ impl State {
         });
         if removed.is_empty() {
             return;
+        }
+        for id in &removed {
+            let _ = self.jobs.send(JobEvent {
+                id: id.clone(),
+                request_id: String::new(),
+                at: Instant::now(),
+                kind: Kind::Evicted,
+            });
         }
         db.aliases.retain(|_, v| !removed.contains(v));
         db.page_index.retain(|_, v| !removed.contains(v));
@@ -365,6 +429,7 @@ impl Job {
         opts: CanonicalOptions,
         request_id: &str,
         seq: u64,
+        feed: &broadcast::Sender<JobEvent>,
     ) -> Self {
         Self {
             id,
@@ -399,7 +464,27 @@ impl Job {
             ocr_done: false,
             translate_done: false,
             pins: Vec::new(),
+            feed: feed.clone(),
+            created: Instant::now(),
+            timings_ms: BTreeMap::new(),
         }
+    }
+
+    fn publish(&self, kind: Kind) {
+        let _ = self.feed.send(JobEvent {
+            id: self.id.clone(),
+            request_id: self.request_id.clone(),
+            at: Instant::now(),
+            kind,
+        });
+    }
+
+    fn publish_created(&self) {
+        self.publish(Kind::Created {
+            source: source_of(self),
+            position: self.position.clone(),
+            opts: opts_summary(&self.opts),
+        });
     }
 
     fn watched(&self, now: Instant) -> bool {
@@ -407,7 +492,58 @@ impl Job {
     }
 }
 
+fn source_of(j: &Job) -> Source {
+    match &j.url {
+        Some(u) => Source::Url(u.clone()),
+        None => Source::Upload,
+    }
+}
+
+/// "detect,ocr,translate ja->en webp" for the Requests view.
+fn opts_summary(o: &CanonicalOptions) -> String {
+    format!(
+        "{} {}->{} {}",
+        o.stages.join(","),
+        o.source_lang,
+        o.target_lang,
+        o.format
+    )
+}
+
+/// The typed form of a protocol event of `j` (state already updated by the caller).
+fn kind_of(j: &Job, name: &str, data: &Value) -> Option<Kind> {
+    let s = |v: &Value| v.as_str().map(str::to_string);
+    Some(match name {
+        "stage" => match (data["queue_position"].as_u64(), s(&data["stage"])) {
+            (Some(p), _) if p > 0 => Kind::Queued { pos: p as u32 },
+            (_, Some(stage)) => Kind::Stage { stage },
+            _ => return None,
+        },
+        "blocks" => Kind::Blocks {
+            n: data["blocks"].as_array().map_or(0, Vec::len),
+        },
+        "patch" => Kind::Patch,
+        "done" => Kind::Done {
+            timings_ms: j.timings_ms.clone(),
+        },
+        "failed" if j.state == "cancelled" => Kind::Cancelled,
+        "failed" => {
+            let e = &data["error"];
+            Kind::Failed {
+                code: s(&e["code"]).unwrap_or_default(),
+                message: s(&e["message"]).unwrap_or_default(),
+                stage: s(&e["stage"]),
+            }
+        }
+        _ => return None,
+    })
+}
+
+/// Append a protocol (SSE) event to the job's log and publish its typed form.
 fn emit(j: &mut Job, name: &str, data: Value) {
+    if let Some(k) = kind_of(j, name, &data) {
+        j.publish(k);
+    }
     j.events.push((name.to_string(), data));
 }
 
@@ -835,8 +971,10 @@ fn post_job(
             opts.clone(),
             request_id,
             seq,
+            &st.jobs,
         );
         apply_ctx(&mut j, ctx);
+        j.publish_created();
         pin_blob(st, &mut j, image_sha);
         hold_priority(&mut j, stream, st);
         let token = j.run_token;
@@ -917,6 +1055,8 @@ fn start_rerun(
         // the old run stops now and frees the GPU (before the test hold lets it continue)
         cancel_engine(&db.queue, j);
         reset_stream(j, request_id);
+        j.timings_ms.clear();
+        j.publish(Kind::Restarted);
         if let Some(h) = &st.hold {
             h.release(&run_key(id, j.run_token));
         }
@@ -1089,6 +1229,7 @@ fn create_url_job(
                     req.options.clone(),
                     request_id,
                     seq,
+                    &st.jobs,
                 );
                 j.url = Some(url.to_string());
                 j.force_pending = req.force;
@@ -1098,6 +1239,7 @@ fn create_url_job(
                 j.started = true;
                 apply_ctx(&mut j, &req.context);
                 hold_priority(&mut j, req.priority_stream, st);
+                j.publish_created();
                 emit(
                     &mut j,
                     "stage",
@@ -1282,6 +1424,9 @@ pub(crate) fn complete_fetch(
             // first sight: the fetch job becomes the image job (same job, events kept)
             let mut j = db.jobs.remove(url_id).expect("fetch job exists");
             j.id = real.clone();
+            j.publish(Kind::Moved {
+                from: url_id.to_string(),
+            });
             j.image_sha = Some(sha.clone());
             j.size = Some(size);
             j.state = "queued";
@@ -1704,6 +1849,11 @@ fn bridge(st: Arc<State>, id: String, token: u64, rx: std::sync::mpsc::Receiver<
                             j.context_used = ctx_fallback;
                         }
                         j.state = "done";
+                        j.timings_ms = pr
+                            .timings_ms
+                            .iter()
+                            .map(|(k, v)| (k.to_string(), *v))
+                            .collect();
                         j.engine_id = None;
                         j.result = Some(sha.clone());
                         j.error = None;

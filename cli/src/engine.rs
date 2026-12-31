@@ -120,6 +120,22 @@ pub struct PageInfo {
     pub patches: u32,
 }
 
+/// The defaults `sumi serve` takes from sumi.toml (shared by the command and the TUI's in-process
+/// server); `config_label` names the config file in the bind-address log.
+pub fn serve_host(config_label: String) -> Result<sumi_server::launch::Host> {
+    let cfg = config::get();
+    Ok(sumi_server::launch::Host {
+        root: config::project_root(),
+        models_dir: config::models_dir(),
+        runtime: runtime_config(cfg.runtime.device != "cpu"),
+        translate: config::translate_settings(),
+        config: Some((config_label, cfg.serve.layer())),
+        tier: models::preset_tier(&cfg.models.preset)?,
+        overrides: cfg.models.overrides(),
+        gpu: cfg.runtime.device != "cpu",
+    })
+}
+
 /// Default output directory (`<project>/outputs`).
 pub fn default_out_dir() -> PathBuf {
     config::project_root().join("outputs")
@@ -315,6 +331,34 @@ impl EngineHost {
         cancel: &AtomicBool,
         emit: &mut dyn FnMut(BatchEvent<'_>),
     ) -> (usize, usize) {
+        run_batch_on(
+            &|img, o| self.queue.submit(img, o, true),
+            &self.devices,
+            pages,
+            out_dir,
+            opts,
+            cancel,
+            emit,
+        )
+    }
+}
+
+/// How a batch submits a page: the host's own queue, or a running server's queue at local
+/// priority ([`GpuQueue::submit_local`]).
+pub type Submit<'a> =
+    dyn Fn(RgbImage, PageOptions) -> Result<(u64, Receiver<Event>), sumi_engine::Busy> + 'a;
+
+/// [`EngineHost::run_batch`] on any queue: `devices` goes into each page's metadata.
+pub fn run_batch_on(
+    submit: &Submit<'_>,
+    devices: &Devices,
+    pages: &[PathBuf],
+    out_dir: &Path,
+    opts: &PipelineOptions,
+    cancel: &AtomicBool,
+    emit: &mut dyn FnMut(BatchEvent<'_>),
+) -> (usize, usize) {
+    {
         let (mut ok, mut failed) = (0usize, 0usize);
         let mut next = 0usize;
         let mut cur: Option<Active> = None;
@@ -346,7 +390,7 @@ impl EngineHost {
                     }
                 };
                 let opts_page = page_options(opts, std::mem::take(&mut prev_lines));
-                match page_span(&pages[idx]).in_scope(|| self.queue.submit(img, opts_page, true)) {
+                match page_span(&pages[idx]).in_scope(|| submit(img, opts_page)) {
                     Ok((_, rx)) => {
                         cur = Some(Active {
                             index: idx,
@@ -391,8 +435,8 @@ impl EngineHost {
                                 Err(_) => continue, // retried (and reported) as the current page
                             };
                             let page_opts = page_options(opts, lines.clone());
-                            if let Ok((_, rx)) = page_span(&pages[nidx])
-                                .in_scope(|| self.queue.submit(img, page_opts, true))
+                            if let Ok((_, rx)) =
+                                page_span(&pages[nidx]).in_scope(|| submit(img, page_opts))
                             {
                                 next += 1;
                                 prev_lines = lines;
@@ -422,7 +466,7 @@ impl EngineHost {
             match outcome {
                 Some(Ok(res)) => {
                     prev_lines = res.source_lines.clone();
-                    match save_page(&res, &pages[idx], out_dir, opts, &self.devices) {
+                    match save_page(&res, &pages[idx], out_dir, opts, devices) {
                         Ok(info) => {
                             ok += 1;
                             emit(BatchEvent::Done {

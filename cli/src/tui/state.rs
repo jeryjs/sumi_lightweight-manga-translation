@@ -3,7 +3,7 @@
 //! run on their own threads and report back as [`Msg`]s through the [`Waker`].
 
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -15,6 +15,7 @@ use sumi_runtime::runtime::DevicePref;
 
 use super::engine::{EngineEvent, EngineWorker};
 use super::inputs::InputSet;
+use super::server::{self as srv, Requests, ServerMsg, ServerUi, Tab};
 use super::shell::{Msg, Waker};
 
 pub const DEVICES: &[&str] = &["auto", "cuda", "cpu"];
@@ -123,8 +124,13 @@ pub struct State {
     pub batch: Option<Batch>,
     /// device summary of the loaded engine
     pub loaded: Option<String>,
-    pub server: Option<(Child, String)>,
+    /// the in-process API server (Serve API)
+    pub server: Option<ServerUi>,
     pub serve_port: u16,
+    /// jobs of the running server, for the Requests tab
+    pub requests: Requests,
+    /// cancel flag of a batch running on the server's queue
+    local_cancel: Option<Arc<AtomicBool>>,
     pub status: String,
     /// a native picker is open
     pub picking: bool,
@@ -170,6 +176,8 @@ impl State {
             loaded: None,
             server: None,
             serve_port: sumi_server::DEFAULT_PORT,
+            requests: Requests::default(),
+            local_cancel: None,
             picking: false,
             waker,
             quit: false,
@@ -330,6 +338,21 @@ impl State {
         });
         let pref: DevicePref = DEVICES[self.device].parse().unwrap_or(DevicePref::Auto);
         self.status = "starting…".into();
+        // one engine owner: while the API server runs, pages go to its queue after API jobs
+        if let Some(s) = self.server.as_ref().and_then(|s| s.state().cloned()) {
+            let c = Arc::new(AtomicBool::new(false));
+            self.local_cancel = Some(c.clone());
+            srv::run_local_batch(
+                s,
+                pages,
+                self.out_dir.clone(),
+                self.opts.clone(),
+                c,
+                self.waker.clone(),
+            );
+            return Start::Started;
+        }
+        self.local_cancel = None;
         let waker = self.waker.clone();
         self.engine
             .get_or_insert_with(|| EngineWorker::start(waker))
@@ -338,6 +361,13 @@ impl State {
     }
 
     pub fn cancel(&mut self) -> bool {
+        if let Some(c) = &self.local_cancel
+            && self.running()
+        {
+            c.store(true, Ordering::Relaxed);
+            self.status = "cancelling after current page…".into();
+            return true;
+        }
         match &self.engine {
             Some(e) if self.running() => {
                 e.cancel();
@@ -361,6 +391,9 @@ impl State {
             EngineEvent::Reused { devices } => {
                 self.status = "models already loaded".into();
                 self.loaded = Some(devices);
+            }
+            EngineEvent::Shared { device } => {
+                self.status = format!("on the API server's engine ({device}), after API jobs");
             }
             EngineEvent::PageStart { index } => {
                 if let Some(p) = page(&mut self.batch, index) {
@@ -491,62 +524,87 @@ impl State {
         }
     }
 
+    /// Start or stop the in-process API server (off the UI thread; answers as [`Msg::Server`]).
     pub fn toggle_server(&mut self) {
-        if let Some((mut child, _)) = self.server.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-            self.status = "server stopped".into();
-            return;
-        }
-        let Ok(exe) = std::env::current_exe() else {
-            return;
-        };
-        let mut cmd = Command::new(exe);
-        // protocol v1 server (D35); casing and SFX are per-job options in the protocol
-        cmd.args([
-            "serve",
-            "--port",
-            &self.serve_port.to_string(),
-            "--backend",
-            BACKENDS[self.backend()],
-            "--source-lang",
-            self.opts.lang.as_str(),
-        ]);
-        if DEVICES[self.device] == "cpu" {
-            cmd.arg("--no-gpu");
-        }
-        match cmd
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            Ok(c) => {
-                // the server loads its own engine: free ours (it reloads on the next batch)
-                if !self.running()
-                    && let Some(e) = &self.engine
-                {
+        let local_batch = self.running() && self.local_cancel.is_some();
+        let batch = self.running();
+        match &mut self.server {
+            Some(s) if s.running() => {
+                if local_batch {
+                    self.status = "a batch is using the server's engine: cancel it first".into();
+                    return;
+                }
+                srv::stop(s, &self.waker);
+                self.status = "stopping the server…".into();
+            }
+            Some(_) => {}
+            None => {
+                if batch {
+                    self.status = "wait for the batch to finish before serving".into();
+                    return;
+                }
+                // protocol v1 server (D35); casing and SFX are per-job options in the protocol
+                let mut args: Vec<String> = [
+                    "--port",
+                    &self.serve_port.to_string(),
+                    "--backend",
+                    BACKENDS[self.backend()],
+                    "--source-lang",
+                    self.opts.lang.as_str(),
+                ]
+                .map(String::from)
+                .to_vec();
+                if DEVICES[self.device] == "cpu" {
+                    args.push("--no-gpu".into());
+                }
+                // the server owns the GPU: free our engine first
+                if let Some(e) = &self.engine {
                     e.unload();
                     self.loaded = None;
                 }
-                let url = format!("http://127.0.0.1:{}", self.serve_port);
-                self.status = format!("server starting on {url}");
-                self.server = Some((c, url));
+                self.requests = Requests::default();
+                self.status = format!("starting the server on port {}…", self.serve_port);
+                self.server = Some(srv::start(args, self.waker.clone()));
             }
-            Err(e) => self.status = format!("failed to start server: {e}"),
         }
     }
 
-    /// Reap an exited server; true when something changed.
-    pub fn tick(&mut self) -> bool {
-        if let Some((child, _)) = &mut self.server
-            && let Ok(Some(st)) = child.try_wait()
-        {
-            self.status = format!("server exited ({st})");
-            self.server = None;
-            return true;
+    /// A message of the in-process server; tells the shell to show or hide the Requests tab.
+    pub fn on_server(&mut self, m: ServerMsg) -> Option<Tab> {
+        match m {
+            ServerMsg::Started(Ok(h)) => {
+                let s = self.server.as_mut()?;
+                srv::on_started(s, h);
+                self.status = format!("serving {} ({})", s.url, s.device);
+                Some(Tab::Show)
+            }
+            ServerMsg::Started(Err(e)) => {
+                self.server = None;
+                self.status = format!("failed to start server: {e}");
+                None
+            }
+            ServerMsg::Stopped(r) => {
+                self.server = None;
+                self.status = match r {
+                    Ok(()) => "server stopped".into(),
+                    Err(e) => format!("server stopped with an error: {e}"),
+                };
+                Some(Tab::Hide)
+            }
+            ServerMsg::Sync(v) => {
+                self.requests.sync(v);
+                None
+            }
+            ServerMsg::Job(ev) => {
+                self.requests.apply(ev);
+                None
+            }
         }
-        false
+    }
+
+    /// Slow tick: live request timers while a server job is open.
+    pub fn tick(&mut self) -> bool {
+        self.server.is_some() && self.requests.rows.iter().any(|r| r.ended.is_none())
     }
 
     /// Read the system clipboard on a thread; the text arrives as [`Msg::Clipboard`].
@@ -562,10 +620,10 @@ impl State {
         if let Some(d) = &self.dl {
             d.cancel();
         }
-        if let Some((mut c, _)) = self.server.take() {
-            let _ = c.kill();
-            let _ = c.wait();
+        if let Some(c) = &self.local_cancel {
+            c.store(true, Ordering::Relaxed);
         }
+        srv::shutdown(self.server.take());
         // joins the worker after the current page
         drop(self.engine.take());
     }

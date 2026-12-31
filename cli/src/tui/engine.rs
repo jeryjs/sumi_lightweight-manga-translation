@@ -26,6 +26,10 @@ pub enum EngineEvent {
     Reused {
         devices: String,
     },
+    /// the batch runs on the in-process API server's engine, after every API job
+    Shared {
+        device: String,
+    },
     PageStart {
         index: usize,
     },

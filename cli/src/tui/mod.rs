@@ -10,6 +10,7 @@ mod commands;
 mod engine;
 mod inputs;
 mod overlays;
+mod server;
 mod shell;
 mod state;
 mod theme;

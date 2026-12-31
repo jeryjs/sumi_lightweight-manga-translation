@@ -106,6 +106,126 @@ else [serve] in sumi.toml, else 0.0.0.0:5031. The result and its source are logg
 
 /// Parse `args` (everything after `sumi serve`) and serve until Ctrl-C.
 pub fn run(args: impl IntoIterator<Item = String>, host: &Host) -> Result<()> {
+    let Some(p) = prepare(args, host)? else {
+        print!("{USAGE}");
+        return Ok(());
+    };
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    rt.block_on(crate::serve(p.cfg))
+}
+
+/// A resolved server configuration, ready to [`start`].
+pub struct Prepared {
+    pub cfg: ServerConfig,
+}
+
+/// A server running in this process (the TUI's "Serve API"): its own tokio runtime on a thread.
+/// [`ServerHandle::stop`] (or dropping it) shuts down gracefully: no new connections, waiting
+/// jobs dropped, the running page stopped at its next check, models freed.
+pub struct ServerHandle {
+    pub state: std::sync::Arc<crate::State>,
+    /// connectable URL (loopback for a wildcard bind)
+    pub url: String,
+    pub token: String,
+    pub bind: std::net::SocketAddr,
+    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<Result<()>>>,
+}
+
+/// Load the engine, bind and serve on a new thread; returns once listening (or the error).
+/// Blocks for the model load: call it off the UI thread.
+pub fn start(p: Prepared) -> Result<ServerHandle> {
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let thread = std::thread::Builder::new()
+        .name("sumi-server".into())
+        .spawn(move || -> Result<()> {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .thread_name("sumi-http")
+                .build()?;
+            rt.block_on(async move {
+                let state = match crate::State::new(p.cfg) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(anyhow!("{e:#}")));
+                        return Ok(());
+                    }
+                };
+                let listener = match crate::bind(&state).await {
+                    Ok(l) => l,
+                    Err(e) => {
+                        state.close_engine();
+                        let _ = ready_tx.send(Err(e));
+                        return Ok(());
+                    }
+                };
+                let addr = listener.local_addr()?;
+                let _ = ready_tx.send(Ok((state.clone(), addr)));
+                crate::serve_until(state, listener, async {
+                    let _ = stop_rx.await;
+                })
+                .await
+            })
+        })?;
+    match ready_rx.recv() {
+        Ok(Ok((state, bind))) => Ok(ServerHandle {
+            url: bind::connect_url(bind),
+            token: state.settings.token.clone(),
+            state,
+            bind,
+            shutdown: Some(stop_tx),
+            thread: Some(thread),
+        }),
+        Ok(Err(e)) => {
+            let _ = thread.join();
+            Err(e)
+        }
+        Err(_) => match thread.join() {
+            Ok(Err(e)) => Err(e),
+            _ => Err(anyhow!("server thread ended while starting")),
+        },
+    }
+}
+
+impl std::fmt::Debug for ServerHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // the token stays out of debug output
+        f.debug_struct("ServerHandle")
+            .field("url", &self.url)
+            .field("bind", &self.bind)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ServerHandle {
+    /// Graceful shutdown; returns once the server thread ended.
+    pub fn stop(mut self) -> Result<()> {
+        self.shut()
+    }
+
+    fn shut(&mut self) -> Result<()> {
+        if let Some(tx) = self.shutdown.take() {
+            let _ = tx.send(());
+        }
+        match self.thread.take().map(|t| t.join()) {
+            Some(Ok(r)) => r,
+            Some(Err(_)) => Err(anyhow!("server thread panicked")),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for ServerHandle {
+    fn drop(&mut self) {
+        let _ = self.shut();
+    }
+}
+
+/// Parse `args` and resolve the configuration (no output); `None` = `--help` was asked.
+pub fn prepare(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Option<Prepared>> {
     let mut args = args.into_iter();
     let mut settings = Settings::default();
     let mut token_file: Option<PathBuf> = None;
@@ -223,10 +343,7 @@ pub fn run(args: impl IntoIterator<Item = String>, host: &Host) -> Result<()> {
                 hook_flags.push(a.clone());
                 hooks.fail_code = Some(val("--fail-code")?)
             }
-            "--help" | "-h" => {
-                print!("{USAGE}");
-                return Ok(());
-            }
+            "--help" | "-h" => return Ok(None),
             other => bail!("unknown argument {other} (see --help)"),
         }
     }
@@ -349,13 +466,12 @@ pub fn run(args: impl IntoIterator<Item = String>, host: &Host) -> Result<()> {
         .map(|(k, v)| format!("{k}={}", v[0]))
         .collect();
     tracing::info!(catalogue = %src, models = %active.join(" "), "models");
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?;
-    rt.block_on(crate::serve(ServerConfig {
-        settings,
-        engine,
-        hooks,
+    Ok(Some(Prepared {
+        cfg: ServerConfig {
+            settings,
+            engine,
+            hooks,
+        },
     }))
 }
 

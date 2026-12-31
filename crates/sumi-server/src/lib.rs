@@ -8,6 +8,7 @@
 mod blob;
 mod config;
 mod encode;
+pub mod events;
 mod fetch;
 mod hooks;
 mod http;
@@ -25,28 +26,50 @@ pub use config::{
 pub use hooks::TestHooks;
 pub use http::router;
 pub use identity::{BUILD, Identity};
+pub use launch::{Prepared, ServerHandle};
 pub use state::State;
 
 /// Bind and serve until Ctrl-C. Prints `LISTENING http://host:port` (same line the mock prints,
 /// so harnesses can wait for it). A wildcard bind prints the loopback URL (connectable on Windows).
 pub async fn serve(cfg: ServerConfig) -> anyhow::Result<()> {
-    let host = cfg.settings.host.clone();
-    let port = cfg.settings.port;
     let state = State::new(cfg)?;
-    let engine_version = state.engine_version.clone();
-    let app = router(state);
-    let listener = tokio::net::TcpListener::bind((host.as_str(), port)).await?;
-    let local = listener.local_addr()?;
-    println!("LISTENING {}", sumi_runtime::bind::connect_url(local));
+    let listener = bind(&state).await?;
+    println!(
+        "LISTENING {}",
+        sumi_runtime::bind::connect_url(listener.local_addr()?)
+    );
+    serve_until(state, listener, async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
+    .await
+}
+
+/// Bind the configured address.
+pub(crate) async fn bind(state: &State) -> anyhow::Result<tokio::net::TcpListener> {
+    let s = &state.settings;
+    let listener = tokio::net::TcpListener::bind((s.host.as_str(), s.port)).await?;
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
-        addr = %local,
-        engine = %engine_version,
+        addr = %listener.local_addr()?,
+        engine = %state.engine_version,
         "listening (protocol v1)"
     );
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
+    Ok(listener)
+}
+
+/// Serve until `shutdown` resolves, then stop the engine (waiting jobs dropped, the running one
+/// stops at its next check) and finish open responses.
+pub(crate) async fn serve_until(
+    state: Arc<State>,
+    listener: tokio::net::TcpListener,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> anyhow::Result<()> {
+    let st = state.clone();
+    axum::serve(listener, router(state))
+        .with_graceful_shutdown(async move {
+            shutdown.await;
+            st.close_engine();
+            st.notify();
         })
         .await?;
     Ok(())
