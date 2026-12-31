@@ -56,9 +56,17 @@ pub const EXIT_FORCED: i32 = 130;
 /// mock prints the same, harnesses wait for it); a wildcard bind prints the loopback URL. The
 /// console (banner, request lines, stats: [console]) goes to the log.
 pub async fn serve(p: Prepared) -> anyhow::Result<()> {
-    let started = std::time::Instant::now();
     // listen from the start: a stop during the model load must work too (S4)
-    let mut sigs = signals();
+    serve_with(p, signals()).await
+}
+
+/// [`serve`] with stop signals that were already being watched (`sumi serve` installs them
+/// before parsing flags, so a Ctrl-C in the first seconds is handled too).
+pub(crate) async fn serve_with(
+    p: Prepared,
+    mut sigs: tokio::sync::mpsc::UnboundedReceiver<&'static str>,
+) -> anyhow::Result<()> {
+    let started = std::time::Instant::now();
     let cfg = p.cfg;
     let mut load = tokio::task::spawn_blocking(move || State::new(cfg));
     let state = tokio::select! {
@@ -110,7 +118,7 @@ pub async fn serve(p: Prepared) -> anyhow::Result<()> {
 
 /// Every termination request, as it arrives (a second one forces the exit). Handlers stay
 /// installed for the life of the process, so a press is never left to the default handler.
-fn signals() -> tokio::sync::mpsc::UnboundedReceiver<&'static str> {
+pub(crate) fn signals() -> tokio::sync::mpsc::UnboundedReceiver<&'static str> {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     #[cfg(unix)]
     {

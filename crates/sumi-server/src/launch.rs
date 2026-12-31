@@ -118,15 +118,36 @@ else [serve] in sumi.toml, else 0.0.0.0:5031. The result and its source are logg
 ";
 
 /// Parse `args` (everything after `sumi serve`) and serve until SIGINT / SIGTERM.
-pub fn run(args: impl IntoIterator<Item = String>, host: &Host) -> Result<()> {
-    let Some(p) = prepare(args, host)? else {
-        print!("{USAGE}");
-        return Ok(());
-    };
+pub fn run(args: impl IntoIterator<Item = String> + Send, host: &Host) -> Result<()> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    rt.block_on(crate::serve(p))
+    // stop signals are watched before anything else: a Ctrl-C while flags, token and config are
+    // resolved stops cleanly instead of reaching the default handler
+    let mut sigs = {
+        let _rt = rt.enter();
+        crate::signals()
+    };
+    let prepared = std::thread::scope(|s| {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        s.spawn(move || {
+            let _ = tx.send(prepare(args, host));
+        });
+        rt.block_on(async {
+            tokio::select! {
+                r = rx => r.map_err(|_| anyhow::anyhow!("serve start-up thread panicked"))?,
+                Some(sig) = sigs.recv() => {
+                    crate::console::stopped_while_loading(sig);
+                    std::process::exit(0);
+                }
+            }
+        })
+    })?;
+    let Some(p) = prepared else {
+        print!("{USAGE}");
+        return Ok(());
+    };
+    rt.block_on(crate::serve_with(p, sigs))
 }
 
 /// A resolved server configuration, ready to [`start`].
