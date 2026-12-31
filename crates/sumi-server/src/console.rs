@@ -39,8 +39,23 @@ pub struct Options {
     pub tier: String,
     /// where the model catalogue came from
     pub catalogue: String,
-    /// DATA_DIR/token when the token was generated or reused from there
+    /// the file holding the token: DATA_DIR/token (generated or reused) or --token-file
     pub token_file: Option<PathBuf>,
+    /// false (`--token-hidden` / `[serve] show_token = false`): the banner names the file instead
+    pub show_token: bool,
+}
+
+/// Stands in for a hidden token.
+const HIDDEN: &str = "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}";
+
+/// The banner's token row: the token (and its file), or a mask that says where to find it.
+fn token_text(token: &str, show: bool, file: Option<&std::path::Path>) -> String {
+    match (show, file) {
+        (true, Some(f)) => format!("{token}  (saved in {})", f.display()),
+        (true, None) => token.to_string(),
+        (false, Some(f)) => format!("{HIDDEN} (see {})", f.display()),
+        (false, None) => format!("{HIDDEN} (set by --token)"),
+    }
 }
 
 /// The id as shown: the first 12 characters (the log's job key, D40).
@@ -107,10 +122,7 @@ pub(crate) fn banner(state: &State, o: &Options, url: &str, ready: Duration) {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let token = match &o.token_file {
-        Some(f) => format!("{}  (saved in {})", s.token, f.display()),
-        None => s.token.clone(),
-    };
+    let token = token_text(&s.token, o.show_token, o.token_file.as_deref());
     tracing::info!(
         target: CONSOLE,
         kind = "banner",
@@ -343,6 +355,24 @@ mod tests {
         assert_eq!(stage_times(&t), "detect 120ms · ocr 300ms · inpaint 512ms");
         assert_eq!(pct(&[1.0, 2.0, 3.0, 4.0], 0.5), 3.0);
         assert_eq!(pct(&[5.0], 0.9), 5.0);
+    }
+
+    #[test]
+    fn hidden_token_names_its_file_and_never_the_token() {
+        let f = std::path::Path::new("data/token");
+        assert_eq!(
+            token_text("sumi-ab", true, Some(f)),
+            "sumi-ab  (saved in data/token)"
+        );
+        assert_eq!(token_text("sumi-ab", true, None), "sumi-ab");
+        let hidden = token_text("sumi-ab", false, Some(f));
+        assert_eq!(hidden, format!("{HIDDEN} (see data/token)"));
+        assert_eq!(HIDDEN.chars().count(), 8);
+        let flag = token_text("sumi-ab", false, None);
+        assert!(
+            !hidden.contains("sumi-ab") && !flag.contains("sumi-ab"),
+            "{flag}"
+        );
     }
 
     #[test]

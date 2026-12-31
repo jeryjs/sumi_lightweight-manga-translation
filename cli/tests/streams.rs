@@ -217,3 +217,74 @@ fn serve_console_banner_plain_on_a_pipe_and_json_on_request() {
         }
     }
 }
+
+/// sumi serve --token-hidden: the generated token is on no stderr line (trace level, every
+/// target) and not in the log file; the banner shows a mask and names the token file.
+#[test]
+fn serve_token_hidden_keeps_the_token_out_of_every_log() {
+    let dir = scratch("serve-hidden");
+    let data = dir.join("data");
+    let mut child = sumi(&dir)
+        .env_remove("CLICOLOR_FORCE")
+        .env_remove("FORCE_COLOR")
+        .args([
+            "serve",
+            "--port",
+            "0",
+            "--token-hidden",
+            "--no-gpu",
+            "--no-warm",
+        ])
+        .args(["--backend", "none", "--data-dir"])
+        .arg(&data)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let mut err_pipe = child.stderr.take().unwrap();
+    let err = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = err_pipe.read_to_string(&mut s);
+        s
+    });
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut first = String::new();
+        let _ = BufReader::new(&mut stdout).read_line(&mut first);
+        let _ = tx.send(first);
+    });
+    let first = rx
+        .recv_timeout(Duration::from_secs(300))
+        .expect("no LISTENING in 300 s");
+    std::thread::sleep(Duration::from_millis(500));
+    let _ = child.kill();
+    let _ = child.wait();
+    let stderr = err.join().unwrap_or_default();
+    if first.is_empty() {
+        assert!(
+            stderr.contains("ONNX Runtime") || stderr.contains("model"),
+            "{stderr}"
+        );
+        eprintln!("skipped: no ONNX Runtime / models here");
+        return;
+    }
+    let token = std::fs::read_to_string(data.join("token")).unwrap();
+    let token = token.trim();
+    assert!(token.starts_with("sumi-"), "{token:?}");
+    assert!(!stderr.contains(token), "token on stderr:\n{stderr}");
+    let file = data.join("token").display().to_string();
+    assert!(
+        stderr
+            .lines()
+            .any(|l| l.contains("\u{2022}\u{2022}\u{2022}\u{2022}") && l.contains(&file)),
+        "{stderr}"
+    );
+    // the log file of the project root (bootstrap root = the crate dir for test builds)
+    let logs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("data/logs");
+    for name in ["sumi.log", "sumi.log.1"] {
+        if let Ok(s) = std::fs::read_to_string(logs.join(name)) {
+            assert!(!s.contains(token), "token in {name}");
+        }
+    }
+}

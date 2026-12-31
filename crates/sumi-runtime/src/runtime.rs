@@ -242,27 +242,60 @@ pub fn set_ort_log_level(max: tracing::level_filters::LevelFilter) {
     }
 }
 
+/// ONNX Runtime warnings that are expected on every CUDA session load and need no action: the
+/// partitioner placing shape ops on the CPU ("nodes were not assigned to the preferred execution
+/// providers") and the Memcpy nodes that placement implies. Matched by the reporting function in
+/// `location` (file:line function; the line is ignored) or a short stable phrase of the message,
+/// so a reworded or moved message still matches by the other.
+const ORT_EXPECTED: [(&str, &str); 2] = [
+    ("MemcpyTransformer", "memcpy nodes are added"),
+    (
+        "VerifyEachNodeIsAssignedToAnEp",
+        "not assigned to the preferred execution provider",
+    ),
+];
+
+/// The tracing level of an ONNX Runtime message: verbose and info are trace; the expected
+/// load-time warnings ([ORT_EXPECTED]) are debug; other warnings stay warn; error and fatal
+/// are error.
+fn ort_level(level: ort::logging::LogLevel, location: &str, message: &str) -> tracing::Level {
+    use ort::logging::LogLevel;
+    match level {
+        LogLevel::Verbose | LogLevel::Info => tracing::Level::TRACE,
+        LogLevel::Warning => {
+            let msg = message.to_ascii_lowercase();
+            let expected = ORT_EXPECTED
+                .iter()
+                .any(|(func, phrase)| location.contains(func) || msg.contains(phrase));
+            if expected {
+                tracing::Level::DEBUG
+            } else {
+                tracing::Level::WARN
+            }
+        }
+        LogLevel::Error | LogLevel::Fatal => tracing::Level::ERROR,
+    }
+}
+
 /// ONNX Runtime's logger: each message becomes a tracing event (target "ort") on the thread that
 /// logged it, so it belongs to the job span entered there.
 fn ort_log(level: ort::logging::LogLevel, category: &str, id: &str, location: &str, message: &str) {
-    use ort::logging::LogLevel;
     let message = message.trim_end();
-    match level {
-        LogLevel::Verbose => {
+    if matches!(level, ort::logging::LogLevel::Fatal) {
+        tracing::error!(target: "ort", category, logger = id, location, fatal = true, "{message}");
+        return;
+    }
+    match ort_level(level, location, message) {
+        tracing::Level::TRACE => {
             tracing::trace!(target: "ort", category, logger = id, location, "{message}")
         }
-        LogLevel::Info => {
-            tracing::trace!(target: "ort", category, logger = id, location, "{message}")
+        tracing::Level::DEBUG => {
+            tracing::debug!(target: "ort", category, logger = id, location, "{message}")
         }
-        LogLevel::Warning => {
+        tracing::Level::WARN => {
             tracing::warn!(target: "ort", category, logger = id, location, "{message}")
         }
-        LogLevel::Error => {
-            tracing::error!(target: "ort", category, logger = id, location, "{message}")
-        }
-        LogLevel::Fatal => {
-            tracing::error!(target: "ort", category, logger = id, location, fatal = true, "{message}")
-        }
+        _ => tracing::error!(target: "ort", category, logger = id, location, "{message}"),
     }
 }
 
@@ -507,4 +540,65 @@ pub fn run_f32<R>(
         .try_extract_tensor::<f32>()
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
     Ok(f(shape, data))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ort_level;
+    use ort::logging::LogLevel;
+    use tracing::Level;
+
+    // as ONNX Runtime 1.2x reports them (cli/data/logs/sumi.log)
+    const MEMCPY: (&str, &str) = (
+        "transformer_memcpy.cc:111 onnxruntime::MemcpyTransformer::ApplyImpl",
+        "414 Memcpy nodes are added to the graph main_graph for CUDAExecutionProvider. It might have negative impact on performance (including unable to run CUDA graph).",
+    );
+    const UNASSIGNED: (&str, &str) = (
+        "session_state.cc:1618 onnxruntime::VerifyEachNodeIsAssignedToAnEp",
+        "Some nodes were not assigned to the preferred execution providers which may or may not have an negative impact on performance.",
+    );
+
+    #[test]
+    fn expected_load_warnings_are_debug() {
+        for (loc, msg) in [MEMCPY, UNASSIGNED] {
+            assert_eq!(
+                ort_level(LogLevel::Warning, loc, msg),
+                Level::DEBUG,
+                "{msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn match_survives_a_moved_line_or_a_reworded_message() {
+        // other line number, same function
+        let loc = "transformer_memcpy.cc:140 onnxruntime::MemcpyTransformer::ApplyImpl";
+        assert_eq!(ort_level(LogLevel::Warning, loc, "reworded"), Level::DEBUG);
+        // unknown location, message phrase still there
+        let msg = "12 Memcpy nodes are added to the graph sub for CUDAExecutionProvider.";
+        assert_eq!(ort_level(LogLevel::Warning, "", msg), Level::DEBUG);
+        let msg = "Some nodes were NOT ASSIGNED to the preferred execution providers.";
+        assert_eq!(ort_level(LogLevel::Warning, "x.cc:1 f", msg), Level::DEBUG);
+    }
+
+    #[test]
+    fn real_warnings_and_errors_keep_their_level() {
+        let loc = "cuda_execution_provider.cc:200 onnxruntime::CUDAExecutionProvider";
+        let msg = "CUDA failure 2: out of memory";
+        assert_eq!(ort_level(LogLevel::Warning, loc, msg), Level::WARN);
+        assert_eq!(ort_level(LogLevel::Error, loc, msg), Level::ERROR);
+        assert_eq!(ort_level(LogLevel::Fatal, loc, msg), Level::ERROR);
+        // an error from the memcpy transformer is still an error
+        assert_eq!(ort_level(LogLevel::Error, MEMCPY.0, MEMCPY.1), Level::ERROR);
+        assert_eq!(
+            ort_level(LogLevel::Fatal, UNASSIGNED.0, UNASSIGNED.1),
+            Level::ERROR
+        );
+    }
+
+    #[test]
+    fn verbose_and_info_are_trace() {
+        assert_eq!(ort_level(LogLevel::Verbose, "", "x"), Level::TRACE);
+        assert_eq!(ort_level(LogLevel::Info, MEMCPY.0, MEMCPY.1), Level::TRACE);
+    }
 }

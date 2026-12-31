@@ -133,6 +133,7 @@ pub fn serve_host(config_label: String) -> Result<sumi_server::launch::Host> {
         tier: models::preset_tier(&cfg.models.preset)?,
         overrides: cfg.models.overrides(),
         gpu: cfg.runtime.device != "cpu",
+        show_token: cfg.serve.show_token.unwrap_or(true),
     })
 }
 

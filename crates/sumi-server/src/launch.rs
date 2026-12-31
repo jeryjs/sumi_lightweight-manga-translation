@@ -29,6 +29,9 @@ pub struct Host {
     pub overrides: sumi_engine::catalog::Overrides,
     /// try CUDA (`--no-gpu` turns it off)
     pub gpu: bool,
+    /// show the bearer token in the banner and the log (`[serve] show_token`; `--token-hidden`
+    /// overrides)
+    pub show_token: bool,
 }
 
 /// The token in `DATA_DIR/token`, or a new `sumi-<32 hex>` one written there (D29).
@@ -63,6 +66,8 @@ Options:
   --token TOKEN            bearer token (default: a generated sumi-<random> token, saved as
                            DATA_DIR/token and reused on later starts; printed at start)
   --token-file PATH        read the bearer token from a file (overrides --token)
+  --token-hidden           keep the token out of the banner and every log line (the banner
+                           names its file instead; default: [serve] show_token in sumi.toml)
   --data-dir DIR           spool/cache directory (default sumi-server-data)
   --root DIR               dir with models/, runtime/, assets/ (default: the sumi project root)
   --layout-dir DIR         layout model dir (default ROOT/models/layout-highres)
@@ -235,6 +240,7 @@ pub fn prepare(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Op
     let mut args = args.into_iter();
     let mut settings = Settings::default();
     let mut token_file: Option<PathBuf> = None;
+    let mut show_token = host.show_token;
     let (mut flag_host, mut flag_port) = (None::<String>, None::<u16>);
     let (mut root, mut layout_dir, mut ocr_dir, mut inpaint, mut inpaint_fallback) = (
         None::<PathBuf>,
@@ -270,6 +276,7 @@ pub fn prepare(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Op
             }
             "--token" => settings.token = val("--token")?,
             "--token-file" => token_file = Some(PathBuf::from(val("--token-file")?)),
+            "--token-hidden" => show_token = false,
             "--data-dir" => settings.data_dir = PathBuf::from(val("--data-dir")?),
             "--root" => root = Some(PathBuf::from(val("--root")?)),
             "--layout-dir" => layout_dir = Some(PathBuf::from(val("--layout-dir")?)),
@@ -394,15 +401,17 @@ pub fn prepare(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Op
             .with_context(|| format!("read token file {}", f.display()))?
             .trim()
             .to_string();
+        token_path = Some(f);
     }
     if settings.token.is_empty() {
+        let f = settings.data_dir.join("token");
         settings.token = generated_token(&settings.data_dir)?;
-        token_path = Some(settings.data_dir.join("token"));
-        tracing::info!(
-            token = %settings.token,
-            file = %settings.data_dir.join("token").display(),
-            "bearer token"
-        );
+        if show_token {
+            tracing::info!(token = %settings.token, file = %f.display(), "bearer token");
+        } else {
+            tracing::info!(file = %f.display(), "bearer token (hidden)");
+        }
+        token_path = Some(f);
     }
     // --root replaces every host default derived from the project root
     let (root, models, runtime_base, translate_base) = match root {
@@ -502,6 +511,7 @@ pub fn prepare(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Op
             tier: tier_desc,
             catalogue: src.to_string(),
             token_file: token_path,
+            show_token,
         },
     }))
 }
