@@ -148,7 +148,7 @@
   redesign) -> owner approves plan -> U1.. implementation. H2 Hugging Face draft for h792/h1032/h1272 (owner submits).
 - Approved (D40), in order: U1 logging -> U2 shell -> U3 Logs tab + U4 Requests (TUI-started API only) and S2 themed
   pm2-friendly `sumi serve` console (parallel) -> U5 Status -> U6 Translator overlay -> U7 mouse polish + visual pass.
-  Done: U1 (01cab88, 3f5ea95, bf065cf), U2 (7e215b3), U3 (3665c35, 1cf370a), U4 (e7a5a91), U5 (2e5e93a), S2 (6f892a6), S3 (58526fe, 3bd6010), U6 (bd828d4, bab9837), U7 (b1f349a), U7b (a2c2cb3, 1a36d39), S4 (412967d). D40 done. Done: T3 (sumi 831cb87, Tachi 627939ec89 not pushed), W1 sweep (90dc9f4..8df63f0).
+  Done: U1 (01cab88, 3f5ea95, bf065cf), U2 (7e215b3), U3 (3665c35, 1cf370a), U4 (e7a5a91), U5 (2e5e93a), S2 (6f892a6), S3 (58526fe, 3bd6010), U6 (bd828d4, bab9837), U7 (b1f349a), U7b (a2c2cb3, 1a36d39), S4 (412967d). D40 done. Done: T3 (sumi 831cb87, Tachi 627939ec89 not pushed), W1 sweep (90dc9f4..8df63f0). Done: P10 Tachi connector cleanup (Tachi 9d4ede4cc1..297416010f, sumi 0aa8ae0); follow-up open: card tier vs manual preset, partial-mark visibility check. Open from P10: refused wording and one-shot partial unseen on device; log depth in serve request line; protocol test depth>max -> 400; lettering shrinks on long llama-swap lines.
 - Done: H2 layout re-exports hosted at huggingface.co/jeryjs/koharu-layout-highres-sumi-onnx; catalogue urls added.
   Follow-up: re-host h1032/h1272 from the pinned toolchain to drop the LEGACY_MAIN exception in export-tier.py.
 - Order (owner, 2026-12-31): U6 fix -> U7 mouse polish -> cleanup sweep of the small items (engine, TUI/serve, Tachi).

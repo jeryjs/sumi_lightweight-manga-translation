@@ -308,3 +308,9 @@ fetch runs after the POST answered). `HEAD` responses carry the status only.
   (they keep their original pixels). Absent means complete.
 - A partial job is never reused: the next create with the same inputs re-runs it. Clients must show partial results
   but must not cache them.
+
+## /v1/info: tier and translators (P10, 2026-12-31)
+- Two optional, read-only fields: `tier` (string, the model tier/preset in use, e.g. "gpu-8g") and `translators`
+  (object: source language -> "local" | "none" | "<profile> (<model>)"). Absent on older servers and the mock.
+- Clients show them; they never choose models. `context.depth` stays a per-request client parameter, clamped to
+  `info.context.max_depth` (above it: 400).

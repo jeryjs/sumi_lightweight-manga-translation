@@ -94,6 +94,14 @@ A rewrite: sumi now runs on its own engine built around Koharu's models, and add
 - The TUI's API server keeps its token and cache in `<project>/data/server` (a new token is generated once).
 - Default theme is `sumi` when `sumi.toml` sets none; on light terminals the system theme underlines idle buttons.
 - One info log line per page, so the Logs job filter is useful without trace; trace no longer floods with ORT lines.
+- Tachi translation settings: the per-stage model pickers are gone; a read-only Server card shows the server version,
+  device, tier, the model each stage uses and the translator per language. Models are chosen on the server.
+- Tachi: "Token rejected" with a hint where to find the token, and plain connection errors (server not running, no
+  answer, unknown host, connection lost) instead of raw exception text.
+- Tachi: partly translated pages show a small amber mark; tapping it translates the page again.
+- Tachi: after a server restart, pages in progress resume within about a second of the server being back.
+- Tachi: download cleanup also removes translation folders left behind by deleted chapters or manga.
+- Server: `/v1/info` reports the resolved tier and the translator per source language.
 - `--lang` / `[translate].source` default to `auto` instead of Japanese.
 - Choose models lists catalogue models only; endpoint settings moved to the Translator screen. Old `[translate]` keys
   still load and are rewritten as a profile on the next save.
@@ -118,6 +126,9 @@ A rewrite: sumi now runs on its own engine built around Koharu's models, and add
 - Holding a command key in the TUI is no longer mistaken for a paste.
 - Model warnings show at the top of Configuration, visible at 80x24.
 - Inpaint-only API jobs erase whole bubbles, one patch per bubble.
+- Tachi: the context depth setting now really applies; the phone never sent it before.
+- Tachi: partly translated pages no longer fall back to the original in streaming mode, and chapters with such pages
+  are no longer counted as finished, so "Delete original" can't remove their pages.
 - Warnings and native ONNX Runtime/CUDA output no longer break the TUI screen; they go to the log instead.
 
 ### Removed
