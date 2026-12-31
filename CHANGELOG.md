@@ -47,6 +47,12 @@ A rewrite: sumi now runs on its own engine built around Koharu's models, and add
   pipes and dumb terminals get plain text, `CLICOLOR_FORCE=1` forces colour. `--log-format json` or `[log] format =
   "json"` for log collectors.
 - `sumi serve` shuts down cleanly on SIGTERM (systemd, pm2, docker stop), Ctrl-C and Ctrl-Break.
+- `sumi serve --token-hidden` / `[serve] show_token = false`: the banner masks the token and no log line contains it.
+- Translator screen: pick a local model or an endpoint per source language (Japanese, Chinese, default). Endpoint
+  profiles with presets (Gemini, OpenAI, OpenRouter, Ollama / LM Studio, custom), a model list fetched from the
+  endpoint, and a Test button that shows latency and the reply or the exact error. API keys go to the OS keyring by
+  default (an environment variable or plaintext only if you choose it). `sumi serve` and batch runs use the same setup.
+- `sumi doctor` shows the translator and key status for each language.
 - Log levels: `[log] level` in `sumi.toml` (error, warn, info, debug, trace, or per module), `-q` / `-v` / `-vv`, and
   `SUMI_LOG` / `RUST_LOG`. Logs always go to `data/logs/sumi.log` (rotated, 2 x 10 MB).
 
@@ -74,6 +80,9 @@ A rewrite: sumi now runs on its own engine built around Koharu's models, and add
 - Narrow terminals (under 100 columns) get a stacked layout.
 - Esc no longer quits from the main screen; use `q` or `Ctrl+C`.
 - `--lang` / `[translate].source` default to `auto` instead of Japanese.
+- Choose models lists catalogue models only; endpoint settings moved to the Translator screen. Old `[translate]` keys
+  still load and are rewritten as a profile on the next save.
+- `sumi serve` no longer prints ONNX Runtime "Memcpy nodes added" warnings at start (they are logged at debug).
 - Downloads use the system TLS on Windows and macOS and rustls elsewhere; no OpenSSL needed. sumi's engine and
   server now build for Android.
 - `sumi doctor`, the Models dialog and `sumi download-models` list the new models and what each is for.
