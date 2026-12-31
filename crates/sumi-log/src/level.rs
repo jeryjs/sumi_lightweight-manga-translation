@@ -19,6 +19,10 @@ const NOISY: &[&str] = &[
     "ureq_proto",
 ];
 
+/// Crates that flood at trace (ORT: ~20k lines per 3-page batch): capped at debug when the level
+/// is trace, unless a directive names them.
+const TRACE_NOISY: &[&str] = &["ort", "ptr_hash"];
+
 pub const DEFAULT_SINKS: &str = "info";
 pub const DEFAULT_STDERR: &str = "warn";
 
@@ -203,6 +207,17 @@ pub(crate) fn filter(d: &str) -> Result<(EnvFilter, LevelFilter)> {
             }
         }
     }
+    if p.default >= LevelFilter::TRACE {
+        for n in TRACE_NOISY {
+            if !p
+                .targets
+                .iter()
+                .any(|(t, _)| !t.is_empty() && n.starts_with(t.as_str()))
+            {
+                full.push_str(&format!(",{n}=debug"));
+            }
+        }
+    }
     let max = p.targets.iter().map(|t| t.1).fold(p.default, std::cmp::max);
     let f = EnvFilter::builder()
         .parse(&full)
@@ -334,5 +349,13 @@ mod tests {
         assert!(!f.to_string().contains("hyper=info"), "{f}");
         let (f, _) = filter("info").unwrap();
         assert!(!f.to_string().contains("hyper"), "{f}");
+        // ort / ptr_hash capped at debug only at trace, and not when named
+        let (f, _) = filter("trace").unwrap();
+        assert!(f.to_string().contains("ort=debug"), "{f}");
+        assert!(f.to_string().contains("ptr_hash=debug"), "{f}");
+        let (f, _) = filter("debug").unwrap();
+        assert!(!f.to_string().contains("ort="), "{f}");
+        let (f, _) = filter("trace,ort=trace").unwrap();
+        assert!(!f.to_string().contains("ort=debug"), "{f}");
     }
 }
