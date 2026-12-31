@@ -479,7 +479,12 @@ pub fn prepare(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Op
             p.is_file().then_some(p)
         }
     };
-    settings.device = device.unwrap_or_else(|| if gpu { "cuda".into() } else { "cpu".into() });
+    let base = device.unwrap_or_else(|| if gpu { "cuda".into() } else { "cpu".into() });
+    settings.device = device_desc(
+        &base,
+        gpu_name().as_deref(),
+        sumi_engine::stages::total_vram_mib(),
+    );
 
     let runtime = RuntimeConfig {
         translate_mem_mb: translate_mem.unwrap_or(runtime_base.translate_mem_mb),
@@ -560,6 +565,37 @@ pub fn prepare(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Op
     }))
 }
 
+/// `/v1/info` device with familiar detail after the backend name, so "cuda" reads as a graphics
+/// card: "cuda (NVIDIA GeForce RTX 4070, 12 GB)", "cpu (16 threads)". Display only: the job
+/// identity uses the gpu flag, not this string.
+pub fn device_desc(base: &str, gpu: Option<&str>, vram_mib: Option<u64>) -> String {
+    if base == "cpu" {
+        return match std::thread::available_parallelism() {
+            Ok(n) => format!("cpu ({} threads)", n.get()),
+            Err(_) => "cpu".to_string(),
+        };
+    }
+    match (gpu.map(str::trim).filter(|g| !g.is_empty()), vram_mib) {
+        (Some(g), Some(m)) => format!("{base} ({g}, {} GB)", (m + 512) / 1024),
+        (Some(g), None) => format!("{base} ({g})"),
+        _ => base.to_string(),
+    }
+}
+
+/// GPU 0 name via nvidia-smi; None when unavailable.
+fn gpu_name() -> Option<String> {
+    let o = std::process::Command::new("nvidia-smi")
+        .args(["--query-gpu=name", "--format=csv,noheader"])
+        .output()
+        .ok()?;
+    let s = String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .next()?
+        .trim()
+        .to_string();
+    (!s.is_empty()).then_some(s)
+}
+
 /// `/v1/info` tier: the preset actually running. "manual" when a `[models]` override is in
 /// effect (one set aside for the language does not count), else the resolved preset name.
 pub fn info_tier(
@@ -635,6 +671,21 @@ pub fn info_models(
 mod tests {
     use super::*;
     use sumi_engine::catalog::{Catalog, Overrides, resolve};
+
+    #[test]
+    fn device_desc_names_the_card() {
+        assert_eq!(
+            device_desc(
+                "cuda",
+                Some("NVIDIA GeForce RTX 5070 Ti Laptop GPU"),
+                Some(12227)
+            ),
+            "cuda (NVIDIA GeForce RTX 5070 Ti Laptop GPU, 12 GB)"
+        );
+        assert_eq!(device_desc("cuda", None, None), "cuda");
+        assert_eq!(device_desc("cuda", Some(" "), Some(8000)), "cuda");
+        assert!(device_desc("cpu", Some("x"), Some(1)).starts_with("cpu"));
+    }
 
     #[test]
     fn info_tier_is_manual_only_when_an_override_is_applied() {
