@@ -151,6 +151,8 @@
   Done: U1 (01cab88, 3f5ea95, bf065cf), U2 (7e215b3), U3 (3665c35, 1cf370a), U4 (e7a5a91), U5 (2e5e93a), S2 (6f892a6). Next: U6 Translator overlay, U7 mouse polish.
 - Done: H2 layout re-exports hosted at huggingface.co/jeryjs/koharu-layout-highres-sumi-onnx; catalogue urls added.
   Follow-up: re-host h1032/h1272 from the pinned toolchain to drop the LEGACY_MAIN exception in export-tier.py.
+- Order (owner, 2026-12-31): U6 fix -> U7 mouse polish -> cleanup sweep of the small items (engine, TUI/serve, Tachi).
+  Deferred until after the sweep: docs consolidation, release, git/PRs, branding.
 - Later (owner): Language sprint - test es, ko, ru, pt, fr (ExHentai non-H galleries + language filters) and implement proper
   support (OCR routing, fonts, prompts). Not started.
 - Done: P6 (Tachi sumi-translation e8e8ece3da, 86567e9341): background translation queue + worker, download hook via
