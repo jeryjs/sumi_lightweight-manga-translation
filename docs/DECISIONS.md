@@ -215,6 +215,15 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
   lite-4g 11.1 s/page, 1.37 GB. h792 measured: 20.7 s, 1.9 GB, recall 0.901 (not adopted). int8 main graph breaks detection.
 - Android test device: M52 only. WSA is not used (owner ruling, unstable and a poor proxy).
 
+## D41 On-device performance is judged inside Tachi (owner, 2026-12-31)
+- Phone performance work (Yakuyomi comparison, thread priority/caps, fp16, RAM, lag) happens while working on the
+  Tachi app, profiled with the reader open under real-world load, not on a bare device with nothing else running.
+- Hard rule: whatever Sumi does on a phone must never degrade the Tachiyomi reading experience (scroll, page turns,
+  UI responsiveness). Translation yields to the reader.
+- Yakuyomi notes (owner test): ~30 MB APK, ~250 MB models, claims ~250 MB RAM (its MODELS.md says 1.9-2.1 GB peak),
+  under 15 s/page and smooth alongside the reader; no on-device translator. Its repo sample pages are a reference
+  for the B1 bench corpus.
+
 ## D40 TUI shell + logging (owner-approved 2026-12-30, amended same day; design .references/reports/u0.md)
 - Rewrite the TUI shell, keep the views: tab bar, overlay stack, focus ring, command palette, real text input, no
   blocking work on the UI thread, redraw on change only, one persistent engine.
