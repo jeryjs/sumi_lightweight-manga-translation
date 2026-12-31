@@ -148,7 +148,7 @@
   redesign) -> owner approves plan -> U1.. implementation. H2 Hugging Face draft for h792/h1032/h1272 (owner submits).
 - Approved (D40), in order: U1 logging -> U2 shell -> U3 Logs tab + U4 Requests (TUI-started API only) and S2 themed
   pm2-friendly `sumi serve` console (parallel) -> U5 Status -> U6 Translator overlay -> U7 mouse polish + visual pass.
-  Done: U1 (01cab88, 3f5ea95, bf065cf), U2 (7e215b3), U3 (3665c35, 1cf370a), U4 (e7a5a91), U5 (2e5e93a), S2 (6f892a6), S3 (58526fe, 3bd6010), U6 (bd828d4, bab9837), U7 (b1f349a), U7b (a2c2cb3), S4 (412967d). D40 done. Next: small-item sweep.
+  Done: U1 (01cab88, 3f5ea95, bf065cf), U2 (7e215b3), U3 (3665c35, 1cf370a), U4 (e7a5a91), U5 (2e5e93a), S2 (6f892a6), S3 (58526fe, 3bd6010), U6 (bd828d4, bab9837), U7 (b1f349a), U7b (a2c2cb3, 1a36d39), S4 (412967d). D40 done. Next: small-item sweep.
 - Done: H2 layout re-exports hosted at huggingface.co/jeryjs/koharu-layout-highres-sumi-onnx; catalogue urls added.
   Follow-up: re-host h1032/h1272 from the pinned toolchain to drop the LEGACY_MAIN exception in export-tier.py.
 - Order (owner, 2026-12-31): U6 fix -> U7 mouse polish -> cleanup sweep of the small items (engine, TUI/serve, Tachi).
@@ -170,6 +170,8 @@
     check + judge, plus tokens, latency and cost. Forums disagree on gains; ship only if it measurably helps.
 - Sweep additions: system theme on light terminals (unselected buttons render as dark slabs); Ctrl+C in the first ~3 s
   of serve start-up unhandled; identity string still 'sumi-server 0.1.0' (one-time job-id invalidation).
+  Also: paste guard can swallow fast repeated command keys; make `sumi` the code-default theme (config.rs);
+  model warnings sit below the fold at 80x24.
 - Later (owner): Language sprint - test es, ko, ru, pt, fr (ExHentai non-H galleries + language filters) and implement proper
   support (OCR routing, fonts, prompts). Not started.
 - Done: P6 (Tachi sumi-translation e8e8ece3da, 86567e9341): background translation queue + worker, download hook via
