@@ -53,6 +53,10 @@ A rewrite: sumi now runs on its own engine built around Koharu's models, and add
   endpoint, and a Test button that shows latency and the reply or the exact error. API keys go to the OS keyring by
   default (an environment variable or plaintext only if you choose it). `sumi serve` and batch runs use the same setup.
 - `sumi doctor` shows the translator and key status for each language.
+- Right-click menus (copy a path, log line or request id, open a folder, cancel a job), double-click, draggable
+  scrollbars, hover tooltips and toasts in the TUI.
+- Redesigned Configuration panel; Choose models is the one models button, with Manage models as a tab inside it.
+- More comfortable spacing on larger terminals.
 - Log levels: `[log] level` in `sumi.toml` (error, warn, info, debug, trace, or per module), `-q` / `-v` / `-vv`, and
   `SUMI_LOG` / `RUST_LOG`. Logs always go to `data/logs/sumi.log` (rotated, 2 x 10 MB).
 
@@ -79,6 +83,8 @@ A rewrite: sumi now runs on its own engine built around Koharu's models, and add
 - File and folder pickers no longer freeze the TUI, and the TUI sits idle when nothing changes.
 - Narrow terminals (under 100 columns) get a stacked layout.
 - Esc no longer quits from the main screen; use `q` or `Ctrl+C`.
+- `sumi serve` shows `sumi <version> · API v1` instead of a separate server name and version.
+- A `[models]` override that doesn't fit the chosen language falls back to the preset's model with one warning.
 - `--lang` / `[translate].source` default to `auto` instead of Japanese.
 - Choose models lists catalogue models only; endpoint settings moved to the Translator screen. Old `[translate]` keys
   still load and are rewritten as a profile on the next save.
@@ -93,6 +99,11 @@ A rewrite: sumi now runs on its own engine built around Koharu's models, and add
 - "unable to find any user-specified roots" TLS error with OpenAI-compatible endpoints on Windows.
 - If CUDA fails to load, sumi now says so instead of quietly running on the CPU.
 - Signs, ISBNs and other Latin text are no longer covered with garbled lettering.
+- `sumi serve` stops on Ctrl+C while loading models and with open connections; a second press forces exit.
+- Choosing Japanese or Chinese in the TUI no longer empties the model list.
+- With `theme = system`, hovered and active buttons are no longer blacked out; hovering beside a button no longer
+  highlights it; pasting with no field focused no longer runs commands; successful batches show a green toast.
+- The TUI wakes up far less often when idle.
 - Warnings and native ONNX Runtime/CUDA output no longer break the TUI screen; they go to the log instead.
 
 ### Removed
