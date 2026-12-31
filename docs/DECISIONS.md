@@ -423,3 +423,35 @@ and reader/settings strings say "translation". Code markers stay `// Sumi -->`.
   recorded with links before being stated.
 - Consequences: say "self-hosted" / "local" next to the name where people could confuse the two (README, release
   notes). Re-check if the project is ever published to an app store or crates.io under this name.
+
+
+## D43 Custom instructions, capabilities and reasoning (owner, 2026-12-31; research: .references/reports/cr.md)
+- Custom instructions: one global field, max 2000 chars, trimmed, at the end of the system prompt behind a guard sentence
+  (style and wording only; never ids, block count, target language or reply format). Field options.instructions, part of
+  the canonical options (job id). Server default [translate] instructions; explicit "" turns it off. Prompt-taking
+  translators only, never Fume/Opus. Clients show it only when /v1/info advertises it for the routed translator.
+- Capabilities: profile override > endpoint metadata (OpenRouter, llama-swap, llama.cpp /props, Ollama, LM Studio) >
+  preset knowledge > colour-check probe (Test) > unknown (feature hidden). Absent metadata means unknown, never false.
+  No bundled LiteLLM map.
+- Reasoning: only the standard reasoning_effort, only when known supported; profile setting lowest (default) | off |
+  provider; never provider-specific objects on unknown endpoints. The mode is part of the engine identity.
+- Every step-down (response format, reasoning field, vision) is persisted per profile in the config, so a rejected call
+  shape is never sent again for that profile; it resets when base_url or model changes.
+
+## D44 Page image option (owner, 2026-12-31)
+- Optional "send the current page image" (options.vision): current page only, never previous pages; long side 1024 px.
+  Off by default and labelled not recommended (Koharu test and MangaVQA found no gain), but allowed. Shown only when the
+  routed translator accepts images. Part of the canonical options. Per-bubble crops and VLM OCR rejected.
+
+## D45 Connector onboarding (owner, 2026-12-31)
+- sumi serve and the TUI print a pairing QR (address + token) next to the URL/token, plus a line pointing to a PNG of the
+  same QR for terminals where it is not legible. Hidden token means no console QR.
+- Tachi: a camera icon on the connection fields scans it and fills both fields (still visible and editable), then tests.
+- A short guide under the master switch explains the setup and links to the Sumi guide page (one URL constant; repo guide
+  until the github.io site exists).
+- An Advanced settings switch hides the technical options; those rows carry an Advanced tag. Plain wording elsewhere.
+- LAN auto-discovery is out of scope for Tachi. Sumi stays CLI-first; README, guides and site may lean into that.
+
+## D46 Agent-first (owner, 2026-12-31)
+- Every Sumi feature must be fully usable by coding agents (pi, Claude Code, Codex, Antigravity...): non-interactive,
+  machine-readable, documented. One install path is a prompt the user pastes into their agent. Audit first (AG1).

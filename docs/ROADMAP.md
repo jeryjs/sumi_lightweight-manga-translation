@@ -268,3 +268,9 @@
 - Gate: no dropped frames on a low-end device (adb shell dumpsys gfxinfo <pkg> framestats); if a fade janks, drop to instant swap.
 
 - Done: E3 (761ad7a) bubble grouping + per-room lettering; corpus 0.787 s/page median, protocol 34/34 mock+real. Follow-up: group the server inpaint-only path (runner.rs) the same way.
+
+## Translator features, onboarding, agent use (2026-12-31; D43-D46)
+- C1 run (claude-auto): instructions, capabilities, reasoning, persisted step-downs, page-image option (server, TUI, Tachi).
+- P11 run (claude-auto): pairing QR (serve/TUI + PNG), Tachi scan, quick guide, Advanced switch, plain wording.
+- AG1 (research): agent-use audit of every command, install-by-prompt design, task split.
+- Open: switch the guide link to the github.io site when it exists. C2 A/B measurement: owner decides.
