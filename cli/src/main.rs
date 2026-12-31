@@ -1,37 +1,64 @@
 //! `sumi` CLI (bare `sumi` in a terminal opens the TUI):
-//!   sumi [tui] [INPUT...]          interactive mouse TUI
-//!   sumi config                    edit sumi.toml in a TUI
-//!   sumi [--config FILE] [-q|-v|-vv] INPUT... [-o OUTDIR] [PIPELINE FLAGS]
-//!   sumi serve [SERVER FLAGS]          API v1 server (sumi-server library; `sumi serve --help`)
-//!   sumi download-models [KEY...]
+//!   sumi [tui] [INPUT...]                 interactive mouse TUI (needs a terminal)
+//!   sumi config [get|set|unset|validate|paths|set-secret]   settings (bare: TUI editor)
+//!   sumi [--config FILE] [-q|-v|-vv] INPUT... [-o OUTDIR] [--json] [PIPELINE FLAGS]
+//!   sumi serve [SERVER FLAGS]             API v1 server (sumi-server library; `sumi help serve`)
+//!   sumi doctor [--json] [--tier T]
+//!   sumi download-models [ID...|--all] [--tier T] [--dry-run] [--json]
+//!   sumi models status [--json] [--tier T]
 //!
-//! PIPELINE FLAGS: --backend config|local, --lang auto|ja|zh, --device auto|cuda|cpu,
+//! PIPELINE FLAGS: --backend config|local, --lang auto|ja|zh, --device auto|cuda|cpu, --tier,
 //!   --no-sfx, --no-uppercase, --debug, --meta
 //!
 //! Defaults for `--device` and `--backend` (and paths, GPU cap, translator endpoint) come from
-//! `sumi.toml` at the project root; CLI flags override the config.
+//! `sumi.toml` at the project root; CLI flags override the config. Exit codes and the JSON error
+//! object are shared by every command (`sumi::agent`).
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
 use anyhow::{Result, anyhow};
-use clap::{Args, Parser, Subcommand};
+use clap::{ArgGroup, Args, Parser, Subcommand};
 
+use sumi::agent::{self, EXIT_CODES, config_cmd, doctor, exit, models_cmd, usage};
 use sumi::config::{self, Config};
 use sumi::engine::{BatchEvent, EngineHost, PageInfo, PipelineOptions, default_out_dir};
 use sumi::models;
 use sumi_log::Verbosity;
-use sumi_runtime::runtime::{DevicePref, project_root};
+use sumi_runtime::runtime::DevicePref;
 
 mod tui;
+
+const TOP_HELP: &str = concat!(
+    "Examples:
+  sumi --json pages/ -o out        translate a folder, one JSON object per page (NDJSON)
+  sumi doctor --json               hardware, tier, translators, models, paths
+  sumi download-models --json      fetch the models the settings need
+  sumi config set models.preset gpu-4g
+  sumi serve --host 127.0.0.1      API server (first stdout line: LISTENING <url>)
+
+With --json every error is one object on stdout: {\"ok\":false,\"error\":{\"code\",\"message\"}}.
+
+",
+    // keep in sync with sumi_server::launch::EXIT_CODES (asserted in tests)
+    "Exit codes:
+  0    success
+  1    error: config, runtime, models, I/O (stderr; a JSON error object on stdout with --json)
+  2    bad arguments, or an interactive command (tui, config) without a terminal
+  3    partly failed: some pages (batch) or models (download-models) failed
+  130  forced stop (a second Ctrl-C / SIGTERM)
+"
+);
 
 #[derive(Parser, Debug)]
 #[command(
     name = "sumi",
     version,
     about = "Local light manga translation pipeline (JP->EN): detect, OCR, translate, inpaint, letter (incl. SFX)",
-    subcommand_negates_reqs = true
+    subcommand_negates_reqs = true,
+    after_help = TOP_HELP
 )]
 struct Cli {
     /// config file (default: `<root>/sumi.toml` when present)
@@ -62,8 +89,8 @@ struct Cli {
     #[arg(short = 'o', long = "out")]
     out: Option<PathBuf>,
 
-    /// machine-readable output: one JSON object per page on stdout (NDJSON), logs on stderr.
-    /// Exit codes: 0 ok, 1 fatal error, 2 bad arguments, 3 some pages failed
+    /// machine-readable output: one JSON object per page on stdout (NDJSON), then a summary;
+    /// logs on stderr; errors as {"ok":false,"error":{...}}
     #[arg(long)]
     json: bool,
 
@@ -71,9 +98,20 @@ struct Cli {
     pipe: PipelineArgs,
 }
 
+const TIERS: [&str; 7] = [
+    "auto",
+    "gpu-8g",
+    "gpu-4g",
+    "cpu-16g",
+    "mobile-8g",
+    "lite-4g",
+    "manual",
+];
+
 #[derive(Subcommand, Debug)]
 enum Command {
     /// Interactive mouse TUI (default when `sumi` runs without inputs in a terminal)
+    #[command(after_help = EXIT_CODES)]
     Tui {
         /// pre-load these pages / folders
         inputs: Vec<PathBuf>,
@@ -83,22 +121,123 @@ enum Command {
         #[command(flatten)]
         pipe: PipelineArgs,
     },
-    /// Edit sumi.toml in a TUI
-    Config,
-    /// Show detected hardware, the defaults picked for it, and model/runtime status
-    Doctor,
+    /// Read or change sumi.toml (no subcommand: edit it in a TUI)
+    #[command(after_help = EXIT_CODES)]
+    Config {
+        #[command(subcommand)]
+        action: Option<ConfigCmd>,
+    },
+    /// Show detected hardware, the tier and models the settings resolve to, translators, paths
+    #[command(after_help = EXIT_CODES)]
+    Doctor {
+        /// one JSON object on stdout
+        #[arg(long)]
+        json: bool,
+        /// judge the models for this preset (default: `[models].preset`)
+        #[arg(long, value_parser = TIERS)]
+        tier: Option<String>,
+    },
     /// Run the Sumi API v1 server (bearer token; flags: `sumi serve --help`)
-    #[command(disable_help_flag = true)]
+    #[command(disable_help_flag = true, override_help = sumi_server::launch::USAGE)]
     Serve {
         /// server flags, parsed by the sumi-server library
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Download the free ONNX model stack from Hugging Face into `models/`
+    /// Download models from the catalogue into `models/` (sha256-verified, present files skipped)
+    #[command(after_help = EXIT_CODES)]
     DownloadModels {
-        /// only fetch these models: layout-highres, ocr-charspot-base, ocr-charspot-small,
-        /// inpaint-lama, inpaint-lama-int8, translate, zh-ocr, zh-translate (default: all used)
+        /// only fetch these catalogue ids (default: every model the settings need and miss)
+        #[arg(conflicts_with = "all")]
         keys: Vec<String>,
+        /// every downloadable catalogue model that is not installed
+        #[arg(long)]
+        all: bool,
+        /// pick the models of this preset (default: `[models].preset`)
+        #[arg(long, visible_alias = "preset", value_parser = TIERS)]
+        tier: Option<String>,
+        /// show what would be fetched, download nothing
+        #[arg(long)]
+        dry_run: bool,
+        /// NDJSON events on stdout (plan, start, file, progress, done, failed, skipped) and a
+        /// final summary object
+        #[arg(long)]
+        json: bool,
+    },
+    /// Model catalogue state
+    #[command(after_help = EXIT_CODES)]
+    Models {
+        #[command(subcommand)]
+        action: ModelsCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum ModelsCmd {
+    /// Every catalogue model: stage, installed, needed by the settings and why, size
+    #[command(after_help = EXIT_CODES)]
+    Status {
+        #[arg(long)]
+        json: bool,
+        /// judge the models for this preset (default: `[models].preset`)
+        #[arg(long, value_parser = TIERS)]
+        tier: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum ConfigCmd {
+    /// Print the effective settings or one KEY (dotted, e.g. models.preset); secrets hidden
+    #[command(after_help = EXIT_CODES)]
+    Get {
+        key: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Set KEY to VALUE (TOML literal: 5031, true, "text"; other text is a string); checked
+    /// against the schema, comments kept, written atomically
+    #[command(after_help = EXIT_CODES)]
+    Set {
+        key: String,
+        value: String,
+        /// always store VALUE as a string
+        #[arg(long)]
+        string: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove KEY (or a table) so its default applies
+    #[command(after_help = EXIT_CODES)]
+    Unset {
+        key: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check that the config file parses and passes the schema checks
+    #[command(after_help = EXIT_CODES)]
+    Validate {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Config file, root, models, logs, ONNX Runtime and output paths
+    #[command(after_help = EXIT_CODES)]
+    Paths {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Set where a translator profile's API key comes from: the OS keyring (value read from
+    /// stdin, never echoed) or an environment variable name
+    #[command(after_help = EXIT_CODES, group(ArgGroup::new("source").required(true).args(["keyring", "env"])))]
+    SetSecret {
+        profile: String,
+        /// store the key (one line on stdin) in the OS keyring
+        #[arg(long)]
+        keyring: bool,
+        /// read the key from this environment variable at run time
+        #[arg(long, value_name = "VAR")]
+        env: Option<String>,
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -169,23 +308,132 @@ impl PipelineArgs {
         };
         Ok((opts, pref))
     }
-}
 
-/// Set when at least one page failed in a batch run (exit code 3).
-static PAGE_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    /// Batch-only flags other than --tier that were given.
+    fn batch_flags(&self) -> Vec<&'static str> {
+        [
+            ("--backend", self.backend.is_some()),
+            ("--lang", self.lang.is_some()),
+            ("--device", self.device.is_some()),
+            ("--no-sfx", self.no_sfx),
+            ("--no-uppercase", self.no_uppercase),
+            ("--debug", self.debug),
+            ("--meta", self.meta),
+        ]
+        .into_iter()
+        .filter_map(|(n, on)| on.then_some(n))
+        .collect()
+    }
+}
 
 fn main() -> ExitCode {
     // one version users see: this executable's (banner, /v1/info server)
     sumi_server::set_product("sumi", env!("CARGO_PKG_VERSION"));
     sumi::config::install_runtime_settings();
     match run() {
-        Ok(()) if PAGE_FAILED.load(std::sync::atomic::Ordering::Relaxed) => ExitCode::from(3),
+        Ok(()) if agent::partial() => ExitCode::from(exit::PARTIAL),
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("error: {e:#}");
-            ExitCode::FAILURE
+            let (code, name) = agent::classify(&e);
+            let msg = format!("{e:#}");
+            if agent::json_mode() {
+                agent::emit(&agent::error_json(name, &msg));
+            }
+            eprintln!("error: {msg}");
+            ExitCode::from(code)
         }
     }
+}
+
+/// Parse the command line; clap's own errors keep exit 2 and become a JSON error object when
+/// `--json` was given.
+fn parse() -> Result<Cli> {
+    match Cli::try_parse() {
+        Ok(c) => Ok(c),
+        Err(e) => {
+            use clap::error::ErrorKind;
+            if matches!(
+                e.kind(),
+                ErrorKind::DisplayHelp
+                    | ErrorKind::DisplayVersion
+                    | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+            ) {
+                let _ = e.print();
+                std::process::exit(if e.use_stderr() { 2 } else { 0 });
+            }
+            if std::env::args().any(|a| a == "--json") {
+                agent::set_json_mode(true);
+            }
+            let text = e.render().to_string();
+            let msg = text
+                .trim()
+                .strip_prefix("error: ")
+                .unwrap_or(text.trim())
+                .to_string();
+            Err(usage(msg))
+        }
+    }
+}
+
+/// Top-level `--json` / `--tier` given before a subcommand: passed on where the subcommand uses
+/// them, refused where it would ignore them (no silent no-ops).
+fn check_top_level(cli: &Cli) -> Result<()> {
+    let Some(cmd) = &cli.command else {
+        return Ok(());
+    };
+    let name = match cmd {
+        Command::Tui { .. } => "tui",
+        Command::Config { action: None } => "config",
+        Command::Config { .. } => "config <action>",
+        Command::Doctor { .. } => "doctor",
+        Command::Serve { .. } => "serve",
+        Command::DownloadModels { .. } => "download-models",
+        Command::Models { .. } => "models",
+    };
+    if !cli.inputs.is_empty() || cli.out.is_some() {
+        return Err(usage(format!(
+            "INPUT and -o belong to a batch run (sumi [FLAGS] INPUT...), not to sumi {name}"
+        )));
+    }
+    let flags = cli.pipe.batch_flags();
+    if !flags.is_empty() {
+        let hint = match cmd {
+            Command::Tui { .. } => format!("put them after `tui`: sumi tui {}", flags.join(" ")),
+            Command::Serve { .. } => "sumi serve has its own flags: sumi help serve".into(),
+            _ => "they apply to batch runs only".into(),
+        };
+        return Err(usage(format!(
+            "{} not used by sumi {name}; {hint}",
+            flags.join(", ")
+        )));
+    }
+    let takes_json = matches!(
+        cmd,
+        Command::Doctor { .. }
+            | Command::DownloadModels { .. }
+            | Command::Models { .. }
+            | Command::Config { action: Some(_) }
+    );
+    if cli.json && !takes_json {
+        return Err(usage(match cmd {
+            Command::Serve { .. } => {
+                "sumi serve has no --json; use sumi serve --log-format json".to_string()
+            }
+            _ => format!("--json is not available for sumi {name} (interactive)"),
+        }));
+    }
+    let takes_tier = matches!(
+        cmd,
+        Command::Doctor { .. } | Command::DownloadModels { .. } | Command::Models { .. }
+    );
+    if cli.pipe.tier.is_some() && !takes_tier {
+        return Err(usage(match cmd {
+            Command::Serve { .. } => "put --tier after serve: sumi serve --tier TIER".to_string(),
+            Command::Tui { .. } => "put --tier after tui: sumi tui --tier TIER".to_string(),
+            _ => format!("--tier is not used by sumi {name}"),
+        }));
+    }
+    Ok(())
 }
 
 fn load(opts: &PipelineOptions, pref: DevicePref) -> Result<EngineHost> {
@@ -254,12 +502,57 @@ fn serve_console(args: &[String], cfg: &Config, theme: Option<&str>) -> Box<dyn 
     }
 }
 
+/// Does the command write machine output with `--json`?
+fn wants_json(cli: &Cli) -> bool {
+    cli.json
+        || match &cli.command {
+            Some(Command::Doctor { json, .. })
+            | Some(Command::DownloadModels { json, .. })
+            | Some(Command::Models {
+                action: ModelsCmd::Status { json, .. },
+            }) => *json,
+            Some(Command::Config { action: Some(a) }) => match a {
+                ConfigCmd::Get { json, .. }
+                | ConfigCmd::Set { json, .. }
+                | ConfigCmd::Unset { json, .. }
+                | ConfigCmd::Validate { json }
+                | ConfigCmd::Paths { json }
+                | ConfigCmd::SetSecret { json, .. } => *json,
+            },
+            _ => false,
+        }
+}
+
 fn run() -> Result<()> {
-    let cli = Cli::parse();
-    let cfg = config::init(cli.config.as_deref())?;
+    let cli = parse()?;
+    agent::set_json_mode(wants_json(&cli));
+    check_top_level(&cli)?;
+    // the interactive screens need a terminal: refuse before anything takes the console
+    match &cli.command {
+        Some(Command::Tui { .. }) => agent::require_terminal("sumi tui")?,
+        Some(Command::Config { action: None }) => agent::require_terminal("sumi config")?,
+        _ => {}
+    }
+    // `sumi config <action>` must work on a broken file (validate reports it, set can fix it)
+    let config_action = matches!(&cli.command, Some(Command::Config { action: Some(_) }));
+    let fallback;
+    let cfg: &Config = match config::init(cli.config.as_deref()) {
+        Ok(c) => c,
+        Err(_) if config_action => {
+            fallback = Config::default();
+            &fallback
+        }
+        Err(e) => {
+            return Err(agent::coded(
+                exit::ERROR,
+                "invalid_config",
+                format!("{e:#}"),
+            ));
+        }
+    };
     // the TUI owns the terminal: logs go to the ring and the file only
     let tui = match &cli.command {
-        Some(Command::Tui { .. } | Command::Config) => true,
+        Some(Command::Tui { .. } | Command::Config { action: None }) => true,
         None => cli.inputs.is_empty() && tui::interactive(),
         _ => false,
     };
@@ -276,13 +569,30 @@ fn run() -> Result<()> {
         stderr,
     )?;
     tui::set_theme(cli.theme.as_deref().unwrap_or(&cfg.ui.theme));
+    let top_tier = cli.pipe.tier.clone();
     match cli.command {
-        Some(Command::DownloadModels { keys }) => {
-            let opts = PipelineOptions {
-                lang: cfg.translate.source.clone(),
-                ..Default::default()
+        Some(Command::DownloadModels {
+            keys,
+            all,
+            tier,
+            dry_run,
+            json,
+        }) => {
+            let (opts, from) = doctor::options(cfg, tier.or(top_tier).as_deref());
+            let pick = if all {
+                models_cmd::Pick::All
+            } else if keys.is_empty() {
+                models_cmd::Pick::Needed
+            } else {
+                models_cmd::Pick::Ids(keys)
             };
-            return models::download_models(&keys, &opts);
+            return models_cmd::download(&opts, from, pick, dry_run, json || cli.json);
+        }
+        Some(Command::Models {
+            action: ModelsCmd::Status { json, tier },
+        }) => {
+            let (opts, from) = doctor::options(cfg, tier.or(top_tier).as_deref());
+            return models_cmd::status(&opts, from, json || cli.json);
         }
         Some(Command::Serve { args }) => {
             let label = config::config_path(cli.config.as_deref())
@@ -301,9 +611,39 @@ fn run() -> Result<()> {
                 inputs,
             );
         }
-        Some(Command::Doctor) => return doctor(cfg),
-        Some(Command::Config) => {
+        Some(Command::Doctor { json, tier }) => {
+            return doctor::run(cfg, tier.or(top_tier).as_deref(), json || cli.json);
+        }
+        Some(Command::Config { action: None }) => {
             return tui::run_config(&config::config_path(cli.config.as_deref()));
+        }
+        Some(Command::Config { action: Some(a) }) => {
+            let path = config_cmd::target(cli.config.as_deref());
+            let j = cli.json;
+            return match a {
+                ConfigCmd::Get { key, json } => config_cmd::get(&path, key.as_deref(), json || j),
+                ConfigCmd::Set {
+                    key,
+                    value,
+                    string,
+                    json,
+                } => config_cmd::set(&path, &key, &value, string, json || j),
+                ConfigCmd::Unset { key, json } => config_cmd::unset(&path, &key, json || j),
+                ConfigCmd::Validate { json } => config_cmd::validate(&path, json || j),
+                ConfigCmd::Paths { json } => config_cmd::paths(&path, json || j),
+                ConfigCmd::SetSecret {
+                    profile,
+                    keyring,
+                    env,
+                    json,
+                } => {
+                    let target = match env {
+                        Some(v) if !keyring => config_cmd::SecretTarget::Env(v),
+                        _ => config_cmd::SecretTarget::Keyring,
+                    };
+                    config_cmd::set_secret(&path, &profile, target, json || j)
+                }
+            };
         }
         None => {}
     }
@@ -318,6 +658,11 @@ fn run() -> Result<()> {
                 cli.out,
                 Vec::new(),
             );
+        }
+        if cli.json {
+            return Err(usage(
+                "no INPUT given: sumi --json INPUT... (page images or folders)",
+            ));
         }
         use clap::CommandFactory;
         Cli::command().print_help()?;
@@ -345,28 +690,39 @@ fn run() -> Result<()> {
 
     let t_all = Instant::now();
     let cancel = std::sync::atomic::AtomicBool::new(false);
+    // last stage each page reached: a failure names it
+    let mut stage: HashMap<usize, &'static str> = HashMap::new();
     let (ok, failed) = host.run_batch(&inputs, &out_dir, &opts, &cancel, &mut |ev| match ev {
-        BatchEvent::Start { .. } | BatchEvent::Stage { .. } => {}
+        BatchEvent::Start { .. } => {}
+        BatchEvent::Stage { index, stage: s } => {
+            stage.insert(index, s);
+        }
         BatchEvent::Done {
             path, info, secs, ..
         } => {
             let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("?");
             if json {
-                println!(
-                    "{}",
-                    serde_json::json!({ "ok": true, "secs": (secs * 100.0).round() / 100.0, "page": info })
+                agent::emit(
+                    &serde_json::json!({ "ok": true, "secs": (secs * 100.0).round() / 100.0, "page": info }),
                 );
             } else if let Err(e) = print_page(name, info, secs) {
                 tracing::error!(page = name, error = %format!("{e:#}"), "page report failed");
             }
         }
-        BatchEvent::Failed { path, error, .. } => {
+        BatchEvent::Failed {
+            index, path, error, ..
+        } => {
             let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("?");
             if json {
-                println!(
-                    "{}",
-                    serde_json::json!({ "ok": false, "input": path.display().to_string(), "error": error })
-                );
+                agent::emit(&serde_json::json!({
+                    "ok": false,
+                    "input": path.display().to_string(),
+                    "error": {
+                        "code": "page_failed",
+                        "stage": stage.get(&index).copied(),
+                        "message": error,
+                    }
+                }));
             } else {
                 eprintln!("\n=== {name}: FAILED: {error}");
             }
@@ -374,9 +730,8 @@ fn run() -> Result<()> {
     });
     let secs = t_all.elapsed().as_secs_f64();
     if json {
-        println!(
-            "{}",
-            serde_json::json!({ "done": true, "ok": ok, "failed": failed, "secs": (secs * 100.0).round() / 100.0, "out_dir": out_dir.display().to_string() })
+        agent::emit(
+            &serde_json::json!({ "done": true, "ok": ok, "failed": failed, "secs": (secs * 100.0).round() / 100.0, "out_dir": out_dir.display().to_string() }),
         );
     } else {
         println!(
@@ -385,7 +740,7 @@ fn run() -> Result<()> {
         );
     }
     if failed > 0 {
-        PAGE_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+        agent::mark_partial();
     }
     Ok(())
 }
@@ -409,64 +764,10 @@ fn print_page(name: &str, info: &PageInfo, dt: f64) -> Result<()> {
     Ok(())
 }
 
-fn doctor(cfg: &Config) -> Result<()> {
-    let p = sumi_runtime::hardware::profile();
-    let root = project_root();
-    let ok = |b: bool| if b { "ok" } else { "MISSING" };
-    println!("sumi {}", env!("CARGO_PKG_VERSION"));
-    println!(
-        "hardware   {} cores, CUDA runtime {}",
-        p.cores,
-        if p.cuda { "found" } else { "not found" }
-    );
-    println!(
-        "profile    {} -> suggested device={} (config: {})",
-        p.name(),
-        p.device(),
-        cfg.runtime.device
-    );
-    for lang in sumi_translate::ROUTED.iter().copied().chain(["default"]) {
-        let target = if lang == "default" {
-            cfg.translate
-                .route
-                .default
-                .clone()
-                .unwrap_or_else(|| "local".into())
-        } else {
-            cfg.translate.target(lang)
-        };
-        let desc = match cfg.translate.profiles.get(&target) {
-            None => "local catalogue model".to_string(),
-            Some(p) => format!(
-                "{} @ {}, key {}",
-                p.model,
-                p.base_url,
-                match (p.key_source(), sumi::config::resolve_key(p)) {
-                    (_, Ok(Some(_))) => "ok",
-                    (sumi::config::KeySource::None, Ok(None)) => "none",
-                    _ => "MISSING",
-                }
-            ),
-        };
-        println!("translate  {lang:<7} -> {target} ({desc})");
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn help_footer_matches_the_exit_code_table() {
+        assert!(super::TOP_HELP.ends_with(super::EXIT_CODES));
     }
-    println!("root       {}", root.display());
-    println!("models     {}", sumi::config::models_dir().display());
-    let opts = PipelineOptions {
-        lang: cfg.translate.source.clone(),
-        ..Default::default()
-    };
-    for m in models::status(&opts) {
-        println!(
-            "model      {:<20} {:<8} ({})",
-            m.model.id,
-            ok(m.present),
-            m.need.label()
-        );
-    }
-    println!(
-        "ort        {}",
-        ok(sumi_runtime::runtime::ort_dll_path().is_some())
-    );
-    Ok(())
 }

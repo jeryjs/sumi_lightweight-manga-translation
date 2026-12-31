@@ -2,11 +2,9 @@
 //! `sumi download-models`). Everything comes from the model catalogue: which model each stage
 //! uses under the current preset and `[models]` overrides, what is installed, and where to get it.
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
-use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use sumi_engine::Tier;
@@ -290,59 +288,6 @@ pub fn fetch_model(
         cancel,
         on,
     )
-}
-
-/// CLI: fetch only these ids, or everything the current settings need.
-pub fn download_models(only: &[String], opts: &PipelineOptions) -> Result<()> {
-    let (cat, src) = catalog();
-    if let Some(k) = only.iter().find(|k| cat.get(k).is_none()) {
-        let ids: Vec<&str> = cat.models.iter().map(|m| m.id.as_str()).collect();
-        bail!("unknown model {k:?}; catalogue models: {}", ids.join(", "));
-    }
-    let models = crate::config::models_dir();
-    println!("models -> {} (catalogue: {src})", models.display());
-    let cancel = AtomicBool::new(false);
-    let mut skipped = Vec::new();
-    for s in status(opts) {
-        let pick = if only.is_empty() {
-            s.need != Need::Unused && !s.present
-        } else {
-            only.contains(&s.model.id)
-        };
-        if !pick {
-            continue;
-        }
-        if !s.downloadable() {
-            skipped.push(format!("{}: {}", s.model.id, export_hint(&s.model)));
-            continue;
-        }
-        println!("[download] {} -> {}", s.model.id, s.dir.display());
-        let mut last = Instant::now() - Duration::from_secs(1);
-        fetch_model(&s.model, &models, &cancel, &mut |ev| match ev {
-            DlEvent::File { path, size, .. } => println!("  {path} ({})", human(size)),
-            DlEvent::Bytes { done, total, .. }
-                if done >= total || last.elapsed() >= Duration::from_millis(250) =>
-            {
-                last = Instant::now();
-                print!("\r    {} / {}        ", human(done), human(total));
-                let _ = std::io::stdout().flush();
-                if done >= total {
-                    println!();
-                }
-            }
-            _ => {}
-        })?;
-        println!("[download] {}: done (sha256 verified)", s.model.id);
-    }
-    for s in &skipped {
-        println!("[skip] {s}");
-    }
-    if only.is_empty() {
-        println!(
-            "models the current settings do not use were skipped; fetch them by id, e.g. sumi download-models zh-ocr zh-translate"
-        );
-    }
-    Ok(())
 }
 
 /// Download the catalogue of the latest release and replace the local copy. The new file must

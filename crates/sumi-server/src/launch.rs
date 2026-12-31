@@ -60,7 +60,49 @@ fn generated_token(data_dir: &std::path::Path) -> Result<String> {
     Ok(token)
 }
 
-const USAGE: &str = "\
+/// Exit codes of `sumi` and `sumi serve`: one table, printed in every `--help`.
+pub mod exit {
+    pub const OK: u8 = 0;
+    /// config, runtime, models, I/O (stderr, or a JSON error object with --json)
+    pub const ERROR: u8 = 1;
+    /// bad arguments, or an interactive command without a terminal
+    pub const USAGE: u8 = 2;
+    /// some pages (batch) or models (download-models) failed
+    pub const PARTIAL: u8 = 3;
+    /// forced stop: a second Ctrl-C / SIGTERM ([`crate::EXIT_FORCED`])
+    pub const FORCED: u8 = 130;
+}
+
+macro_rules! exit_codes {
+    () => {
+        "Exit codes:
+  0    success
+  1    error: config, runtime, models, I/O (stderr; a JSON error object on stdout with --json)
+  2    bad arguments, or an interactive command (tui, config) without a terminal
+  3    partly failed: some pages (batch) or models (download-models) failed
+  130  forced stop (a second Ctrl-C / SIGTERM)
+"
+    };
+}
+
+/// The exit-code table ([`exit`]) as shown in every `--help`.
+pub const EXIT_CODES: &str = exit_codes!();
+
+/// A bad `sumi serve` argument; the host exits with [`exit::USAGE`].
+#[derive(Debug)]
+pub struct UsageError(pub String);
+
+impl std::fmt::Display for UsageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for UsageError {}
+
+/// `sumi serve --help` (and `sumi help serve`).
+pub const USAGE: &str = concat!(
+    "\
 sumi serve — the Sumi API v1 HTTP server (stop with Ctrl-C / SIGTERM; a second one forces it)
 
 USAGE:
@@ -117,10 +159,14 @@ Options:
     --hold-stage STAGE       the first job reaching STAGE holds the GPU until restarted/cancelled
     --partial                translate jobs finish as partial (a line left untranslated)
   --help                   show this help
+  --version                print the version and exit
 
 Bind address: host and port each come from --host / --port, else env HOST / PORT,
 else [serve] in sumi.toml, else 0.0.0.0:5031. The result and its source are logged at start.
-";
+
+",
+    exit_codes!()
+);
 
 /// Parse `args` (everything after `sumi serve`) and serve until SIGINT / SIGTERM.
 pub fn run(args: impl IntoIterator<Item = String> + Send, host: &Host) -> Result<()> {
@@ -136,7 +182,7 @@ pub fn run(args: impl IntoIterator<Item = String> + Send, host: &Host) -> Result
     let prepared = std::thread::scope(|s| {
         let (tx, rx) = tokio::sync::oneshot::channel();
         s.spawn(move || {
-            let _ = tx.send(prepare(args, host));
+            let _ = tx.send(parse(args, host));
         });
         rt.block_on(async {
             tokio::select! {
@@ -148,11 +194,17 @@ pub fn run(args: impl IntoIterator<Item = String> + Send, host: &Host) -> Result
             }
         })
     })?;
-    let Some(p) = prepared else {
-        print!("{USAGE}");
-        return Ok(());
-    };
-    rt.block_on(crate::serve_with(p, sigs))
+    match prepared {
+        Parsed::Run(p) => rt.block_on(crate::serve_with(*p, sigs)),
+        Parsed::Help => {
+            print!("{USAGE}");
+            Ok(())
+        }
+        Parsed::Version => {
+            println!("{}", crate::product());
+            Ok(())
+        }
+    }
 }
 
 /// A resolved server configuration, ready to [`start`].
@@ -265,8 +317,24 @@ impl Drop for ServerHandle {
     }
 }
 
-/// Parse `args` and resolve the configuration (no output); `None` = `--help` was asked.
+/// What `sumi serve ARGS` asks for.
+pub enum Parsed {
+    Run(Box<Prepared>),
+    Help,
+    Version,
+}
+
+/// [`parse`] for an embedding host that builds its own arguments: `None` = `--help` or
+/// `--version` was given (nothing to start).
 pub fn prepare(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Option<Prepared>> {
+    Ok(match parse(args, host)? {
+        Parsed::Run(p) => Some(*p),
+        Parsed::Help | Parsed::Version => None,
+    })
+}
+
+/// Parse `args` and resolve the configuration (no output). Argument errors are [`UsageError`]s.
+pub fn parse(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Parsed> {
     let mut args = args.into_iter();
     let mut settings = Settings::default();
     let mut token_file: Option<PathBuf> = None;
@@ -302,131 +370,156 @@ pub fn prepare(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Op
     let mut stats_secs = crate::console::DEFAULT_STATS_SECS;
     const STAGES: [&str; 6] = ["detect", "ocr", "translate", "inpaint", "letter", "sfx"];
 
-    while let Some(a) = args.next() {
-        let mut val = |name: &str| {
-            args.next()
-                .with_context(|| format!("missing value for {name}"))
-        };
-        match a.as_str() {
-            "--host" => flag_host = Some(val("--host")?),
-            "--port" => {
-                let v = val("--port")?;
-                flag_port = Some(bind::parse_port(&v).map_err(|e| anyhow!("--port {v:?}: {e}"))?)
-            }
-            "--token" => settings.token = val("--token")?,
-            "--token-file" => token_file = Some(PathBuf::from(val("--token-file")?)),
-            "--token-hidden" => show_token = false,
-            "--data-dir" => settings.data_dir = PathBuf::from(val("--data-dir")?),
-            "--root" => root = Some(PathBuf::from(val("--root")?)),
-            "--layout-dir" => layout_dir = Some(PathBuf::from(val("--layout-dir")?)),
-            "--ocr-dir" => ocr_dir = Some(PathBuf::from(val("--ocr-dir")?)),
-            "--inpaint" => inpaint = Some(PathBuf::from(val("--inpaint")?)),
-            "--inpaint-fallback" => {
-                inpaint_fallback = Some(Some(PathBuf::from(val("--inpaint-fallback")?)))
-            }
-            "--inpaint-mode" => {
-                mode = match val("--inpaint-mode")?.as_str() {
-                    "auto" => InpaintMode::Auto,
-                    "whole" => InpaintMode::Whole,
-                    "buckets" => InpaintMode::Buckets,
-                    "windows" => InpaintMode::Windows,
-                    m => bail!("unknown --inpaint-mode {m}"),
+    // every error in here is a bad argument (exit 2)
+    let early = (|| -> Result<Option<Parsed>> {
+        while let Some(a) = args.next() {
+            let mut val = |name: &str| {
+                args.next()
+                    .with_context(|| format!("missing value for {name}"))
+            };
+            match a.as_str() {
+                "--host" => {
+                    let v = val("--host")?;
+                    bind::check_host(&v).map_err(|e| anyhow!("--host {v:?}: {e}"))?;
+                    flag_host = Some(v)
                 }
-            }
-            "--inpaint-kind" => {
-                kind = match val("--inpaint-kind")?.as_str() {
-                    "ogkalu" => InpaintKind::Ogkalu,
-                    "liiesl" => InpaintKind::Liiesl,
-                    "nano" => InpaintKind::Nano,
-                    k => bail!("unknown --inpaint-kind {k}"),
+                "--port" => {
+                    let v = val("--port")?;
+                    flag_port =
+                        Some(bind::parse_port(&v).map_err(|e| anyhow!("--port {v:?}: {e}"))?)
                 }
-            }
-            "--inpaint-mem" => inpaint_mem = val("--inpaint-mem")?.parse()?,
-            "--backend" => {
-                backend = val("--backend")?;
-                if !matches!(backend.as_str(), "config" | "local" | "none") {
-                    bail!("--backend must be config, local or none (got {backend:?})");
+                "--token" => settings.token = val("--token")?,
+                "--token-file" => token_file = Some(PathBuf::from(val("--token-file")?)),
+                "--token-hidden" => show_token = false,
+                "--data-dir" => settings.data_dir = PathBuf::from(val("--data-dir")?),
+                "--root" => root = Some(PathBuf::from(val("--root")?)),
+                "--layout-dir" => layout_dir = Some(PathBuf::from(val("--layout-dir")?)),
+                "--ocr-dir" => ocr_dir = Some(PathBuf::from(val("--ocr-dir")?)),
+                "--inpaint" => inpaint = Some(PathBuf::from(val("--inpaint")?)),
+                "--inpaint-fallback" => {
+                    inpaint_fallback = Some(Some(PathBuf::from(val("--inpaint-fallback")?)))
                 }
-            }
-            "--source-lang" => source_lang = val("--source-lang")?,
-            "--translate-mem" => translate_mem = Some(val("--translate-mem")?.parse()?),
-            "--no-warm" => warm = false,
-            "--no-gpu" => gpu = false,
-            "--tier" => tier = sumi_engine::Tier::parse(&val("--tier")?).map_err(|e| anyhow!(e))?,
-            "--no-server-fetch" => settings.server_fetch = false,
-            "--queue-max" => settings.queue_max = val("--queue-max")?.parse()?,
-            "--cache-bytes" => settings.cache_bytes = val("--cache-bytes")?.parse()?,
-            "--max-upload" => settings.max_upload_bytes = val("--max-upload")?.parse()?,
-            "--wait-max" => settings.max_wait_s = val("--wait-max")?.parse()?,
-            "--priority-hold" => settings.priority_hold_secs = val("--priority-hold")?.parse()?,
-            "--ping" => settings.ping_secs = val("--ping")?.parse()?,
-            "--fetch-timeout" => settings.fetch_timeout_secs = val("--fetch-timeout")?.parse()?,
-            "--context-kinds" => {
-                settings.context.kinds = val("--context-kinds")?
-                    .split(',')
-                    .filter(|k| !k.is_empty())
-                    .map(String::from)
-                    .collect()
-            }
-            "--retry-after" => settings.retry_after_s = val("--retry-after")?.parse()?,
-            "--device" => device = Some(val("--device")?),
-            // the host applies it as the log level before start-up (same as sumi -q)
-            "--quiet" => {}
-            // the host picks the formatter before logging starts; checked here
-            "--log-format" => {
-                let v = val("--log-format")?;
-                if !matches!(v.as_str(), "human" | "json") {
-                    bail!("--log-format must be human or json (got {v:?})");
+                "--inpaint-mode" => {
+                    mode = match val("--inpaint-mode")?.as_str() {
+                        "auto" => InpaintMode::Auto,
+                        "whole" => InpaintMode::Whole,
+                        "buckets" => InpaintMode::Buckets,
+                        "windows" => InpaintMode::Windows,
+                        m => bail!("unknown --inpaint-mode {m}"),
+                    }
                 }
-            }
-            "--stats" => {
-                let v = val("--stats")?;
-                stats_secs = v
-                    .parse()
-                    .map_err(|_| anyhow!("--stats {v:?}: expected whole seconds"))?;
-            }
-            "--test-hooks" => test_hooks = true,
-            "--busy" => {
-                hook_flags.push(a.clone());
-                hooks.busy = true
-            }
-            "--fail-fetch" => {
-                hook_flags.push(a.clone());
-                let k = val("--fail-fetch")?;
-                if !["forbidden", "bad_image", "timeout"].contains(&k.as_str()) {
-                    bail!("--fail-fetch must be forbidden|bad_image|timeout");
+                "--inpaint-kind" => {
+                    kind = match val("--inpaint-kind")?.as_str() {
+                        "ogkalu" => InpaintKind::Ogkalu,
+                        "liiesl" => InpaintKind::Liiesl,
+                        "nano" => InpaintKind::Nano,
+                        k => bail!("unknown --inpaint-kind {k}"),
+                    }
                 }
-                hooks.fail_fetch = Some(k)
-            }
-            "--fail-stage" | "--hold-stage" => {
-                hook_flags.push(a.clone());
-                let s = val(&a)?;
-                if !STAGES.contains(&s.as_str()) {
-                    bail!("{a}: unknown stage {s}");
+                "--inpaint-mem" => inpaint_mem = val("--inpaint-mem")?.parse()?,
+                "--backend" => {
+                    backend = val("--backend")?;
+                    if !matches!(backend.as_str(), "config" | "local" | "none") {
+                        bail!("--backend must be config, local or none (got {backend:?})");
+                    }
                 }
-                if a == "--fail-stage" {
-                    hooks.fail_stage = Some(s)
-                } else {
-                    hooks.hold_stage = Some(s)
+                "--source-lang" => {
+                    source_lang = val("--source-lang")?;
+                    if !matches!(source_lang.as_str(), "auto" | "ja" | "zh") {
+                        bail!("--source-lang must be auto, ja or zh (got {source_lang:?})");
+                    }
                 }
+                "--translate-mem" => translate_mem = Some(val("--translate-mem")?.parse()?),
+                "--no-warm" => warm = false,
+                "--no-gpu" => gpu = false,
+                "--tier" => {
+                    tier = sumi_engine::Tier::parse(&val("--tier")?).map_err(|e| anyhow!(e))?
+                }
+                "--no-server-fetch" => settings.server_fetch = false,
+                "--queue-max" => settings.queue_max = val("--queue-max")?.parse()?,
+                "--cache-bytes" => settings.cache_bytes = val("--cache-bytes")?.parse()?,
+                "--max-upload" => settings.max_upload_bytes = val("--max-upload")?.parse()?,
+                "--wait-max" => settings.max_wait_s = val("--wait-max")?.parse()?,
+                "--priority-hold" => {
+                    settings.priority_hold_secs = val("--priority-hold")?.parse()?
+                }
+                "--ping" => settings.ping_secs = val("--ping")?.parse()?,
+                "--fetch-timeout" => {
+                    settings.fetch_timeout_secs = val("--fetch-timeout")?.parse()?
+                }
+                "--context-kinds" => {
+                    settings.context.kinds = val("--context-kinds")?
+                        .split(',')
+                        .filter(|k| !k.is_empty())
+                        .map(String::from)
+                        .collect()
+                }
+                "--retry-after" => settings.retry_after_s = val("--retry-after")?.parse()?,
+                "--device" => device = Some(val("--device")?),
+                // the host applies it as the log level before start-up (same as sumi -q)
+                "--quiet" => {}
+                // the host picks the formatter before logging starts; checked here
+                "--log-format" => {
+                    let v = val("--log-format")?;
+                    if !matches!(v.as_str(), "human" | "json") {
+                        bail!("--log-format must be human or json (got {v:?})");
+                    }
+                }
+                "--stats" => {
+                    let v = val("--stats")?;
+                    stats_secs = v
+                        .parse()
+                        .map_err(|_| anyhow!("--stats {v:?}: expected whole seconds"))?;
+                }
+                "--test-hooks" => test_hooks = true,
+                "--busy" => {
+                    hook_flags.push(a.clone());
+                    hooks.busy = true
+                }
+                "--fail-fetch" => {
+                    hook_flags.push(a.clone());
+                    let k = val("--fail-fetch")?;
+                    if !["forbidden", "bad_image", "timeout"].contains(&k.as_str()) {
+                        bail!("--fail-fetch must be forbidden|bad_image|timeout");
+                    }
+                    hooks.fail_fetch = Some(k)
+                }
+                "--fail-stage" | "--hold-stage" => {
+                    hook_flags.push(a.clone());
+                    let s = val(&a)?;
+                    if !STAGES.contains(&s.as_str()) {
+                        bail!("{a}: unknown stage {s}");
+                    }
+                    if a == "--fail-stage" {
+                        hooks.fail_stage = Some(s)
+                    } else {
+                        hooks.hold_stage = Some(s)
+                    }
+                }
+                "--partial" => {
+                    hook_flags.push(a.clone());
+                    hooks.partial = true
+                }
+                "--fail-code" => {
+                    hook_flags.push(a.clone());
+                    hooks.fail_code = Some(val("--fail-code")?)
+                }
+                "--help" | "-h" => return Ok(Some(Parsed::Help)),
+                "--version" | "-V" => return Ok(Some(Parsed::Version)),
+                other => bail!("unknown argument {other} (see sumi serve --help)"),
             }
-            "--partial" => {
-                hook_flags.push(a.clone());
-                hooks.partial = true
-            }
-            "--fail-code" => {
-                hook_flags.push(a.clone());
-                hooks.fail_code = Some(val("--fail-code")?)
-            }
-            "--help" | "-h" => return Ok(None),
-            other => bail!("unknown argument {other} (see --help)"),
         }
-    }
-    if !test_hooks && !hook_flags.is_empty() {
-        bail!(
-            "{} requires --test-hooks (test-only fault injection)",
-            hook_flags.join(", ")
-        );
+        if !test_hooks && !hook_flags.is_empty() {
+            bail!(
+                "{} requires --test-hooks (test-only fault injection)",
+                hook_flags.join(", ")
+            );
+        }
+        Ok(None)
+    })()
+    .map_err(|e| anyhow::Error::new(UsageError(format!("{e:#}"))))?;
+    if let Some(r) = early {
+        return Ok(r);
     }
     // S1: host and port each: flag > env HOST / PORT > [serve] in sumi.toml > 0.0.0.0:5031
     let listen = bind::resolve(
@@ -567,7 +660,7 @@ pub fn prepare(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Op
         .map(|(k, v)| format!("{k}={}", v[0]))
         .collect();
     tracing::info!(catalogue = %src, models = %active.join(" "), "models");
-    Ok(Some(Prepared {
+    Ok(Parsed::Run(Box::new(Prepared {
         cfg: ServerConfig {
             settings,
             engine,
@@ -581,7 +674,7 @@ pub fn prepare(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Op
             token_file: token_path,
             show_token,
         },
-    }))
+    })))
 }
 
 /// `/v1/info` device with familiar detail after the backend name, so "cuda" reads as a graphics
@@ -602,7 +695,7 @@ pub fn device_desc(base: &str, gpu: Option<&str>, vram_mib: Option<u64>) -> Stri
 }
 
 /// GPU 0 name via nvidia-smi; None when unavailable.
-fn gpu_name() -> Option<String> {
+pub fn gpu_name() -> Option<String> {
     let o = std::process::Command::new("nvidia-smi")
         .args(["--query-gpu=name", "--format=csv,noheader"])
         .output()

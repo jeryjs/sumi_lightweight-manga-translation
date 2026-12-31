@@ -756,16 +756,28 @@ pub fn profile_settings(name: &str, p: &Profile) -> Result<sumi_translate::OpenA
 /// In-process writers of the config file (TUI, `sumi run`, `sumi serve` threads).
 static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Persist `[translate.profiles.<name>.negotiated]` with toml_edit: only that sub-table changes,
-/// the rest of the file keeps its formatting and comments. Serialised in-process by a mutex and
-/// across processes by an exclusive lock on `<config>.lock`; the file is re-read under the lock
-/// and replaced atomically. A profile missing from the file is skipped.
-pub fn save_negotiated(name: &str, n: &sumi_translate::Negotiated) -> Result<()> {
-    let path = CONFIG_FILE
+/// The config file writes go to: `--config`, else `<root>/sumi.toml`.
+pub fn active_path() -> PathBuf {
+    CONFIG_FILE
         .get()
         .cloned()
-        .unwrap_or_else(default_config_path);
+        .unwrap_or_else(default_config_path)
+}
+
+/// The one editor of sumi.toml's text (negotiated call shapes, `sumi config set/unset`):
+/// `change` edits the parsed document (toml_edit keeps comments and formatting) and returns
+/// whether it changed anything. Serialised in-process by a mutex and across processes by an
+/// exclusive lock on `<config>.lock`; the file is re-read under the lock, the result must pass
+/// [`Config::parse`], and it replaces the file atomically. A missing file starts empty.
+/// Ok(true) = written.
+pub fn edit_file(
+    path: &Path,
+    change: impl FnOnce(&mut toml_edit::DocumentMut) -> Result<bool>,
+) -> Result<bool> {
     let _g = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
     let lock_path = path.with_extension("toml.lock");
     let lock = std::fs::OpenOptions::new()
         .create(true)
@@ -774,8 +786,47 @@ pub fn save_negotiated(name: &str, n: &sumi_translate::Negotiated) -> Result<()>
         .open(&lock_path)
         .with_context(|| format!("opening {}", lock_path.display()))?;
     lock.lock().context("locking the config")?;
-    let r = write_negotiated(&path, name, n);
+    let r = edit_unlocked(path, change);
     let _ = lock.unlock();
+    r
+}
+
+/// [`edit_file`] without the locks (callers hold them, or tests own the file).
+fn edit_unlocked(
+    path: &Path,
+    change: impl FnOnce(&mut toml_edit::DocumentMut) -> Result<bool>,
+) -> Result<bool> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    };
+    let mut doc: toml_edit::DocumentMut = text
+        .parse()
+        .with_context(|| format!("parsing {}", path.display()))?;
+    if !change(&mut doc)? {
+        return Ok(false);
+    }
+    let out = doc.to_string();
+    if out == text {
+        return Ok(false);
+    }
+    Config::parse(&out)?;
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, &out).with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
+    Ok(true)
+}
+
+/// Persist `[translate.profiles.<name>.negotiated]` through [`edit_file`]: only that sub-table
+/// changes. A profile missing from the file (or no file) is skipped.
+pub fn save_negotiated(name: &str, n: &sumi_translate::Negotiated) -> Result<()> {
+    let path = active_path();
+    if !path.is_file() {
+        return Ok(());
+    }
+    let r = edit_file(&path, |doc| negotiated_doc(doc, name, n))
+        .context("negotiated state would make the config invalid");
     if r.as_ref().is_ok_and(|w| *w) {
         select(|s| {
             if let Some(p) = s.1.profiles.get_mut(name) {
@@ -786,14 +837,21 @@ pub fn save_negotiated(name: &str, n: &sumi_translate::Negotiated) -> Result<()>
     r.map(|_| ())
 }
 
-/// Ok(true) = written.
+/// Ok(true) = written (tests; no locks).
+#[cfg(test)]
 fn write_negotiated(path: &Path, name: &str, n: &sumi_translate::Negotiated) -> Result<bool> {
-    let Ok(text) = std::fs::read_to_string(path) else {
+    if !path.is_file() {
         return Ok(false);
-    };
-    let mut doc: toml_edit::DocumentMut = text
-        .parse()
-        .with_context(|| format!("parsing {}", path.display()))?;
+    }
+    edit_unlocked(path, |doc| negotiated_doc(doc, name, n))
+}
+
+/// Set (or drop) the negotiated sub-table of profile `name` in `doc`; false = nothing to do.
+fn negotiated_doc(
+    doc: &mut toml_edit::DocumentMut,
+    name: &str,
+    n: &sumi_translate::Negotiated,
+) -> Result<bool> {
     let Some(prof) = doc
         .get_mut("translate")
         .and_then(|t| t.get_mut("profiles"))
@@ -804,15 +862,7 @@ fn write_negotiated(path: &Path, name: &str, n: &sumi_translate::Negotiated) -> 
     };
     // nothing negotiated down and nothing probed: no table at all (and a stale one goes)
     if n.is_fresh() && n.probed_vision.is_none() {
-        if prof.remove("negotiated").is_none() {
-            return Ok(false);
-        }
-        let out = doc.to_string();
-        Config::parse(&out).context("negotiated state would make the config invalid")?;
-        let tmp = path.with_extension("toml.tmp");
-        std::fs::write(&tmp, &out).with_context(|| format!("writing {}", tmp.display()))?;
-        std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
-        return Ok(true);
+        return Ok(prof.remove("negotiated").is_some());
     }
     let mut t = toml_edit::Table::new();
     t.insert("base_url", toml_edit::value(n.base_url.as_str()));
@@ -833,14 +883,6 @@ fn write_negotiated(path: &Path, name: &str, n: &sumi_translate::Negotiated) -> 
         t.insert("probed_vision", toml_edit::value(v));
     }
     prof.insert("negotiated", toml_edit::Item::Table(t));
-    let out = doc.to_string();
-    if out == text {
-        return Ok(false);
-    }
-    Config::parse(&out).context("negotiated state would make the config invalid")?;
-    let tmp = path.with_extension("toml.tmp");
-    std::fs::write(&tmp, &out).with_context(|| format!("writing {}", tmp.display()))?;
-    std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
     Ok(true)
 }
 

@@ -82,11 +82,18 @@ fn json_mode_keeps_logs_off_stdout() {
     let out = sumi(&dir).arg("--json").arg(&empty).output().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{stderr}");
+    // stdout carries only the one JSON error object, never a log line
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 1, "{stdout}");
+    let v: serde_json::Value = serde_json::from_str(lines[0]).expect("JSON error object");
+    assert_eq!(v["ok"], false, "{stdout}");
     assert!(
-        out.stdout.is_empty(),
-        "{}",
-        String::from_utf8_lossy(&out.stdout)
+        v["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("no images found"))
     );
+    assert!(!has_log_line(&stdout), "{stdout}");
     assert!(stderr.contains("logging started"), "{stderr}");
     assert!(stderr.contains("error: no images found"), "{stderr}");
 }
