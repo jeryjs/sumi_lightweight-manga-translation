@@ -3,7 +3,8 @@
 //! Layout: `shell` (message loop, tab bar, overlay stack, routing), `views/` (tabs),
 //! `overlays/` (palette, models, choose models, settings), `widgets/` (hit map + focus ring,
 //! buttons, scroll, text input), `commands` (every binding), `state` (shared data and
-//! non-blocking actions), `engine` (the persistent engine worker).
+//! non-blocking actions), `engine` (the persistent engine worker), `sysinfo` (the VRAM / RAM
+//! sampler of the Status tab).
 
 mod clipboard;
 mod commands;
@@ -13,6 +14,7 @@ mod overlays;
 mod server;
 mod shell;
 mod state;
+mod sysinfo;
 mod theme;
 mod views;
 mod widgets;
@@ -99,8 +101,13 @@ fn session(
     let (waker, rx) = shell::channel_pair();
     let mut st = state::State::new(opts, pref, out, inputs, waker);
     let logs = Box::new(views::logs::Logs::new(&st.waker));
+    let status = Box::new(views::status::Status::new(&st.waker));
     let mut sh = shell::Shell::new(
-        vec![Box::new(views::translate::Translate::default()), logs],
+        vec![
+            Box::new(views::translate::Translate::default()),
+            logs,
+            status,
+        ],
         config.to_path_buf(),
     );
     setup(&mut sh);

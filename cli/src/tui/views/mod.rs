@@ -1,5 +1,6 @@
-//! Tabs of the shell. Logs, Status and Requests (U3-U5) join Translate here.
+//! Tabs of the shell: Translate, Logs and Status always; Requests while the TUI's API server runs.
 
 pub mod logs;
 pub mod requests;
+pub mod status;
 pub mod translate;

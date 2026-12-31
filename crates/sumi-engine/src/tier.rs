@@ -112,52 +112,9 @@ pub fn pick(gpu: bool, free_vram: Option<u64>, free_ram: Option<u64>) -> (Tier, 
     }
 }
 
-/// Available physical RAM in MiB (Windows: GlobalMemoryStatusEx; Linux/Android: MemAvailable).
-#[cfg(windows)]
+/// Available physical RAM in MiB (see [crate::sysmem]).
 pub fn free_ram_mib() -> Option<u64> {
-    #[repr(C)]
-    struct MemoryStatusEx {
-        len: u32,
-        load: u32,
-        total_phys: u64,
-        avail_phys: u64,
-        total_page: u64,
-        avail_page: u64,
-        total_virt: u64,
-        avail_virt: u64,
-        avail_ext: u64,
-    }
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GlobalMemoryStatusEx(buf: *mut MemoryStatusEx) -> i32;
-    }
-    let mut s = MemoryStatusEx {
-        len: std::mem::size_of::<MemoryStatusEx>() as u32,
-        load: 0,
-        total_phys: 0,
-        avail_phys: 0,
-        total_page: 0,
-        avail_page: 0,
-        total_virt: 0,
-        avail_virt: 0,
-        avail_ext: 0,
-    };
-    // SAFETY: s is a properly sized MEMORYSTATUSEX with dwLength set.
-    let ok = unsafe { GlobalMemoryStatusEx(&mut s) };
-    (ok != 0).then_some(s.avail_phys / (1024 * 1024))
-}
-
-#[cfg(any(target_os = "linux", target_os = "android"))]
-pub fn free_ram_mib() -> Option<u64> {
-    let s = std::fs::read_to_string("/proc/meminfo").ok()?;
-    let line = s.lines().find(|l| l.starts_with("MemAvailable:"))?;
-    let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
-    Some(kb / 1024)
-}
-
-#[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
-pub fn free_ram_mib() -> Option<u64> {
-    None
+    crate::sysmem::ram().map(|r| r.avail_mib)
 }
 
 /// How detection runs for a resolved model set.

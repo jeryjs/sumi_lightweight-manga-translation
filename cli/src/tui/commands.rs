@@ -55,6 +55,8 @@ pub enum Cmd {
     CopyUrl,
     CopyToken,
     Reveal,
+    // status view
+    StatusLive,
 }
 
 /// Where a binding applies: the shell (always) or one view / overlay (when it is on top).
@@ -68,6 +70,7 @@ pub enum Scope {
     Palette,
     Logs,
     Requests,
+    Status,
 }
 
 impl Scope {
@@ -81,6 +84,7 @@ impl Scope {
             Scope::Palette => "palette",
             Scope::Logs => "logs",
             Scope::Requests => "requests",
+            Scope::Status => "status",
         }
     }
 }
@@ -177,7 +181,7 @@ const fn b(scope: Scope, cmd: Cmd, title: &'static str, keys: &'static [Key]) ->
 
 use Scope::{
     Global as G, Logs as L, Models as Mo, Palette as P, Requests as Rq, Select as Se,
-    Settings as St, Translate as T,
+    Settings as St, Status as Ss, Translate as T,
 };
 
 /// The table. Order matters inside a scope: the first enabled binding of a key wins
@@ -284,6 +288,17 @@ pub const BINDINGS: &[Binding] = &[
     b(Rq, Cmd::Reveal, "Show / hide the token", &[ctrl('r')]),
     b(Rq, Cmd::Serve, "Stop the API server", &[ch('s')]),
     b(Rq, Cmd::Quit, "Quit", &[ch('q')]),
+    // status view
+    b(Ss, Cmd::Models, "Models and runtime", &[ch('m')]),
+    b(Ss, Cmd::ChooseModels, "Choose models", &[ch('M')]),
+    b(Ss, Cmd::Serve, "Start / stop the API server", &[ch('s')]),
+    b(
+        Ss,
+        Cmd::StatusLive,
+        "Pause / resume the live gauges",
+        &[ch('p')],
+    ),
+    b(Ss, Cmd::Quit, "Quit", &[ch('q')]),
 ];
 
 /// Bindings of `scope` whose keys match `e`, in table order.

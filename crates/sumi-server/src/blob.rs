@@ -107,6 +107,12 @@ impl BlobStore {
             .map(|e| e.size)
     }
 
+    /// (blobs, bytes, cap) of the cache now; cap 0 = unlimited.
+    pub fn usage(&self) -> (usize, u64, u64) {
+        let l = self.lru.lock().expect("blob lock");
+        (l.entries.len(), l.total, self.cap)
+    }
+
     fn touch(l: &mut Lru, sha: &str) -> Option<u64> {
         let prev = l.entries.get(sha)?.last;
         let tick = l.tick + 1;

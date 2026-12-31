@@ -13,6 +13,7 @@ pub mod queue;
 pub mod romaji;
 pub mod runtime;
 pub mod stages;
+pub mod sysmem;
 pub mod tier;
 
 pub use pipeline::{
