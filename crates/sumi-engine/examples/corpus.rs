@@ -1,7 +1,7 @@
 //! Corpus runner: every page through the GPU queue (stream mode), outputs to --out, per-stage
 //! median timings and peak VRAM (nvidia-smi polled every 100 ms, minus the idle baseline).
 //!
-//! cargo run --release -p sumi-engine --example corpus -- --out DIR --backend local \
+//! cargo run --release -p sumi-engine --example corpus -- --out DIR \
 //!     --layout-dir D --ocr-dir D --inpaint F --inpaint-fallback F --root CLI_ROOT PAGES...
 
 use std::collections::BTreeMap;
@@ -138,8 +138,8 @@ fn peak_ram_mib() -> (u64, u64) {
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
-    let (mut out, mut backend, mut layout, mut ocr, mut inpaint, mut fallback, mut root) =
-        (None, "local".to_string(), None, None, None, None, None);
+    let (mut out, mut layout, mut ocr, mut inpaint, mut fallback, mut root) =
+        (None, None, None, None, None, None);
     let mut context = false;
     let (mut mode, mut kind, mut inpaint_mem) = (
         InpaintMode::Whole,
@@ -153,7 +153,11 @@ fn main() -> Result<()> {
         let mut val = || args.next().context("missing value");
         match a.as_str() {
             "--out" => out = Some(PathBuf::from(val()?)),
-            "--backend" => backend = val()?,
+            "--backend" => {
+                if val()? != "local" {
+                    bail!("the corpus runner translates locally only (--backend local)");
+                }
+            }
             "--layout-dir" => layout = Some(PathBuf::from(val()?)),
             "--ocr-dir" => ocr = Some(PathBuf::from(val()?)),
             "--inpaint" => inpaint = Some(PathBuf::from(val()?)),
@@ -224,12 +228,8 @@ fn main() -> Result<()> {
         dialogue_font: root.join("assets/fonts/anime_ace.ttf"),
         sfx_font: root.join("assets/fonts/Bangers-Regular.ttf"),
         translate: Some(TranslateConfig {
-            backend,
             lang: "ja".into(),
-            settings: sumi_translate::TranslateSettings {
-                models_dir: root.join("models"),
-                openai: sumi_translate::OpenAiSettings::default(),
-            },
+            settings: sumi_translate::TranslateSettings::local(root.join("models")),
         }),
     };
 

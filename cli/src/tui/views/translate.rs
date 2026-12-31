@@ -16,7 +16,7 @@ use super::super::commands::{Cmd, Scope, labeled};
 use super::super::inputs::parse_dropped;
 use super::super::overlays::{models::Models, select::Select};
 use super::super::shell::{Effect, Layer};
-use super::super::state::{BACKENDS, DEVICES, LANGS, Pick, Start, State, open_path};
+use super::super::state::{DEVICES, LANGS, Pick, Start, State, open_path};
 use super::super::theme as t;
 use super::super::widgets::{
     Btn, Flow, Scroll, Ui, chip, chip_width, clip, line, pane, row_bg, scrollbar,
@@ -45,7 +45,7 @@ enum A {
     OpenOutput,
     Device(usize),
     Lang(usize),
-    Backend(usize),
+    Translator,
     Toggle(Opt),
     Models,
     Choose,
@@ -303,7 +303,7 @@ impl Translate {
                     a,
                     A::Device(_)
                         | A::Lang(_)
-                        | A::Backend(_)
+                        | A::Translator
                         | A::Toggle(_)
                         | A::Models
                         | A::Choose
@@ -366,17 +366,42 @@ impl Translate {
         button_row(f, &mut self.ui, &mut fl, "Source", xv, &langs);
         fl.gap(gap);
 
-        let local = if st.opts.lang == "zh" {
-            "offline · Opus"
-        } else {
-            "offline · Fume"
-        };
-        let tr: Vec<_> = [local, "online API"]
-            .iter()
-            .enumerate()
-            .map(|(i, n)| (n.to_string(), A::Backend(i), !run, st.backend() == i))
-            .collect();
-        button_row(f, &mut self.ui, &mut fl, "Translate", xv, &tr);
+        // the translator in effect; the button opens the Translator overlay
+        let (desc, warn) = super::super::overlays::translator::summary(st);
+        let vy = fl.vy();
+        match fl.next(1) {
+            Some(r) => {
+                line(
+                    f,
+                    Rect::new(r.x, r.y, 10, 1),
+                    Line::styled("Translate", t::muted()),
+                );
+                let lbl = labeled("Translator…", T, Cmd::Translator);
+                let w = Btn::new(&lbl, A::Translator).enabled(!run).vy(vy).draw(
+                    f,
+                    &mut self.ui,
+                    r.x + xv,
+                    r.y,
+                );
+                let x = r.x + xv + w + 1;
+                let room = r.right().saturating_sub(x);
+                line(
+                    f,
+                    Rect::new(x, r.y, room, 1),
+                    Line::styled(
+                        clip(&desc, room as usize),
+                        if warn {
+                            Style::default().fg(t::warn())
+                        } else {
+                            t::muted()
+                        },
+                    ),
+                );
+            }
+            None => Btn::new("Translator…", A::Translator)
+                .vy(vy)
+                .hidden(&mut self.ui),
+        }
         fl.gap(gap);
 
         // stage chips, wrapped greedily
@@ -558,10 +583,7 @@ impl Translate {
             A::PickOutput if !busy => st.pick(Pick::Output),
             A::OpenOutput => open_path(&st.out_dir),
             A::Device(i) if !run => st.device = i,
-            A::Backend(i) if !run => {
-                st.opts.backend = BACKENDS[i].into();
-                st.refresh_models();
-            }
+            A::Translator if !run => return self.command(Cmd::Translator, st),
             A::Lang(i) if !run => {
                 st.opts.lang = LANGS[i].to_string();
                 st.refresh_models();
@@ -701,6 +723,9 @@ impl Layer for Translate {
             Cmd::ChooseModels if !st.running() && st.dl.is_none() => {
                 Some(Effect::Open(Box::new(Select::open(st))))
             }
+            Cmd::Translator if !st.running() => Some(Effect::Open(Box::new(
+                super::super::overlays::translator::Translator::open(st),
+            ))),
             _ => None,
         }
     }

@@ -247,9 +247,20 @@ pub trait Inpaint {
 
 pub trait Translate {
     /// Dialogue lines of one page in reading order, with depth-1 previous-page source context.
-    fn page(&mut self, lines: &[String], previous: &[String]) -> Result<Vec<String>>;
+    /// `lang` is the page language (D39: `ja`, `zh`, …; "" = undecided), which routes the call.
+    fn page(&mut self, lang: &str, lines: &[String], previous: &[String]) -> Result<Vec<String>>;
     /// SFX lines; None = backend has no SFX path (the lexicon is used instead).
-    fn sfx(&mut self, lines: &[String]) -> Option<Result<Vec<String>>>;
+    fn sfx(&mut self, lang: &str, lines: &[String]) -> Option<Result<Vec<String>>>;
+}
+
+/// Language code of a decided page script, for translator routing ("" = undecided).
+fn lang_code(s: Option<Script>) -> &'static str {
+    match s {
+        Some(Script::Ja) => "ja",
+        Some(Script::Zh) => "zh",
+        Some(Script::Ko) => "ko",
+        _ => "",
+    }
 }
 
 pub trait Letter {
@@ -539,6 +550,7 @@ pub fn group_bubbles(blocks: Vec<Block>, bubbles: &[Vec<usize>]) -> Vec<Block> {
 /// Dialogue + SFX translations as (block index, text); runs on the translate thread.
 fn translate_blocks(
     tr: &mut (dyn Translate + Send),
+    lang: &str,
     lines: &[String],
     dialogue: &[usize],
     previous: &[String],
@@ -548,7 +560,7 @@ fn translate_blocks(
     let mut out = Vec::new();
     if !dialogue.is_empty() {
         // a failed reply leaves the dialogue untranslated (original pixels); the page completes
-        match tr.page(lines, previous) {
+        match tr.page(lang, lines, previous) {
             Ok(r) => out.extend(
                 dialogue
                     .iter()
@@ -563,7 +575,7 @@ fn translate_blocks(
         }
     }
     if !sfx.is_empty() {
-        let llm = match tr.sfx(sfx_lines) {
+        let llm = match tr.sfx(lang, sfx_lines) {
             Some(Ok(v)) => Some(v),
             Some(Err(e)) => {
                 tracing::warn!(stage = "sfx", error = %format!("{e:#}"), "SFX translation failed");
@@ -747,11 +759,12 @@ impl Engine {
             );
             // the translate thread logs under the current job span too
             let span = tracing::Span::current();
+            let lang = lang_code(page_lang);
             let (tres, ires) = std::thread::scope(|s| {
                 let h = s.spawn(move || {
                     let _job = span.enter();
                     let t = Instant::now();
-                    let r = translate_blocks(tr, lines, dl, previous, si, sl);
+                    let r = translate_blocks(tr, lang, lines, dl, previous, si, sl);
                     (r, ms(t))
                 });
                 let ires = do_inp.then(|| {

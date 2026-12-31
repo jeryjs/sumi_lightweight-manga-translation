@@ -44,6 +44,8 @@ pub enum Msg {
     Log,
     /// the in-process API server (start/stop result, job feed)
     Server(super::server::ServerMsg),
+    /// the Translator overlay's background work (test, model list, keyring, save)
+    Probe(super::overlays::translator::ProbeMsg),
     Wake,
 }
 
@@ -108,6 +110,8 @@ pub trait Layer {
     /// Enter / Space on the focused control.
     fn activate(&mut self, st: &mut State) -> Option<Effect>;
     fn on_catalog(&mut self, _r: &Result<String, String>, _st: &mut State) {}
+    /// A Translator overlay result; the overlay that asked handles it.
+    fn on_probe(&mut self, _m: super::overlays::translator::ProbeMsg, _st: &mut State) {}
     /// The view became the active tab (true) or stopped being it (false).
     fn shown(&mut self, _on: bool) {}
     /// New log records arrived ([`Msg::Log`]); true when the view must be redrawn.
@@ -325,6 +329,17 @@ impl Shell {
                     }
                     Some(super::server::Tab::Hide) => self.remove_view(Scope::Requests),
                     None => {}
+                }
+                true
+            }
+            Msg::Probe(m) => {
+                super::overlays::translator::record(st, &m);
+                if let Some(o) = self
+                    .overlays
+                    .iter_mut()
+                    .find(|o| o.scope() == Scope::Translator)
+                {
+                    o.on_probe(m, st);
                 }
                 true
             }

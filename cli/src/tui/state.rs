@@ -19,7 +19,6 @@ use super::server::{self as srv, Requests, ServerMsg, ServerUi, Tab};
 use super::shell::{Msg, Waker};
 
 pub const DEVICES: &[&str] = &["auto", "cuda", "cpu"];
-pub const BACKENDS: &[&str] = &["local", "openai"];
 pub const LANGS: &[&str] = &["auto", "ja", "zh"];
 
 #[derive(Debug, Clone, Default)]
@@ -136,6 +135,8 @@ pub struct State {
     pub picking: bool,
     pub waker: Waker,
     pub quit: bool,
+    /// Translator overlay tests this session: profile -> (what was tested, passed)
+    pub tested: std::collections::HashMap<String, (u64, bool)>,
 }
 
 impl State {
@@ -160,11 +161,7 @@ impl State {
                 .iter()
                 .position(|d| *d == pref.as_str())
                 .unwrap_or(0),
-            status: if opts.backend == "openai" {
-                "translator: OpenAI-compatible endpoint".into()
-            } else {
-                "ready — drop pages to begin".into()
-            },
+            status: "ready — drop pages to begin".into(),
             opts,
             gpus: None,
             models: Vec::new(),
@@ -181,19 +178,13 @@ impl State {
             picking: false,
             waker,
             quit: false,
+            tested: Default::default(),
         };
         st.refresh_models();
         if let Some(b) = st.blocker() {
             st.status = b;
         }
         st
-    }
-
-    pub fn backend(&self) -> usize {
-        BACKENDS
-            .iter()
-            .position(|b| *b == self.opts.backend)
-            .unwrap_or(0)
     }
 
     pub fn running(&self) -> bool {
@@ -548,7 +539,7 @@ impl State {
                     "--port",
                     &self.serve_port.to_string(),
                     "--backend",
-                    BACKENDS[self.backend()],
+                    self.opts.backend.as_str(),
                     "--source-lang",
                     self.opts.lang.as_str(),
                 ]

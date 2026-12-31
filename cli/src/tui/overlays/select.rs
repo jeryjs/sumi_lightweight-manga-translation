@@ -2,8 +2,9 @@
 //! translate) from the catalogue, listing only models safe on the preset and weaker ones
 //! ("manual" lists every model). Each row shows size, weight (RAM/VRAM), quality, speed and
 //! notes; below the list the estimated total and notes for the combination. Confirm saves
-//! [models] (and the translator endpoint) to sumi.toml and opens the Models overlay to download
-//! whatever is missing. The endpoint fields are real text inputs; the content scrolls.
+//! [models] to sumi.toml and opens the Models overlay to download whatever is missing. The list
+//! holds catalogue models only; the Translator field under TRANSLATE opens the Translator overlay
+//! (routes, endpoint profiles, keys). The content scrolls.
 
 use std::collections::BTreeMap;
 
@@ -21,20 +22,17 @@ use super::super::commands::{Cmd, Scope, labeled};
 use super::super::shell::{Effect, Layer, Msg, centered, overlay_box};
 use super::super::state::State;
 use super::super::theme as t;
-use super::super::widgets::text_input::{Edit, TextInput};
 use super::super::widgets::{Btn, Flow, Scroll, Ui, clip, line, row_bg, scrollbar, tail};
 use super::models::Models;
+use super::translator::{self, Translator};
 
 pub const STAGES: [Stage; 4] = [Stage::Detect, Stage::Ocr, Stage::Inpaint, Stage::Translate];
-/// Row id of the OpenAI-compatible translator.
-pub const API: &str = "openai-compatible endpoint";
-const FIELDS: [&str; 3] = ["url", "model", "key"];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum A {
     Preset(usize),
     Row(usize),
-    Field(usize),
+    Translator,
     Confirm,
     Refresh,
     Close,
@@ -48,8 +46,6 @@ pub struct Select {
     picks: BTreeMap<Stage, String>,
     /// keyboard row in [`Select::rows`]
     cur: usize,
-    /// OpenAI-compatible endpoint: url, model, key
-    api: [TextInput; 3],
     lang: String,
     status: String,
     refreshing: bool,
@@ -63,18 +59,12 @@ pub struct Select {
 impl Select {
     pub fn open(st: &State) -> Self {
         let (cat, src) = models::catalog();
-        let tr = sumi::config::translate_cfg();
         let mut s = Self {
             cat,
             src,
             preset: PRESETS.iter().position(|p| *p == st.opts.tier).unwrap_or(0),
             picks: BTreeMap::new(),
             cur: 0,
-            api: [
-                TextInput::new(&tr.base_url),
-                TextInput::new(&tr.model),
-                TextInput::secret(&tr.api_key),
-            ],
             lang: st.opts.lang.clone(),
             status: String::new(),
             refreshing: false,
@@ -84,9 +74,6 @@ impl Select {
             area: Rect::default(),
         };
         s.reset(&sumi::config::models_settings().overrides());
-        if st.opts.backend == "openai" {
-            s.picks.insert(Stage::Translate, API.into());
-        }
         s
     }
 
@@ -111,16 +98,13 @@ impl Select {
     /// Models offered for a stage: safe on the preset and weaker ones (manual: all).
     fn options(&self, st: Stage) -> Vec<String> {
         let filter = (!self.manual()).then(|| self.tier());
-        let mut v: Vec<String> = self
+        let v: Vec<String> = self
             .cat
             .choices(st, filter, &self.lang)
             .into_iter()
             .filter(|m| m.wired())
             .map(|m| m.id.clone())
             .collect();
-        if st == Stage::Translate {
-            v.push(API.into());
-        }
         v
     }
 
@@ -133,7 +117,6 @@ impl Select {
 
     /// Recommended model per stage, then the overrides in `ov` that are still offered.
     fn reset(&mut self, ov: &Overrides) {
-        let api = self.api_selected();
         self.picks.clear();
         for st in STAGES {
             let opts = self.options(st);
@@ -146,14 +129,7 @@ impl Select {
                 self.picks.insert(st, id);
             }
         }
-        if api {
-            self.picks.insert(Stage::Translate, API.into());
-        }
         self.cur = self.cur.min(self.rows().len().saturating_sub(1));
-    }
-
-    fn api_selected(&self) -> bool {
-        self.picks.get(&Stage::Translate).is_some_and(|p| p == API)
     }
 
     /// Stages that differ from the preset recommendation (what [models] stores).
@@ -162,7 +138,7 @@ impl Select {
             .iter()
             .filter_map(|&st| {
                 let p = self.picks.get(&st)?;
-                (p != API && Some(p) != self.recommended(st).as_ref()).then(|| (st, p.clone()))
+                (Some(p) != self.recommended(st).as_ref()).then(|| (st, p.clone()))
             })
             .collect()
     }
@@ -188,20 +164,13 @@ impl Select {
         self.reset(&keep);
     }
 
-    fn field(&self) -> Option<usize> {
-        match self.ui.focus {
-            Some(A::Field(i)) if self.api_selected() => Some(i),
-            _ => None,
-        }
-    }
-
     /// Estimate + notes for the current combination.
-    fn notes(&self) -> Vec<(String, Style)> {
+    fn notes(&self, st: &State) -> Vec<(String, Style)> {
         let mdir = sumi::config::models_dir();
         let Some(r) = self.resolved() else {
             return vec![("selection does not resolve".into(), t::accent())];
         };
-        let local = !self.api_selected();
+        let local = sumi::engine::local_translate(&st.opts);
         let (mb, ram, vram) = catalog::estimate(&self.cat, &r, local);
         let missing: Vec<&Model> = r
             .models
@@ -264,21 +233,6 @@ impl Select {
                 }
             }
         }
-        if !local {
-            out.push((
-                format!(
-                    "Translation via {} · model {} · key {}",
-                    self.api[0].value(),
-                    self.api[1].value(),
-                    if self.api[2].is_empty() {
-                        "from $GEMINI_API_KEY / $GOOGLE_API_KEY"
-                    } else {
-                        "set"
-                    }
-                ),
-                t::muted(),
-            ));
-        }
         out
     }
 
@@ -310,23 +264,9 @@ impl Select {
             inpaint: get(Stage::Inpaint),
             translate: get(Stage::Translate),
         };
-        let mut tr = sumi::config::translate_cfg();
-        tr.backend = if self.api_selected() {
-            "openai"
-        } else {
-            "local"
-        }
-        .into();
-        if self.api_selected() {
-            tr.base_url = self.api[0].value();
-            tr.model = self.api[1].value();
-            tr.api_key = self.api[2].value();
-        }
-        let backend = tr.backend.clone();
-        match sumi::config::save_selection(mcfg, tr) {
+        match sumi::config::save_models(mcfg) {
             Ok(p) => {
                 st.opts.tier = PRESETS[self.preset].to_string();
-                st.opts.backend = backend;
                 st.refresh_models();
                 st.status = format!("model selection saved to {}", p.display());
                 let missing = st.missing(true);
@@ -349,7 +289,7 @@ impl Select {
         match a {
             A::Preset(i) => self.set_preset(i),
             A::Row(i) => self.pick(i),
-            A::Field(_) => {}
+            A::Translator => return Some(Effect::Open(Box::new(Translator::open(st)))),
             A::Refresh => self.refresh(st),
             A::Confirm => return self.confirm(st),
             A::Close => return Some(Effect::Close),
@@ -376,11 +316,7 @@ impl Layer for Select {
         Some(self.area)
     }
 
-    fn editing(&self) -> bool {
-        self.field().is_some()
-    }
-
-    fn draw(&mut self, f: &mut Frame, area: Rect, _st: &State) {
+    fn draw(&mut self, f: &mut Frame, area: Rect, st: &State) {
         let w = area.width.saturating_sub(4).min(124);
         self.area = Rect::new(
             area.x + (area.width.saturating_sub(w)) / 2,
@@ -521,45 +457,40 @@ impl Layer for Select {
                             Span::styled(m.notes.clone(), t::muted()),
                         ])
                     }
-                    None => Line::from(vec![
-                        mark,
-                        Span::raw(" "),
-                        Span::styled(format!("{API:<27}"), name_st),
-                        Span::styled(
-                            "   remote  no local RAM/VRAM; quality depends on the model you set",
-                            t::muted(),
-                        ),
-                    ]),
+                    None => Line::from(vec![mark, Span::styled(id.clone(), name_st)]),
                 };
                 line(f, row, l);
                 self.ui.hit(row, A::Row(i));
                 i += 1;
             }
-            // endpoint fields under the API row
-            if stg == Stage::Translate && self.api_selected() {
-                for (fi, name) in FIELDS.iter().enumerate() {
-                    let vy = fl.vy();
-                    let Some(r) = fl.next(1) else {
-                        self.ui.focusable(None, A::Field(fi), Some(vy));
-                        continue;
-                    };
-                    let focused = self.ui.focused(A::Field(fi));
-                    line(
-                        f,
-                        Rect::new(r.x + 6, r.y, 7, 1),
-                        Line::styled(
-                            format!("{name:<6}"),
-                            if focused { t::accent() } else { t::muted() },
-                        ),
-                    );
-                    let fr = Rect::new(r.x + 13, r.y, r.width.saturating_sub(13).min(80), 1);
-                    let ph = match fi {
-                        0 => "https://…/v1",
-                        1 => "model name",
-                        _ => "empty: $GEMINI_API_KEY / $GOOGLE_API_KEY · Ctrl+R reveal",
-                    };
-                    self.api[fi].draw(f, fr, focused, ph);
-                    self.ui.focusable(Some(fr), A::Field(fi), Some(vy));
+            // the translator in effect: opens the Translator overlay (endpoints, routes, keys)
+            if stg == Stage::Translate {
+                let (desc, warn) = translator::summary(st);
+                let label = labeled("Translator", Scope::Select, Cmd::Translator);
+                let vy = fl.vy();
+                match fl.next(1) {
+                    Some(r) => {
+                        let w = Btn::new(&label, A::Translator).vy(vy).draw(
+                            f,
+                            &mut self.ui,
+                            r.x + 3,
+                            r.y,
+                        );
+                        let x = r.x + 3 + w + 1;
+                        line(
+                            f,
+                            Rect::new(x, r.y, r.right().saturating_sub(x), 1),
+                            Line::styled(
+                                clip(&desc, r.right().saturating_sub(x) as usize),
+                                if warn {
+                                    Style::default().fg(t::warn())
+                                } else {
+                                    t::muted()
+                                },
+                            ),
+                        );
+                    }
+                    None => Btn::new(&label, A::Translator).vy(vy).hidden(&mut self.ui),
                 }
             }
         }
@@ -580,7 +511,7 @@ impl Layer for Select {
         }
         // estimate + notes for the combination
         fl.gap(1);
-        for (n, s) in self.notes() {
+        for (n, s) in self.notes(st) {
             if let Some(r) = fl.next(1) {
                 line(f, r, Line::styled(clip(&n, lw as usize), s));
             }
@@ -613,7 +544,7 @@ impl Layer for Select {
             .draw(f, &mut self.ui, x, by)
             + 2;
         x += Btn::new("Close  Esc", A::Close).draw(f, &mut self.ui, x, by) + 2;
-        let hint = "↑/↓ move · Enter pick · Tab fields · ★ recommended · ✓ installed ⇩ download ⚙ export script";
+        let hint = "↑/↓ move · Enter pick · T translator · ★ recommended · ✓ installed ⇩ download ⚙ export script";
         line(
             f,
             Rect::new(x, by, (x0 + iw).saturating_sub(x), 1),
@@ -635,28 +566,12 @@ impl Layer for Select {
                 self.set_preset(self.preset + 1);
                 Some(Effect::Redraw)
             }
-            Cmd::EditEndpoint if self.api_selected() => {
-                self.ui.focus = Some(A::Field(0));
-                Some(Effect::Redraw)
-            }
+            Cmd::Translator => self.act(A::Translator, st),
             _ => None,
         }
     }
 
     fn key(&mut self, k: KeyEvent, _st: &mut State) -> Option<Effect> {
-        if let Some(fi) = self.field() {
-            return match k.code {
-                KeyCode::Esc | KeyCode::Enter => {
-                    self.ui.focus = None;
-                    Some(Effect::Redraw)
-                }
-                KeyCode::Tab | KeyCode::BackTab => None,
-                _ => match self.api[fi].key(k) {
-                    Edit::Ignored => None,
-                    _ => Some(Effect::Redraw),
-                },
-            };
-        }
         let n = self.rows().len();
         match k.code {
             KeyCode::Up => self.cur = self.cur.saturating_sub(1),
@@ -686,15 +601,6 @@ impl Layer for Select {
             MouseEventKind::Down(MouseButton::Left) => {
                 let a = self.ui.at(m.column, m.row)?;
                 match a {
-                    A::Field(fi) => {
-                        self.ui.focus = Some(a);
-                        // the field rect: column offset inside the field positions the cursor
-                        let r = self
-                            .ui_field_rect(fi)
-                            .unwrap_or(Rect::new(m.column, m.row, 1, 1));
-                        self.api[fi].click(r, m.column);
-                        Some(Effect::Redraw)
-                    }
                     A::Row(_) => {
                         self.ui.focus = None;
                         self.act(a, st)
@@ -709,26 +615,15 @@ impl Layer for Select {
         }
     }
 
-    fn paste(&mut self, text: &str, _st: &mut State) -> Option<Effect> {
-        match self.field() {
-            Some(fi) => {
-                self.api[fi].insert(text);
-                Some(Effect::Redraw)
-            }
-            None => {
-                self.status = "click a field (or Tab to it) to paste".into();
-                Some(Effect::Redraw)
-            }
-        }
-    }
-
     fn focus(&mut self, back: bool) -> bool {
         self.ui.cycle(back)
     }
 
     fn activate(&mut self, st: &mut State) -> Option<Effect> {
         match self.ui.focus {
-            Some(a @ (A::Preset(_) | A::Confirm | A::Refresh | A::Close)) => self.act(a, st),
+            Some(a @ (A::Preset(_) | A::Translator | A::Confirm | A::Refresh | A::Close)) => {
+                self.act(a, st)
+            }
             _ => {
                 let c = self.cur;
                 self.pick(c);
@@ -748,12 +643,5 @@ impl Layer for Select {
             }
             Err(e) => self.status = format!("refresh failed, current list kept: {e}"),
         }
-    }
-}
-
-impl Select {
-    /// Screen rect of an endpoint field in the last draw.
-    fn ui_field_rect(&self, fi: usize) -> Option<Rect> {
-        self.ui.rect_of(A::Field(fi))
     }
 }

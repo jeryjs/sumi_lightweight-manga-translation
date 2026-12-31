@@ -30,6 +30,10 @@ pub enum Cmd {
     Serve,
     Models,
     ChooseModels,
+    Translator,
+    // translator overlay
+    TestEndpoint,
+    FetchModels,
     // models overlay
     GetMissing,
     Rescan,
@@ -40,7 +44,6 @@ pub enum Cmd {
     RefreshList,
     PrevPreset,
     NextPreset,
-    EditEndpoint,
     // settings overlay
     Save,
     // logs view
@@ -66,6 +69,7 @@ pub enum Scope {
     Translate,
     Models,
     Select,
+    Translator,
     Settings,
     Palette,
     Logs,
@@ -80,6 +84,7 @@ impl Scope {
             Scope::Translate => "translate",
             Scope::Models => "models",
             Scope::Select => "choose models",
+            Scope::Translator => "translator",
             Scope::Settings => "settings",
             Scope::Palette => "palette",
             Scope::Logs => "logs",
@@ -181,7 +186,7 @@ const fn b(scope: Scope, cmd: Cmd, title: &'static str, keys: &'static [Key]) ->
 
 use Scope::{
     Global as G, Logs as L, Models as Mo, Palette as P, Requests as Rq, Select as Se,
-    Settings as St, Status as Ss, Translate as T,
+    Settings as St, Status as Ss, Translate as T, Translator as Tr,
 };
 
 /// The table. Order matters inside a scope: the first enabled binding of a key wins
@@ -239,6 +244,12 @@ pub const BINDINGS: &[Binding] = &[
     b(T, Cmd::Serve, "Start / stop the API server", &[ch('s')]),
     b(T, Cmd::Models, "Models and runtime", &[ch('m')]),
     b(T, Cmd::ChooseModels, "Choose models", &[ch('M')]),
+    b(
+        T,
+        Cmd::Translator,
+        "Translator (routes, endpoints, keys)",
+        &[ch('T')],
+    ),
     // models overlay
     b(
         Mo,
@@ -267,7 +278,22 @@ pub const BINDINGS: &[Binding] = &[
         &[key(KeyCode::Left)],
     ),
     b(Se, Cmd::NextPreset, "Next preset", &[key(KeyCode::Right)]),
-    b(Se, Cmd::EditEndpoint, "Edit the endpoint", &[ch('e')]),
+    b(
+        Se,
+        Cmd::Translator,
+        "Translator (routes, endpoints, keys)",
+        &[ch('T')],
+    ),
+    // translator overlay
+    b(Tr, Cmd::Close, "Close", &[key(KeyCode::Esc)]),
+    b(Tr, Cmd::Save, "Save routes and profiles", &[ctrl('s')]),
+    b(Tr, Cmd::TestEndpoint, "Test the endpoint", &[ctrl('t')]),
+    b(
+        Tr,
+        Cmd::FetchModels,
+        "Fetch the endpoint's models",
+        &[ctrl('f')],
+    ),
     // settings overlay
     b(St, Cmd::Save, "Save sumi.toml", &[ctrl('s')]),
     b(St, Cmd::Close, "Close", &[key(KeyCode::Esc), ch('q')]),
@@ -291,6 +317,12 @@ pub const BINDINGS: &[Binding] = &[
     // status view
     b(Ss, Cmd::Models, "Models and runtime", &[ch('m')]),
     b(Ss, Cmd::ChooseModels, "Choose models", &[ch('M')]),
+    b(
+        Ss,
+        Cmd::Translator,
+        "Translator (routes, endpoints, keys)",
+        &[ch('T')],
+    ),
     b(Ss, Cmd::Serve, "Start / stop the API server", &[ch('s')]),
     b(
         Ss,

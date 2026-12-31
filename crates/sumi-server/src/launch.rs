@@ -20,7 +20,9 @@ pub struct Host {
     /// folder with the model sub-folders
     pub models_dir: PathBuf,
     pub runtime: RuntimeConfig,
-    pub translate: sumi_translate::TranslateSettings,
+    /// translator profiles + routes from the host's config with keys resolved; Err = why they
+    /// could not be resolved (reported only when `--backend config` needs them)
+    pub translate: Result<sumi_translate::TranslateSettings, String>,
     /// (label, bind layer) of the host's config file, below flags and env (S1)
     pub config: Option<(String, Layer)>,
     /// None = auto-pick at load (`--tier` overrides)
@@ -80,7 +82,9 @@ Options:
   --inpaint-mode MODE      auto|whole|buckets|windows (default auto)
   --inpaint-kind KIND      ogkalu|liiesl|nano (default ogkalu)
   --inpaint-mem MB         inpaint memory cap (default 4096)
-  --backend BACKEND        local|openai|none (default local)
+  --backend BACKEND        config|local|none (default config = [translate.route] and profiles in
+                           sumi.toml, keys from the OS keyring / env / file; local = every
+                           language offline; none = no translation)
   --source-lang LANG       engine source language: auto|ja|zh (default auto = each page's
                            majority script; OCR and the local translator follow ja)
   --translate-mem MB       translate memory cap override
@@ -249,7 +253,7 @@ pub fn prepare(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Op
         None::<PathBuf>,
         None::<Option<PathBuf>>,
     );
-    let (mut backend, mut source_lang) = ("local".to_string(), "auto".to_string());
+    let (mut backend, mut source_lang) = ("config".to_string(), "auto".to_string());
     let (mut mode, mut kind) = (InpaintMode::Auto, InpaintKind::Ogkalu);
     let mut gpu = host.gpu;
     let mut tier = host.tier;
@@ -303,7 +307,12 @@ pub fn prepare(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Op
                 }
             }
             "--inpaint-mem" => inpaint_mem = val("--inpaint-mem")?.parse()?,
-            "--backend" => backend = val("--backend")?,
+            "--backend" => {
+                backend = val("--backend")?;
+                if !matches!(backend.as_str(), "config" | "local" | "none") {
+                    bail!("--backend must be config, local or none (got {backend:?})");
+                }
+            }
             "--source-lang" => source_lang = val("--source-lang")?,
             "--translate-mem" => translate_mem = Some(val("--translate-mem")?.parse()?),
             "--no-warm" => warm = false,
@@ -417,10 +426,13 @@ pub fn prepare(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Op
     let (root, models, runtime_base, translate_base) = match root {
         Some(r) => {
             let m = r.join("models");
-            let t = sumi_translate::TranslateSettings {
-                models_dir: m.clone(),
-                ..host.translate.clone()
-            };
+            let t = host
+                .translate
+                .clone()
+                .map(|t| sumi_translate::TranslateSettings {
+                    models_dir: m.clone(),
+                    ..t
+                });
             (r.clone(), m, RuntimeConfig::from_root(&r), t)
         }
         None => (
@@ -448,14 +460,16 @@ pub fn prepare(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Op
         cuda: gpu,
         ..runtime_base
     };
-    let translate = if backend == "none" {
-        None
-    } else {
-        Some(TranslateConfig {
-            backend,
+    let translate = match backend.as_str() {
+        "none" => None,
+        "local" => Some(TranslateConfig {
             lang: source_lang,
-            settings: translate_base,
-        })
+            settings: sumi_translate::TranslateSettings::local(models.clone()),
+        }),
+        _ => Some(TranslateConfig {
+            lang: source_lang,
+            settings: translate_base.map_err(|e| anyhow!("translator: {e}"))?,
+        }),
     };
     let mut engine = EngineConfig {
         runtime,
@@ -486,13 +500,12 @@ pub fn prepare(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Op
     engine.tier = Some(picked);
     let resolved = engine.resolve_models(picked).context("resolving models")?;
     let (cat, src) = engine.catalog();
-    let remote = engine.translate.as_ref().filter(|t| t.backend != "local");
-    settings.models = info_models(
-        &cat,
-        &resolved,
-        &engine.models_dir,
-        remote.map(|t| t.backend.as_str()),
-    );
+    let remote = engine.translate.as_ref().and_then(|t| {
+        t.settings
+            .endpoint(sumi_translate::primary(&t.lang))
+            .map(|(name, _)| name.to_string())
+    });
+    settings.models = info_models(&cat, &resolved, &engine.models_dir, remote.as_deref());
     let active: Vec<String> = settings
         .models
         .iter()
@@ -517,7 +530,7 @@ pub fn prepare(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Op
 }
 
 /// `/v1/info` models: per stage the active model first (marked `*`), then the other installed
-/// catalogue models of that stage the engine can load. A remote translator shows as its backend.
+/// catalogue models of that stage the engine can load. A remote translator shows as its profile.
 pub fn info_models(
     cat: &sumi_engine::catalog::Catalog,
     r: &sumi_engine::catalog::Resolved,

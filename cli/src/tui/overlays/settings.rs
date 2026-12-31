@@ -1,6 +1,7 @@
 //! Settings overlay (`,` in the TUI; `sumi config` opens it alone): edits sumi.toml. Choice
 //! fields cycle on click / Enter or pick a chip directly; text fields are real text inputs
 //! (cursor, selection, paste); secrets use a fixed-width mask with Ctrl+R reveal. Ctrl+S saves.
+//! Translator endpoints and keys live in the Translator overlay (`T`), not here.
 
 use std::path::{Path, PathBuf};
 
@@ -27,11 +28,7 @@ enum Field {
     HfToken,
     Device,
     GpuMem,
-    Backend,
-    BaseUrl,
-    ApiKey,
     Source,
-    Model,
     OutDebug,
     OutMeta,
     Theme,
@@ -45,11 +42,7 @@ const FIELDS: &[(Field, &str, &str)] = &[
     (Field::HfToken, "paths", "hf_token"),
     (Field::Device, "runtime", "device"),
     (Field::GpuMem, "runtime", "gpu_mem_mb"),
-    (Field::Backend, "translate", "backend"),
     (Field::Source, "translate", "source"),
-    (Field::BaseUrl, "translate", "base_url"),
-    (Field::ApiKey, "translate", "api_key"),
-    (Field::Model, "translate", "model"),
     (Field::OutDebug, "output", "debug"),
     (Field::OutMeta, "output", "meta"),
     (Field::Theme, "ui", "theme"),
@@ -75,7 +68,6 @@ fn opt_path(p: &Option<PathBuf>) -> String {
 fn choices(f: Field) -> Option<&'static [&'static str]> {
     match f {
         Field::Device => Some(&["auto", "cuda", "cpu"]),
-        Field::Backend => Some(&["local", "openai"]),
         Field::Source => Some(&["auto", "ja", "zh"]),
         Field::Theme => Some(super::super::theme::THEME_NAMES),
         Field::OutDebug | Field::OutMeta => Some(&["false", "true"]),
@@ -85,7 +77,7 @@ fn choices(f: Field) -> Option<&'static [&'static str]> {
 }
 
 fn secret(f: Field) -> bool {
-    matches!(f, Field::ApiKey | Field::HfToken)
+    matches!(f, Field::HfToken)
 }
 
 pub struct Settings {
@@ -146,11 +138,7 @@ impl Settings {
             Field::Device => c.runtime.device.clone(),
             Field::GpuMem => format!("{}", c.runtime.gpu_mem_mb),
             Field::LogLevel => c.log.level.clone().unwrap_or_else(|| "info".into()),
-            Field::Backend => c.translate.backend.clone(),
             Field::Source => c.translate.source.clone(),
-            Field::BaseUrl => c.translate.base_url.clone(),
-            Field::ApiKey => c.translate.api_key.clone(),
-            Field::Model => c.translate.model.clone(),
             Field::OutDebug => c.output.debug.to_string(),
             Field::OutMeta => c.output.meta.to_string(),
             Field::Theme => c.ui.theme.clone(),
@@ -168,11 +156,7 @@ impl Settings {
             Field::Device => c.runtime.device = v,
             Field::GpuMem => c.runtime.gpu_mem_mb = v.trim().parse::<f64>().unwrap_or(0.0).max(0.0),
             Field::LogLevel => c.log.level = Some(v),
-            Field::Backend => c.translate.backend = v,
             Field::Source => c.translate.source = v,
-            Field::BaseUrl => c.translate.base_url = v,
-            Field::ApiKey => c.translate.api_key = v,
-            Field::Model => c.translate.model = v,
             Field::OutDebug => c.output.debug = v == "true",
             Field::OutMeta => c.output.meta = v == "true",
             Field::Theme => {

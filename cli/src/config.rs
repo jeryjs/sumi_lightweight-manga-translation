@@ -31,6 +31,7 @@
 //! meta = false               # also write <stem>.json page metadata
 //! ```
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
 
@@ -199,26 +200,140 @@ impl Default for Runtime {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+/// `[translate]`: source language, per-language routing and named endpoint profiles (D40/U6).
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Translate {
-    /// `local` (Fume ONNX) | `openai` (any OpenAI-compatible endpoint); `--backend` overrides.
-    pub backend: String,
     /// source language of the pages: auto | ja (manga) | zh (manhua)  (--lang overrides)
     pub source: String,
-    pub base_url: String,
-    pub api_key: String,
-    pub model: String,
+    /// page language -> "local" or a profile name
+    pub route: Route,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub profiles: BTreeMap<String, Profile>,
+    // pre-U6 flat endpoint keys: read from old files, never written back (see [`Config::parse`])
+    #[serde(skip_serializing)]
+    backend: Option<String>,
+    #[serde(skip_serializing)]
+    base_url: Option<String>,
+    #[serde(skip_serializing)]
+    api_key: Option<String>,
+    #[serde(skip_serializing)]
+    model: Option<String>,
 }
 
 impl Default for Translate {
     fn default() -> Self {
         Self {
-            backend: "local".to_string(),
             source: "auto".to_string(),
-            base_url: "https://generativelanguage.googleapis.com/v1beta/openai".to_string(),
-            api_key: String::new(),
-            model: "gemini-3.5-flash-lite".to_string(),
+            route: Route::default(),
+            profiles: BTreeMap::new(),
+            backend: None,
+            base_url: None,
+            api_key: None,
+            model: None,
+        }
+    }
+}
+
+/// `[translate.route]`: "local" or a profile name per page language; unset = `default`, else local.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Route {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ja: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zh: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
+}
+
+/// `[translate.profiles.<name>]`: one OpenAI-compatible endpoint. The key comes from exactly
+/// one source: `api_key_ref` (OS keyring, the default), `api_key_env`, or plaintext `api_key`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Profile {
+    /// gemini | openai | openrouter | local | custom (sumi_translate::profile::PRESETS)
+    pub preset: String,
+    pub base_url: String,
+    pub model: String,
+    /// "keyring:sumi/<profile>"
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_key_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_key_env: Option<String>,
+    /// plaintext key: only by explicit choice (the TUI warns)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+}
+
+/// Where a profile's key lives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeySource {
+    Keyring(String),
+    Env(String),
+    Plain(String),
+    None,
+}
+
+impl Profile {
+    pub fn key_source(&self) -> KeySource {
+        if let Some(r) = self.api_key_ref.as_deref().filter(|s| !s.is_empty()) {
+            KeySource::Keyring(r.to_string())
+        } else if let Some(e) = self.api_key_env.as_deref().filter(|s| !s.is_empty()) {
+            KeySource::Env(e.to_string())
+        } else if let Some(k) = self.api_key.as_deref().filter(|s| !s.is_empty()) {
+            KeySource::Plain(k.to_string())
+        } else {
+            KeySource::None
+        }
+    }
+}
+
+impl Translate {
+    /// Target per routed language ("ja", "zh", "default"); unset ones are omitted.
+    pub fn routes(&self) -> sumi_translate::Routes {
+        use sumi_translate::Target;
+        let mut r = sumi_translate::Routes::default();
+        for (l, v) in [("ja", &self.route.ja), ("zh", &self.route.zh)] {
+            if let Some(v) = v {
+                r.by_lang.insert(l.to_string(), Target::parse(v));
+            }
+        }
+        r.default = self.route.default.as_deref().map(Target::parse);
+        r
+    }
+
+    /// The target a language is routed to, as written ("local" or a profile name).
+    pub fn target(&self, lang: &str) -> String {
+        self.routes().target(lang).as_str().to_string()
+    }
+
+    /// Move pre-U6 flat keys into a profile named `endpoint` (plaintext key stays plaintext);
+    /// `backend = "openai"` routes every language to it.
+    fn migrate(&mut self) {
+        let (b, u, k, m) = (
+            self.backend.take(),
+            self.base_url.take(),
+            self.api_key.take(),
+            self.model.take(),
+        );
+        if u.is_none() && k.is_none() && m.is_none() && b.as_deref() != Some("openai") {
+            return;
+        }
+        let url = u.unwrap_or_else(|| sumi_translate::profile::preset("gemini").unwrap().1.into());
+        let preset = sumi_translate::profile::PRESETS
+            .iter()
+            .find(|p| !p.2.is_empty() && url.trim_end_matches('/') == p.2)
+            .map_or("custom", |p| p.0);
+        self.profiles.entry("endpoint".into()).or_insert(Profile {
+            preset: preset.into(),
+            base_url: url,
+            model: m.unwrap_or_else(|| "gemini-3.5-flash-lite".into()),
+            api_key: k.filter(|k| !k.is_empty()),
+            ..Profile::default()
+        });
+        if b.as_deref() == Some("openai") && self.route == Route::default() {
+            self.route.default = Some("endpoint".into());
         }
     }
 }
@@ -226,7 +341,14 @@ impl Default for Translate {
 impl Config {
     /// Parse and validate TOML text.
     pub fn parse(text: &str) -> Result<Self> {
-        let cfg: Config = toml::from_str(text).context("parsing sumi.toml")?;
+        let mut cfg: Config = toml::from_str(text).context("parsing sumi.toml")?;
+        if let Some(b) = &cfg.translate.backend
+            && !matches!(b.as_str(), "local" | "openai")
+        {
+            bail!("translate.backend must be \"local\" or \"openai\" (got {b:?})");
+        }
+        cfg.translate.migrate();
+        check_translate(&cfg.translate)?;
         if let Some(l) = &cfg.log.level {
             sumi_log::level::validate(l).context("log.level")?;
         }
@@ -246,12 +368,6 @@ impl Config {
                 "models.preset must be one of {} (got {:?})",
                 crate::models::PRESETS.join(", "),
                 cfg.models.preset
-            );
-        }
-        if !matches!(cfg.translate.backend.as_str(), "local" | "openai") {
-            bail!(
-                "translate.backend must be \"local\" or \"openai\" (got {:?})",
-                cfg.translate.backend
             );
         }
         if !matches!(cfg.translate.source.as_str(), "auto" | "ja" | "zh") {
@@ -284,6 +400,48 @@ impl Config {
             .with_context(|| format!("reading config {}", path.display()))?;
         Self::parse(&text).with_context(|| format!("in {}", path.display()))
     }
+}
+
+/// Validate `[translate]`: routes name existing profiles, profile names, presets and one key
+/// source per profile.
+pub fn check_translate(t: &Translate) -> Result<()> {
+    for (name, target) in [
+        ("ja", &t.route.ja),
+        ("zh", &t.route.zh),
+        ("default", &t.route.default),
+    ] {
+        if let Some(target) = target
+            && target != "local"
+            && !t.profiles.contains_key(target)
+        {
+            bail!("translate.route.{name} = {target:?}: no [translate.profiles.{target}]");
+        }
+    }
+    for (n, p) in &t.profiles {
+        if n.is_empty()
+            || n == "local"
+            || !n
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            bail!("translate profile name {n:?}: use letters, digits, - or _ (not \"local\")");
+        }
+        if sumi_translate::profile::preset(&p.preset).is_none() && !p.preset.is_empty() {
+            bail!("translate.profiles.{n}.preset {:?} is unknown", p.preset);
+        }
+        let n_src = [
+            p.api_key_ref.is_some(),
+            p.api_key_env.is_some(),
+            p.api_key.is_some(),
+        ]
+        .iter()
+        .filter(|b| **b)
+        .count();
+        if n_src > 1 {
+            bail!("translate.profiles.{n}: set only one of api_key_ref, api_key_env, api_key");
+        }
+    }
+    Ok(())
 }
 
 static CONFIG: OnceLock<Config> = OnceLock::new();
@@ -425,8 +583,8 @@ pub fn translate_cfg() -> Translate {
         .unwrap_or_else(|| get().translate.clone())
 }
 
-/// Persist [models] and [translate] to the active config file and apply them now.
-pub fn save_selection(models: Models, translate: Translate) -> Result<PathBuf> {
+/// Load the active config file (or the running config), change it, validate and write it back.
+fn rewrite(change: impl FnOnce(&mut Config)) -> Result<PathBuf> {
     let path = CONFIG_FILE
         .get()
         .cloned()
@@ -436,22 +594,38 @@ pub fn save_selection(models: Models, translate: Translate) -> Result<PathBuf> {
     } else {
         get().clone()
     };
-    cfg.models = models.clone();
-    cfg.translate = translate.clone();
+    change(&mut cfg);
     let body = toml::to_string_pretty(&cfg).context("serialising config")?;
     Config::parse(&body)?;
-    std::fs::write(
-        &path,
-        format!(
-            "# sumi configuration
+    std::fs::write(&path, format!("# sumi configuration\n\n{body}"))
+        .with_context(|| format!("writing {}", path.display()))?;
+    Ok(path)
+}
 
-{body}"
-        ),
-    )
-    .with_context(|| format!("writing {}", path.display()))?;
+fn select(change: impl FnOnce(&mut (Models, Translate))) {
     if let Ok(mut g) = SELECTION.write() {
-        *g = Some((models, translate));
+        let mut cur = g
+            .clone()
+            .unwrap_or_else(|| (get().models.clone(), get().translate.clone()));
+        change(&mut cur);
+        *g = Some(cur);
     }
+}
+
+/// Persist [models] to the active config file and apply it now.
+pub fn save_models(models: Models) -> Result<PathBuf> {
+    let m = models.clone();
+    let path = rewrite(|c| c.models = m)?;
+    select(|s| s.0 = models);
+    Ok(path)
+}
+
+/// Persist [translate] (routes, profiles; no keyring secrets) and apply it now.
+pub fn save_translate(translate: Translate) -> Result<PathBuf> {
+    check_translate(&translate)?;
+    let t = translate.clone();
+    let path = rewrite(|c| c.translate = t)?;
+    select(|s| s.1 = translate);
     Ok(path)
 }
 
@@ -489,23 +663,60 @@ pub fn runtime_settings() -> sumi_runtime::runtime::RuntimeSettings {
     }
 }
 
-/// Translator settings from `[translate]` + the models folder. An empty `api_key` falls back to
-/// `$GEMINI_API_KEY` / `$GOOGLE_API_KEY`.
-pub fn translate_settings() -> sumi_translate::TranslateSettings {
-    let t = &translate_cfg();
+/// A profile's key from its source (keyring / env var / plaintext). A profile without a key
+/// source on the Gemini preset falls back to `$GEMINI_API_KEY` / `$GOOGLE_API_KEY`.
+pub fn resolve_key(p: &Profile) -> Result<Option<String>> {
     let env = |k: &str| std::env::var(k).ok().filter(|s| !s.is_empty());
-    sumi_translate::TranslateSettings {
-        models_dir: models_dir(),
-        openai: sumi_translate::OpenAiSettings {
-            base_url: t.base_url.clone(),
-            api_key: Some(t.api_key.clone())
-                .filter(|s| !s.is_empty())
-                .or_else(|| env("GEMINI_API_KEY"))
-                .or_else(|| env("GOOGLE_API_KEY")),
-            model: Some(t.model.clone()).filter(|s| !s.is_empty()),
-            timeout: std::time::Duration::from_secs(120),
-        },
+    Ok(match p.key_source() {
+        KeySource::Keyring(r) => Some(
+            crate::secrets::get(&r)?
+                .with_context(|| format!("no key stored in the OS keyring for {r}"))?,
+        ),
+        KeySource::Env(v) => Some(env(&v).with_context(|| format!("env var {v} is not set"))?),
+        KeySource::Plain(k) => Some(k),
+        KeySource::None if p.preset == "gemini" => {
+            env("GEMINI_API_KEY").or_else(|| env("GOOGLE_API_KEY"))
+        }
+        KeySource::None => None,
+    })
+}
+
+/// Endpoint settings of a profile with its key resolved.
+pub fn profile_settings(p: &Profile) -> Result<sumi_translate::OpenAiSettings> {
+    Ok(sumi_translate::OpenAiSettings {
+        base_url: p.base_url.clone(),
+        api_key: resolve_key(p)?,
+        model: Some(p.model.clone()).filter(|s| !s.is_empty()),
+        timeout: std::time::Duration::from_secs(120),
+    })
+}
+
+/// Translator settings from `[translate]` + the models folder: every routed profile with its
+/// key resolved. Shared by batch runs, the TUI and `sumi serve` (one source of truth).
+pub fn translate_settings() -> Result<sumi_translate::TranslateSettings> {
+    translate_settings_of(&translate_cfg())
+}
+
+pub fn translate_settings_of(t: &Translate) -> Result<sumi_translate::TranslateSettings> {
+    let routes = t.routes();
+    let mut profiles = BTreeMap::new();
+    for target in routes.targets() {
+        if let sumi_translate::Target::Profile(name) = target {
+            let p = t
+                .profiles
+                .get(name)
+                .with_context(|| format!("translate route to unknown profile {name:?}"))?;
+            profiles.insert(
+                name.clone(),
+                profile_settings(p).with_context(|| format!("translator profile {name:?}"))?,
+            );
+        }
     }
+    Ok(sumi_translate::TranslateSettings {
+        models_dir: models_dir(),
+        profiles,
+        routes,
+    })
 }
 
 /// Point sumi-runtime at this config. Called first thing in `main`.
@@ -521,12 +732,8 @@ mod tests {
     fn defaults_are_offline_auto() {
         let c = Config::parse("").unwrap();
         assert_eq!(c.runtime.device, "auto");
-        assert_eq!(c.translate.backend, "local");
-        assert_eq!(c.translate.model, "gemini-3.5-flash-lite");
-        assert_eq!(
-            c.translate.base_url,
-            "https://generativelanguage.googleapis.com/v1beta/openai"
-        );
+        assert_eq!(c.translate.target("ja"), "local");
+        assert!(c.translate.profiles.is_empty());
         assert!(c.log.level.is_none());
         assert_eq!(c.runtime.gpu_mem_mb, 0.0);
         assert!(c.paths.root.is_none());
@@ -563,8 +770,67 @@ mod tests {
         assert_eq!(c.runtime.device, "cuda");
         assert_eq!(c.runtime.gpu_mem_mb, 8192.0);
         assert_eq!(c.log.level.as_deref(), Some("warn,sumi_engine=debug"));
-        assert_eq!(c.translate.backend, "openai");
-        assert_eq!(c.translate.model, "qwen3");
+        // pre-U6 flat keys become profile "endpoint" with a plaintext key, routed for all
+        let p = &c.translate.profiles["endpoint"];
+        assert_eq!(p.model, "qwen3");
+        assert_eq!(p.preset, "local");
+        assert_eq!(p.key_source(), KeySource::Plain("k".into()));
+        assert_eq!(c.translate.target("ja"), "endpoint");
+        assert_eq!(c.translate.target("zh"), "endpoint");
+        // and are never written back
+        let out = toml::to_string(&c).unwrap();
+        assert!(!out.contains("backend") && out.contains("[translate.profiles.endpoint]"));
+        assert_eq!(Config::parse(&out).unwrap().translate, c.translate);
+    }
+
+    #[test]
+    fn owners_flat_endpoint_keeps_working() {
+        let c = Config::parse(
+            "[translate]\nbackend = \"openai\"\nsource = \"ja\"\nbase_url = \"https://x.example/v1beta\"\napi_key = \"s3cret\"\nmodel = \"models/g\"",
+        )
+        .unwrap();
+        let p = &c.translate.profiles["endpoint"];
+        assert_eq!(
+            (p.preset.as_str(), p.base_url.as_str()),
+            ("custom", "https://x.example/v1beta")
+        );
+        let s = translate_settings_of(&c.translate).unwrap();
+        assert_eq!(
+            s.endpoint("ja").unwrap().1.api_key.as_deref(),
+            Some("s3cret")
+        );
+        // backend = local with an old base_url keeps the local translator
+        let c =
+            Config::parse("[translate]\nbackend = \"local\"\nbase_url = \"http://h/v1\"").unwrap();
+        assert_eq!(c.translate.target("ja"), "local");
+        assert!(c.translate.profiles.contains_key("endpoint"));
+    }
+
+    #[test]
+    fn profiles_and_routes_validate() {
+        let ok = r#"
+            [translate.route]
+            ja = "gem"
+            zh = "local"
+            [translate.profiles.gem]
+            preset = "gemini"
+            base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+            model = "gemini-3.5-flash-lite"
+            api_key_env = "SUMI_TEST_UNSET_KEY_VAR"
+        "#;
+        let c = Config::parse(ok).unwrap();
+        assert_eq!(c.translate.target("ja"), "gem");
+        assert_eq!(c.translate.target("ko"), "local");
+        assert!(
+            translate_settings_of(&c.translate).is_err(),
+            "env var unset"
+        );
+        assert!(Config::parse("[translate.route]\nja = \"nope\"").is_err());
+        assert!(
+            Config::parse("[translate.profiles.a]\napi_key = \"x\"\napi_key_env = \"Y\"").is_err()
+        );
+        assert!(Config::parse("[translate.profiles.a]\npreset = \"deepl\"").is_err());
+        assert!(Config::parse("[translate.profiles.local]\n").is_err());
     }
 
     #[test]

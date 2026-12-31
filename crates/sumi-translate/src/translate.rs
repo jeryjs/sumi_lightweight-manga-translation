@@ -17,12 +17,45 @@ use crate::opus::OpusTranslator;
 use sumi_runtime::runtime::{DevicePref, oe};
 use sumi_text::prompt::{Prompt, page_prompt, page_prompt_with_context, sfx_prompt};
 
-/// Where the local models live and how to reach the OpenAI-compatible endpoint.
+/// Where the local models live, the named endpoint profiles (keys resolved) and the
+/// per-language routing (D40/U6).
 #[derive(Debug, Clone)]
 pub struct TranslateSettings {
     /// Folder holding `fume-translate/` and `opus-zh-en/`.
     pub models_dir: PathBuf,
-    pub openai: OpenAiSettings,
+    pub profiles: std::collections::BTreeMap<String, OpenAiSettings>,
+    pub routes: crate::profile::Routes,
+}
+
+impl TranslateSettings {
+    /// Local translator for every language.
+    pub fn local(models_dir: PathBuf) -> Self {
+        Self {
+            models_dir,
+            profiles: Default::default(),
+            routes: crate::profile::Routes::all(crate::profile::Target::Local),
+        }
+    }
+    /// The endpoint a language is routed to (None: local).
+    pub fn endpoint(&self, lang: &str) -> Option<(&str, &OpenAiSettings)> {
+        match self.routes.target(lang) {
+            crate::profile::Target::Local => None,
+            crate::profile::Target::Profile(p) => self.profiles.get(p).map(|s| (p.as_str(), s)),
+        }
+    }
+    /// Profiles that routes name but that do not exist.
+    pub fn missing_profiles(&self) -> Vec<String> {
+        self.routes
+            .targets()
+            .into_iter()
+            .filter_map(|t| match t {
+                crate::profile::Target::Profile(p) if !self.profiles.contains_key(p) => {
+                    Some(p.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 /// OpenAI-compatible endpoint. `None` fields fall back to the built-in defaults.
@@ -94,24 +127,93 @@ impl Translator {
     }
 }
 
-pub fn make_translator(
-    backend: &str,
-    lang: &str,
+/// Page languages the router distinguishes; other scripts use `default`.
+pub const ROUTED: [&str; 2] = ["ja", "zh"];
+
+/// The language the engine loads its first translator for: a given ja/zh, else ja (auto).
+pub fn primary(lang: &str) -> &str {
+    if ROUTED.contains(&lang) { lang } else { "ja" }
+}
+
+/// Page languages a run can translate: the given one, or every routed language plus another
+/// script (auto, D39).
+pub fn reachable(lang: &str) -> Vec<&'static str> {
+    match lang {
+        "ja" => vec!["ja"],
+        "zh" => vec!["zh"],
+        _ => vec!["ja", "zh", "ko"],
+    }
+}
+
+/// The translator a page language is served by.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Slot {
+    /// local Fume (ja; also any other non-zh language routed local)
+    Fume,
+    /// local Opus-MT (zh)
+    Opus,
+    Profile(String),
+}
+
+pub fn slot(routes: &crate::profile::Routes, lang: &str) -> Slot {
+    match routes.target(lang) {
+        crate::profile::Target::Local if lang == "zh" => Slot::Opus,
+        crate::profile::Target::Local => Slot::Fume,
+        crate::profile::Target::Profile(p) => Slot::Profile(p.clone()),
+    }
+}
+
+/// Translators per page language (D39 decides the language, `[translate.route]` the target).
+/// The engine language's translator loads at once; another language's on its first page.
+pub struct Router {
+    settings: TranslateSettings,
     pref: DevicePref,
-    settings: &TranslateSettings,
-) -> Result<Translator> {
-    let models = settings.models_dir.as_path();
-    match backend {
-        "local" if lang == "zh" => Ok(Translator::Opus(Box::new(OpusTranslator::new(
-            models, pref,
-        )?))),
-        "local" => Ok(Translator::Local(Box::new(FumeTranslator::new(
-            models, pref,
-        )?))),
-        "openai" | "api" => Ok(Translator::OpenAi(OpenAiCompat::from_settings(
-            &settings.openai,
-        ))),
-        other => bail!("unknown translator backend: {other:?}"),
+    /// engine language, used for pages without a decided language
+    lang: String,
+    loaded: std::collections::BTreeMap<Slot, Translator>,
+}
+
+impl Router {
+    pub fn new(lang: &str, pref: DevicePref, settings: TranslateSettings) -> Result<Self> {
+        let mut r = Self {
+            settings,
+            pref,
+            lang: primary(lang).to_string(),
+            loaded: Default::default(),
+        };
+        r.get("")?;
+        Ok(r)
+    }
+
+    /// The translator for a page language (`ja`, `zh`, …; "" = the engine language).
+    pub fn get(&mut self, lang: &str) -> Result<&mut Translator> {
+        let lang = if lang.is_empty() {
+            self.lang.clone()
+        } else {
+            lang.to_string()
+        };
+        let key = slot(&self.settings.routes, &lang);
+        if !self.loaded.contains_key(&key) {
+            let models = self.settings.models_dir.as_path();
+            let t = match &key {
+                Slot::Opus => Translator::Opus(Box::new(OpusTranslator::new(models, self.pref)?)),
+                Slot::Fume => Translator::Local(Box::new(FumeTranslator::new(models, self.pref)?)),
+                Slot::Profile(p) => match self.settings.profiles.get(p) {
+                    Some(s) => Translator::OpenAi(OpenAiCompat::from_settings(s)),
+                    None => bail!("translator profile {p:?} is routed but not defined"),
+                },
+            };
+            tracing::info!(lang = %lang, translator = ?key, device = t.device(), "translator loaded");
+            self.loaded.insert(key.clone(), t);
+        }
+        Ok(self.loaded.get_mut(&key).expect("just loaded"))
+    }
+
+    /// Device of the engine language's translator.
+    pub fn device(&self) -> &'static str {
+        self.loaded
+            .get(&slot(&self.settings.routes, &self.lang))
+            .map_or("none", Translator::device)
     }
 }
 
@@ -293,6 +395,15 @@ impl OpenAiCompat {
                 tracing::warn!(error = %format!("{e:#}"), "unusable translator reply, retrying once");
                 reply_lines(&self.request(prompt)?, lines.len())
             }
+        }
+    }
+
+    /// The `response_format` level negotiated so far: json_schema | json_object | plain.
+    pub fn mode(&self) -> &'static str {
+        match self.format.load(Ordering::Relaxed) {
+            0 => "json_schema",
+            1 => "json_object",
+            _ => "plain",
         }
     }
 

@@ -494,11 +494,9 @@ impl Status {
                 (opt, kv(m.model.stage.as_str(), s))
             })
             .collect();
-        if st.opts.backend == "openai" {
-            v.push((
-                false,
-                kv("translate", vec![txt("OpenAI-compatible endpoint")]),
-            ));
+        if !sumi::engine::local_translate(&st.opts) {
+            let (d, _) = super::super::overlays::translator::summary(st);
+            v.push((false, kv("translate", vec![txt(d)])));
         }
         if v.is_empty() {
             v.push((
@@ -773,7 +771,7 @@ impl Layer for Status {
         let [body, foot] =
             Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
         let shown = st.models.iter().filter(|m| m.need != Need::Unused).count()
-            + usize::from(st.opts.backend == "openai");
+            + usize::from(!sumi::engine::local_translate(&st.opts));
         let mod_h = shown.max(1) as u16 + 4;
         let (wide, mid) = (body.width >= 140, body.width >= 76);
         let want = if wide {
@@ -829,6 +827,9 @@ impl Layer for Status {
         match c {
             Cmd::Models => self.act(A::Models, st),
             Cmd::ChooseModels => self.act(A::Choose, st),
+            Cmd::Translator => Some(Effect::Open(Box::new(
+                super::super::overlays::translator::Translator::open(st),
+            ))),
             Cmd::Serve => self.act(A::Serve, st),
             Cmd::StatusLive => self.act(A::Live, st),
             Cmd::Quit if !st.running() => Some(Effect::Quit),

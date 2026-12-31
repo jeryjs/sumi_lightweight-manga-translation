@@ -3,7 +3,13 @@
 
 pub mod fume;
 pub mod opus;
+pub mod profile;
 pub mod spm;
 pub mod translate;
 
-pub use translate::{OpenAiSettings, TranslateSettings, Translator, make_translator};
+pub use profile::{Probe, Routes, Target};
+pub use translate::ROUTED;
+pub use translate::{
+    OpenAiCompat, OpenAiSettings, Router, Slot, TranslateSettings, Translator, primary, reachable,
+    slot,
+};

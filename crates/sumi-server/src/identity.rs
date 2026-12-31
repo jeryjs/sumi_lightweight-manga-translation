@@ -4,8 +4,8 @@
 //!   it reaches through path dependencies (`build.rs`);
 //! - every model file the engine loads (content SHA-256, not paths), the ONNX Runtime library,
 //!   the fonts, the inpaint model/mode actually selected and the device;
-//! - the translate backend, its language routing and model (local model files, or the
-//!   OpenAI-compatible endpoint + model name).
+//! - per reachable page language, the translator it is routed to (local model files, or the
+//!   OpenAI-compatible endpoint + model name; never the key).
 //!
 //! Hashing ~1 GB of models costs seconds, so file digests are cached in
 //! `<data_dir>/identity-cache.json` keyed by canonical path + size + mtime, hashed in parallel
@@ -168,34 +168,29 @@ fn sources(cfg: &EngineConfig) -> BTreeMap<String, Src> {
         }
         Some(t) => {
             let models = &t.settings.models_dir;
-            match t.backend.as_str() {
-                // mirrors sumi_translate::make_translator's routing
-                "local" if t.lang == "zh" => {
-                    m.insert("translate".into(), Src::Text("local/opus-zh-en".into()));
-                    m.insert(
-                        "translate.model".into(),
-                        Src::Dir(models.join("opus-zh-en")),
-                    );
-                }
-                "local" => {
-                    m.insert("translate".into(), Src::Text("local/fume".into()));
-                    m.insert(
-                        "translate.model".into(),
-                        Src::Dir(models.join("fume-translate")),
-                    );
-                }
-                other => {
-                    // remote model: its name is the identity; a None model means the
-                    // sumi-translate default, which the build digest already covers
-                    let o = &t.settings.openai;
-                    m.insert(
-                        "translate".into(),
-                        Src::Text(format!(
-                            "{other} {} model={}",
-                            o.base_url.trim_end_matches('/'),
-                            o.model.as_deref().unwrap_or("<default>")
-                        )),
-                    );
+            // every page language the run can reach, through the translator it is routed to
+            // (sumi_translate::slot is the Router's rule)
+            for lang in sumi_translate::reachable(&t.lang) {
+                let k = format!("translate.{lang}");
+                match sumi_translate::slot(&t.settings.routes, lang) {
+                    sumi_translate::Slot::Fume => {
+                        m.insert(k, Src::Dir(models.join("fume-translate")));
+                    }
+                    sumi_translate::Slot::Opus => {
+                        m.insert(k, Src::Dir(models.join("opus-zh-en")));
+                    }
+                    sumi_translate::Slot::Profile(p) => {
+                        // remote model: endpoint + model name are the identity (never the key)
+                        let o = t.settings.profiles.get(&p);
+                        m.insert(
+                            k,
+                            Src::Text(format!(
+                                "endpoint {} model={}",
+                                o.map_or("<undefined>", |o| o.base_url.trim_end_matches('/')),
+                                o.and_then(|o| o.model.as_deref()).unwrap_or("<default>")
+                            )),
+                        );
+                    }
                 }
             }
             m.insert("translate.lang".into(), Src::Text(t.lang.clone()));
@@ -386,14 +381,23 @@ mod tests {
             dialogue_font: root.join("fonts/a.ttf"),
             sfx_font: root.join("fonts/b.ttf"),
             translate: Some(TranslateConfig {
-                backend: "local".into(),
                 lang: "ja".into(),
-                settings: sumi_translate::TranslateSettings {
-                    models_dir: root.join("models"),
-                    openai: sumi_translate::OpenAiSettings::default(),
-                },
+                settings: sumi_translate::TranslateSettings::local(root.join("models")),
             }),
         }
+    }
+
+    fn route_to_endpoint(c: &mut EngineConfig) {
+        let s = &mut c.translate.as_mut().unwrap().settings;
+        s.profiles.insert(
+            "ep".into(),
+            sumi_translate::OpenAiSettings {
+                api_key: Some("k".into()),
+                model: Some("m".into()),
+                ..Default::default()
+            },
+        );
+        s.routes = sumi_translate::Routes::all(sumi_translate::Target::Profile("ep".into()));
     }
 
     #[test]
@@ -450,10 +454,7 @@ mod tests {
                 "zh routes to opus",
                 Box::new(|c| c.translate.as_mut().unwrap().lang = "zh".into()),
             ),
-            (
-                "openai backend",
-                Box::new(|c| c.translate.as_mut().unwrap().backend = "openai".into()),
-            ),
+            ("endpoint route", Box::new(route_to_endpoint)),
         ];
         for (name, f) in &variants {
             let mut c = cfg.clone();
@@ -462,14 +463,54 @@ mod tests {
         }
         // remote model name and endpoint
         let mut a = cfg.clone();
-        a.translate.as_mut().unwrap().backend = "openai".into();
+        route_to_endpoint(&mut a);
         let va = compute(&a, None).version;
+        let ep = |c: &mut EngineConfig| {
+            c.translate
+                .as_mut()
+                .unwrap()
+                .settings
+                .profiles
+                .get_mut("ep")
+                .unwrap()
+                .clone()
+        };
         let mut b = a.clone();
-        b.translate.as_mut().unwrap().settings.openai.model = Some("other-model".into());
-        assert_ne!(compute(&b, None).version, va, "openai model");
+        let mut p = ep(&mut b);
+        p.model = Some("other-model".into());
+        b.translate
+            .as_mut()
+            .unwrap()
+            .settings
+            .profiles
+            .insert("ep".into(), p);
+        assert_ne!(compute(&b, None).version, va, "endpoint model");
         let mut b = a.clone();
-        b.translate.as_mut().unwrap().settings.openai.base_url = "http://localhost:1/v1".into();
-        assert_ne!(compute(&b, None).version, va, "openai endpoint");
+        let mut p = ep(&mut b);
+        p.base_url = "http://localhost:1/v1".into();
+        b.translate
+            .as_mut()
+            .unwrap()
+            .settings
+            .profiles
+            .insert("ep".into(), p);
+        assert_ne!(compute(&b, None).version, va, "endpoint url");
+        let mut b = a.clone();
+        let mut p = ep(&mut b);
+        p.api_key = Some("another key".into());
+        b.translate
+            .as_mut()
+            .unwrap()
+            .settings
+            .profiles
+            .insert("ep".into(), p);
+        assert_eq!(compute(&b, None).version, va, "the key is not identity");
+        // auto reaches zh too: routing zh elsewhere changes the identity
+        let mut c = cfg.clone();
+        c.translate.as_mut().unwrap().lang = "auto".into();
+        let vc = compute(&c, None).version;
+        route_to_endpoint(&mut c);
+        assert_ne!(compute(&c, None).version, vc, "auto routes");
         // opus model files matter only when routed to opus
         let mut z = cfg.clone();
         z.translate.as_mut().unwrap().lang = "zh".into();

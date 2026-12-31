@@ -4,3 +4,4 @@ pub mod models;
 pub mod palette;
 pub mod select;
 pub mod settings;
+pub mod translator;

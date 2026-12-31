@@ -113,14 +113,18 @@ impl Inpaint for Inpainter {
 }
 
 /// sumi-translate's backends (D17: one app; translation code is shared, not copied).
-pub struct SumiTranslator(pub sumi_translate::Translator);
+/// Routed per page language ([`sumi_translate::Router`], `[translate.route]`).
+pub struct SumiTranslator(pub sumi_translate::Router);
 
 impl Translate for SumiTranslator {
-    fn page(&mut self, lines: &[String], previous: &[String]) -> Result<Vec<String>> {
-        self.0.translate_page_ctx(lines, previous)
+    fn page(&mut self, lang: &str, lines: &[String], previous: &[String]) -> Result<Vec<String>> {
+        self.0.get(lang)?.translate_page_ctx(lines, previous)
     }
-    fn sfx(&mut self, lines: &[String]) -> Option<Result<Vec<String>>> {
-        self.0.translate_sfx(lines)
+    fn sfx(&mut self, lang: &str, lines: &[String]) -> Option<Result<Vec<String>>> {
+        match self.0.get(lang) {
+            Ok(t) => t.translate_sfx(lines),
+            Err(e) => Some(Err(e)),
+        }
     }
 }
 
@@ -272,12 +276,19 @@ impl Default for MemCaps {
 
 #[derive(Debug, Clone)]
 pub struct TranslateConfig {
-    /// "local" (Fume / Opus) | "openai"
-    pub backend: String,
-    /// "ja" | "zh"
+    /// engine source language: auto | ja | zh (OCR routing, D24; the eagerly loaded translator)
     pub lang: String,
-    /// models folder + OpenAI-compatible endpoint
+    /// models folder, endpoint profiles (keys resolved) and per-language routes
     pub settings: sumi_translate::TranslateSettings,
+}
+
+impl TranslateConfig {
+    /// The engine language's translator is an endpoint (no local translate model needed).
+    pub fn remote(&self) -> bool {
+        self.settings
+            .endpoint(sumi_translate::primary(&self.lang))
+            .is_some()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -446,7 +457,7 @@ impl Engine {
                 } else {
                     DevicePref::Cpu
                 };
-                let tr = sumi_translate::make_translator(&t.backend, &t.lang, pref, &t.settings)
+                let tr = sumi_translate::Router::new(&t.lang, pref, t.settings.clone())
                     .context("loading translator")?;
                 devices.push(("translate", tr.device().to_string()));
                 Some(Box::new(SumiTranslator(tr)))
@@ -492,7 +503,7 @@ impl Engine {
             .read(&image::imageops::crop_imm(&page, 480, 380, 100, 160).to_image())?;
         self.inpaint.warm(&page)?;
         if let Some(t) = self.translate.as_mut() {
-            t.page(&["テスト".to_string()], &[])?;
+            t.page("", &["テスト".to_string()], &[])?;
         }
         Ok(())
     }

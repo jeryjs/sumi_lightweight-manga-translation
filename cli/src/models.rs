@@ -133,7 +133,12 @@ impl ModelStatus {
     }
 }
 
-fn need_for(m: &Model, r: Option<&Resolved>, opts: &PipelineOptions) -> (Need, String) {
+fn need_for(
+    m: &Model,
+    r: Option<&Resolved>,
+    opts: &PipelineOptions,
+    local: bool,
+) -> (Need, String) {
     let Some(r) = r else {
         return (Need::Unused, "model selection invalid".into());
     };
@@ -142,7 +147,6 @@ fn need_for(m: &Model, r: Option<&Resolved>, opts: &PipelineOptions) -> (Need, S
         .iter()
         .find(|(_, id)| **id == m.id)
         .map(|(s, _)| *s);
-    let local = opts.backend == "local";
     match active {
         Some(Stage::Translate) if !local => (Need::Unused, "API translator in use".into()),
         Some(st) => (
@@ -177,7 +181,14 @@ fn need_for(m: &Model, r: Option<&Resolved>, opts: &PipelineOptions) -> (Need, S
 /// Every catalogue model with its need under `opts` and whether it is installed.
 pub fn status(opts: &PipelineOptions) -> Vec<ModelStatus> {
     let (cat, _) = catalog();
-    status_in(&cat, &crate::config::models_dir(), &overrides(), opts)
+    let local = crate::engine::local_translate(opts);
+    status_in(
+        &cat,
+        &crate::config::models_dir(),
+        &overrides(),
+        opts,
+        local,
+    )
 }
 
 /// [status] for an explicit catalogue, models folder and per-stage overrides (no config read).
@@ -186,12 +197,13 @@ pub fn status_in(
     models: &std::path::Path,
     ov: &Overrides,
     opts: &PipelineOptions,
+    local_translate: bool,
 ) -> Vec<ModelStatus> {
     let r = catalog::resolve(cat, preset(opts).0, ov, &opts.lang).ok();
     cat.models
         .iter()
         .map(|m| {
-            let (need, why) = need_for(m, r.as_ref(), opts);
+            let (need, why) = need_for(m, r.as_ref(), opts, local_translate);
             ModelStatus {
                 present: m.installed(models),
                 dir: m.path(models),
@@ -353,8 +365,12 @@ mod tests {
     /// The built-in catalogue, no overrides, nothing installed: independent of the machine's
     /// sumi.toml and models folder.
     fn st(opts: &PipelineOptions) -> Vec<ModelStatus> {
+        st_with(opts, true)
+    }
+
+    fn st_with(opts: &PipelineOptions, local: bool) -> Vec<ModelStatus> {
         let none = std::env::temp_dir().join("sumi-no-models");
-        status_in(&Catalog::embedded(), &none, &Overrides::new(), opts)
+        status_in(&Catalog::embedded(), &none, &Overrides::new(), opts, local)
     }
 
     fn need_of(opts: &PipelineOptions, id: &str) -> Need {
@@ -386,7 +402,7 @@ mod tests {
 
     #[test]
     fn zh_route_needs_paddle_and_opus_not_charspot_or_fume() {
-        let mut opts = PipelineOptions {
+        let opts = PipelineOptions {
             lang: "zh".into(),
             tier: "gpu-8g".into(),
             ..Default::default()
@@ -401,8 +417,12 @@ mod tests {
         let r = req(&opts);
         assert!(r.contains(&"zh-ocr".into()) && r.contains(&"zh-translate".into()));
         assert!(!r.contains(&"ocr-charspot-base".into()) && !r.contains(&"translate".into()));
-        opts.backend = "openai".into();
-        assert!(!req(&opts).contains(&"zh-translate".into()));
+        let remote: Vec<String> = st_with(&opts, false)
+            .into_iter()
+            .filter(|m| m.need == Need::Required)
+            .map(|m| m.model.id)
+            .collect();
+        assert!(!remote.contains(&"zh-translate".into()));
     }
 
     #[test]

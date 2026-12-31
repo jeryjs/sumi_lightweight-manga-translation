@@ -37,6 +37,8 @@ pub struct PipelineOptions {
     pub debug: bool,
     /// also write `<stem>.json` page metadata
     pub meta: bool,
+    /// translator: `config` (`[translate.route]` + profiles in sumi.toml) | `local` (every
+    /// language offline)
     pub backend: String,
     /// source language: ja (manga) | zh (manhua)
     pub lang: String,
@@ -51,7 +53,7 @@ impl Default for PipelineOptions {
         Self {
             debug: false,
             meta: false,
-            backend: "local".to_string(),
+            backend: "config".to_string(),
             lang: "auto".to_string(),
             uppercase: true,
             sfx: true,
@@ -128,7 +130,7 @@ pub fn serve_host(config_label: String) -> Result<sumi_server::launch::Host> {
         root: config::project_root(),
         models_dir: config::models_dir(),
         runtime: runtime_config(cfg.runtime.device != "cpu"),
-        translate: config::translate_settings(),
+        translate: config::translate_settings().map_err(|e| format!("{e:#}")),
         config: Some((config_label, cfg.serve.layer())),
         tier: models::preset_tier(&cfg.models.preset)?,
         overrides: cfg.models.overrides(),
@@ -160,6 +162,34 @@ pub fn runtime_config(gpu: bool) -> RuntimeConfig {
     rc
 }
 
+/// Per-language routes in effect (no keys needed): `local` forces the offline translators.
+pub fn routes(opts: &PipelineOptions) -> sumi_translate::Routes {
+    if opts.backend == "local" {
+        sumi_translate::Routes::all(sumi_translate::Target::Local)
+    } else {
+        config::translate_cfg().routes()
+    }
+}
+
+/// The engine language is translated by a local catalogue model (not an endpoint).
+pub fn local_translate(opts: &PipelineOptions) -> bool {
+    !matches!(
+        sumi_translate::slot(&routes(opts), sumi_translate::primary(&opts.lang)),
+        sumi_translate::Slot::Profile(_)
+    )
+}
+
+/// Translator settings with keys resolved (keyring / env / file).
+pub fn translate_settings(opts: &PipelineOptions) -> Result<sumi_translate::TranslateSettings> {
+    if opts.backend == "local" {
+        Ok(sumi_translate::TranslateSettings::local(
+            config::models_dir(),
+        ))
+    } else {
+        config::translate_settings()
+    }
+}
+
 fn engine_config(opts: &PipelineOptions, pref: DevicePref) -> Result<EngineConfig> {
     let root = config::project_root();
     let models_dir = config::models_dir();
@@ -185,14 +215,13 @@ fn engine_config(opts: &PipelineOptions, pref: DevicePref) -> Result<EngineConfi
         // D20/I3c: whole-page LaMa when VRAM allows, buckets / int8 fallback otherwise
         inpaint_mode: InpaintMode::Auto,
         // first page skips CUDA init; never warm the API translator (network/key at load)
-        warm_up: opts.backend == "local",
+        warm_up: local_translate(opts),
         inpaint_fallback: fallback.is_file().then_some(fallback),
         dialogue_font: root.join(DIALOGUE_FONT),
         sfx_font: root.join(SFX_FONT),
         translate: Some(TranslateConfig {
-            backend: opts.backend.clone(),
             lang: opts.lang.clone(),
-            settings: config::translate_settings(),
+            settings: translate_settings(opts)?,
         }),
     })
 }

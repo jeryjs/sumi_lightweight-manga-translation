@@ -5,7 +5,7 @@
 //!   sumi serve [SERVER FLAGS]          protocol v1 server (sumi-server library; `sumi serve --help`)
 //!   sumi download-models [KEY...]
 //!
-//! PIPELINE FLAGS: --backend local|openai, --lang auto|ja|zh, --device auto|cuda|cpu,
+//! PIPELINE FLAGS: --backend config|local, --lang auto|ja|zh, --device auto|cuda|cpu,
 //!   --no-sfx, --no-uppercase, --debug, --meta
 //!
 //! Defaults for `--device` and `--backend` (and paths, GPU cap, translator endpoint) come from
@@ -105,9 +105,9 @@ enum Command {
 /// Pipeline flags shared by the batch run and `serve`.
 #[derive(Args, Debug)]
 struct PipelineArgs {
-    /// translation backend: local fume translator or any OpenAI-compatible endpoint
-    /// (default: `[translate].backend` from sumi.toml, else local)
-    #[arg(long, value_parser = ["local", "openai"])]
+    /// translator: config (`[translate.route]` and endpoint profiles in sumi.toml; keys from the
+    /// OS keyring, an env var or the file) or local (every language offline) (default: config)
+    #[arg(long, value_parser = ["config", "local"])]
     backend: Option<String>,
 
     /// source language of the pages: auto (each page's majority script), ja (Japanese manga)
@@ -153,10 +153,7 @@ impl PipelineArgs {
         let opts = PipelineOptions {
             debug: self.debug || cfg.output.debug,
             meta: self.meta || cfg.output.meta,
-            backend: self
-                .backend
-                .clone()
-                .unwrap_or_else(|| cfg.translate.backend.clone()),
+            backend: self.backend.clone().unwrap_or_else(|| "config".into()),
             lang: self
                 .lang
                 .clone()
@@ -276,7 +273,6 @@ fn run() -> Result<()> {
         Some(Command::DownloadModels { keys }) => {
             let opts = PipelineOptions {
                 lang: cfg.translate.source.clone(),
-                backend: cfg.translate.backend.clone(),
                 ..Default::default()
             };
             return models::download_models(&keys, &opts);
@@ -422,24 +418,34 @@ fn doctor(cfg: &Config) -> Result<()> {
         p.device(),
         cfg.runtime.device
     );
-    println!(
-        "translate  {} ({} @ {}, key {})",
-        cfg.translate.backend,
-        cfg.translate.model,
-        cfg.translate.base_url,
-        if !cfg.translate.api_key.is_empty()
-            || std::env::var("GEMINI_API_KEY").is_ok()
-            || std::env::var("GOOGLE_API_KEY").is_ok()
-        {
-            "set"
+    for lang in sumi_translate::ROUTED.iter().copied().chain(["default"]) {
+        let target = if lang == "default" {
+            cfg.translate
+                .route
+                .default
+                .clone()
+                .unwrap_or_else(|| "local".into())
         } else {
-            "not set"
-        }
-    );
+            cfg.translate.target(lang)
+        };
+        let desc = match cfg.translate.profiles.get(&target) {
+            None => "local catalogue model".to_string(),
+            Some(p) => format!(
+                "{} @ {}, key {}",
+                p.model,
+                p.base_url,
+                match (p.key_source(), sumi::config::resolve_key(p)) {
+                    (_, Ok(Some(_))) => "ok",
+                    (sumi::config::KeySource::None, Ok(None)) => "none",
+                    _ => "MISSING",
+                }
+            ),
+        };
+        println!("translate  {lang:<7} -> {target} ({desc})");
+    }
     println!("root       {}", root.display());
     println!("models     {}", sumi::config::models_dir().display());
     let opts = PipelineOptions {
-        backend: cfg.translate.backend.clone(),
         lang: cfg.translate.source.clone(),
         ..Default::default()
     };
