@@ -106,7 +106,7 @@ pub struct Ui {
 impl Default for Ui {
     fn default() -> Self {
         Self {
-            theme: "system".to_string(),
+            theme: "sumi".to_string(),
         }
     }
 }

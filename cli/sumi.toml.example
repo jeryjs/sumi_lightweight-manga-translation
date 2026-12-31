@@ -50,7 +50,7 @@ meta = false         # also write <stem>.json page metadata       (--meta overri
 # level = "info"
 
 [ui]
-theme = "system"     # system (terminal colours) | ai | matcha | sakura | sumi  (--theme, or `t` in the TUI)
+theme = "sumi"       # system (terminal colours) | ai | matcha | sakura | sumi  (--theme, or `t` in the TUI)
 
 [serve]
 # `sumi serve` listen address. Order: --host / --port > env HOST / PORT > here > 0.0.0.0:5031.

@@ -48,7 +48,7 @@ struct Cli {
 
     /// colour theme of the TUI and the sumi serve console: system (terminal colours), ai, matcha,
     /// sakura, sumi
-    /// (default: `[ui].theme` from sumi.toml, else system)
+    /// (default: `[ui].theme` from sumi.toml, else sumi)
     #[arg(long, global = true, value_parser = ["system", "ai", "matcha", "sakura", "sumi"])]
     theme: Option<String>,
 
