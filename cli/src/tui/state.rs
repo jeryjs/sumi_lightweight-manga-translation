@@ -594,6 +594,15 @@ impl State {
                 if DEVICES[self.device] == "cpu" {
                     args.push("--no-gpu".into());
                 }
+                // token and caches live under the project data folder, not the launch cwd
+                args.push("--data-dir".into());
+                args.push(
+                    sumi::config::project_root()
+                        .join("data")
+                        .join("server")
+                        .display()
+                        .to_string(),
+                );
                 // the server owns the GPU: free our engine first
                 if let Some(e) = &self.engine {
                     e.unload();
