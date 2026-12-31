@@ -199,7 +199,7 @@ fn serve_console_banner_plain_on_a_pipe_and_json_on_request() {
             !stderr.contains('\x1b'),
             "escape sequences on a pipe:\n{stderr}"
         );
-        assert!(stderr.contains("protocol v1 · ready"), "{stderr}");
+        assert!(stderr.contains("API v1 · ready"), "{stderr}");
         if json {
             for l in stderr.lines() {
                 let v: serde_json::Value =
@@ -286,5 +286,103 @@ fn serve_token_hidden_keeps_the_token_out_of_every_log() {
         if let Ok(s) = std::fs::read_to_string(logs.join(name)) {
             assert!(!s.contains(token), "token in {name}");
         }
+    }
+}
+
+/// S4: `sumi serve` in its own process group (as a service manager starts it) stops on
+/// Ctrl-Break while loading models and when listening: exit 0 within 2 s.
+#[cfg(windows)]
+#[test]
+fn serve_stops_on_ctrl_break_while_loading_and_listening() {
+    use std::os::windows::process::CommandExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GenerateConsoleCtrlEvent(event: u32, group: u32) -> i32;
+    }
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const CTRL_BREAK_EVENT: u32 = 1;
+    for (name, ready, want) in [
+        ("loading", "inpaint model", "stopped while loading models"),
+        ("listening", "LISTENING", "stopped"),
+    ] {
+        let dir = scratch(&format!("ctrl-{name}"));
+        let mut child = sumi(&dir)
+            .env("SUMI_LOG", "info")
+            .args([
+                "serve",
+                "--port",
+                "0",
+                "--token",
+                "t",
+                "--backend",
+                "local",
+                "--no-warm",
+            ])
+            .arg("--data-dir")
+            .arg(dir.join("data"))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .creation_flags(CREATE_NEW_PROCESS_GROUP)
+            .spawn()
+            .unwrap();
+        let (tx, rx) = mpsc::channel::<String>();
+        let pipes: Vec<Box<dyn Read + Send>> = vec![
+            Box::new(child.stdout.take().unwrap()),
+            Box::new(child.stderr.take().unwrap()),
+        ];
+        for p in pipes {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                for l in BufReader::new(p).lines().map_while(Result::ok) {
+                    let _ = tx.send(l);
+                }
+            });
+        }
+        drop(tx);
+        let mut seen = String::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(300);
+        while !seen.contains(ready) && std::time::Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(l) => seen.push_str(&(l + "\n")),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        if !seen.contains(ready) {
+            let _ = child.kill();
+            let _ = child.wait();
+            assert!(
+                seen.contains("ONNX Runtime") || seen.contains("model"),
+                "{seen}"
+            );
+            eprintln!("skipped: no ONNX Runtime / models here");
+            return;
+        }
+        // SAFETY: sends Ctrl-Break to the child's own process group only
+        if unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, child.id()) } == 0 {
+            let _ = child.kill();
+            let _ = child.wait();
+            eprintln!("skipped: no console to send Ctrl-Break");
+            return;
+        }
+        let t0 = std::time::Instant::now();
+        let status = loop {
+            if let Some(s) = child.try_wait().unwrap() {
+                break Some(s);
+            }
+            if t0.elapsed() > Duration::from_secs(5) {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        while let Ok(l) = rx.recv_timeout(Duration::from_millis(300)) {
+            seen.push_str(&(l + "\n"));
+        }
+        let secs = t0.elapsed().as_secs_f64();
+        assert_eq!(status.and_then(|s| s.code()), Some(0), "{name}: {seen}");
+        assert!(secs < 2.0, "{name}: took {secs:.2}s");
+        assert!(seen.contains(want), "{name}: {seen}");
     }
 }

@@ -1,4 +1,4 @@
-//! `sumi serve` (D35): argument parsing and start-up of the protocol v1 server. The `sumi`
+//! `sumi serve` (D35): argument parsing and start-up of the API v1 server. The `sumi`
 //! executable is the only host; it passes the raw arguments after `serve` plus the defaults it
 //! owns ([`Host`]: project root, runtime, translator settings, tier and `[serve]` from sumi.toml).
 
@@ -57,7 +57,7 @@ fn generated_token(data_dir: &std::path::Path) -> Result<String> {
 }
 
 const USAGE: &str = "\
-sumi serve — Sumi protocol v1 HTTP server
+sumi serve — the Sumi API v1 HTTP server (stop with Ctrl-C / SIGTERM; a second one forces it)
 
 USAGE:
   sumi [--config FILE] serve [OPTIONS]
@@ -499,6 +499,9 @@ pub fn prepare(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Op
     let tier_desc = format!("{} ({why})", picked.as_str());
     engine.tier = Some(picked);
     let resolved = engine.resolve_models(picked).context("resolving models")?;
+    for f in &resolved.fallbacks {
+        tracing::warn!("{f}");
+    }
     let (cat, src) = engine.catalog();
     let remote = engine.translate.as_ref().and_then(|t| {
         t.settings

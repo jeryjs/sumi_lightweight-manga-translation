@@ -2,7 +2,7 @@
 //!   sumi [tui] [INPUT...]          interactive mouse TUI
 //!   sumi config                    edit sumi.toml in a TUI
 //!   sumi [--config FILE] [-q|-v|-vv] INPUT... [-o OUTDIR] [PIPELINE FLAGS]
-//!   sumi serve [SERVER FLAGS]          protocol v1 server (sumi-server library; `sumi serve --help`)
+//!   sumi serve [SERVER FLAGS]          API v1 server (sumi-server library; `sumi serve --help`)
 //!   sumi download-models [KEY...]
 //!
 //! PIPELINE FLAGS: --backend config|local, --lang auto|ja|zh, --device auto|cuda|cpu,
@@ -87,7 +87,7 @@ enum Command {
     Config,
     /// Show detected hardware, the defaults picked for it, and model/runtime status
     Doctor,
-    /// Run the Sumi protocol v1 server (bearer token; flags: `sumi serve --help`)
+    /// Run the Sumi API v1 server (bearer token; flags: `sumi serve --help`)
     #[command(disable_help_flag = true)]
     Serve {
         /// server flags, parsed by the sumi-server library
@@ -173,6 +173,8 @@ impl PipelineArgs {
 static PAGE_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn main() -> ExitCode {
+    // one version users see: this executable's (banner, /v1/info server)
+    sumi_server::set_product("sumi", env!("CARGO_PKG_VERSION"));
     sumi::config::install_runtime_settings();
     match run() {
         Ok(()) if PAGE_FAILED.load(std::sync::atomic::Ordering::Relaxed) => ExitCode::from(3),
@@ -196,6 +198,9 @@ fn load(opts: &PipelineOptions, pref: DevicePref) -> Result<EngineHost> {
         miss.join(", "),
         sumi::config::models_dir().display()
     );
+    for w in models::warnings(opts) {
+        tracing::warn!("{w}");
+    }
     let host = EngineHost::load(opts, pref)?;
     tracing::info!(secs = format!("{:.2}", host.load_secs), "models loaded");
     Ok(host)

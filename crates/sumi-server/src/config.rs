@@ -100,7 +100,7 @@ impl Default for Settings {
             // empty = `sumi serve` generates (and persists) a `sumi-<random>` token at start
             token: String::new(),
             device: "cuda".into(),
-            server_name: concat!("sumi-server ", env!("CARGO_PKG_VERSION")).into(),
+            server_name: crate::product(),
             languages_source: vec!["ja".into(), "zh".into(), "ko".into(), "en".into()],
             languages_target: vec![
                 "en".into(),

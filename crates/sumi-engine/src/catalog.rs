@@ -331,12 +331,46 @@ pub const REQUIRED_IDS: [&str; 7] = [
 /// Per-stage overrides by model id (`[models]` in sumi.toml); absent = preset recommendation.
 pub type Overrides = BTreeMap<Stage, String>;
 
+/// An override replaced because it does not serve the source language (S4): the set stays
+/// usable and the caller shows one warning per entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fallback {
+    pub stage: Stage,
+    /// the `[models]` override
+    pub wanted: String,
+    /// the preset recommendation used instead (None = the stage runs without a catalogue pick)
+    pub used: Option<String>,
+    /// the language it was resolved for (ja/zh; auto resolves as ja)
+    pub lang: String,
+}
+
+impl std::fmt::Display for Fallback {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "[models] {}: {} does not serve {}; using {}",
+            self.stage.as_str(),
+            self.wanted,
+            self.lang,
+            self.used.as_deref().unwrap_or("the preset default")
+        )
+    }
+}
+
 /// The model chosen for every stage of one preset.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Resolved {
     pub preset: Tier,
     /// stage -> model id
     pub models: BTreeMap<Stage, String>,
+    /// overrides set aside for this language (kept in sumi.toml; used again for their language)
+    pub fallbacks: Vec<Fallback>,
+}
+
+/// The language the engine loads its OCR and local translator for: zh, else ja (auto = ja, D24;
+/// per-page votes never switch the loaded models).
+pub fn engine_lang(lang: &str) -> &'static str {
+    if lang == "zh" { "zh" } else { "ja" }
 }
 
 impl Resolved {
@@ -345,9 +379,13 @@ impl Resolved {
     }
 }
 
-/// Preset recommendation with `overrides` applied. Overrides must name a model of that stage
-/// (wired into the engine, serving `lang`); the lite detector brings its mask companion.
+/// Preset recommendation with `overrides` applied. Overrides must name a wired model of that
+/// stage (errors otherwise); one that does not serve `lang` is replaced by the recommendation
+/// for that language and reported in [`Resolved::fallbacks`]. The lite detector brings its mask
+/// companion.
 pub fn resolve(cat: &Catalog, preset: Tier, overrides: &Overrides, lang: &str) -> Result<Resolved> {
+    let lang = engine_lang(lang);
+    let mut fallbacks = Vec::new();
     let mut models = BTreeMap::new();
     for st in Stage::ALL {
         if let Some(m) = cat.recommended(preset, st, lang) {
@@ -374,11 +412,15 @@ pub fn resolve(cat: &Catalog, preset: Tier, overrides: &Overrides, lang: &str) -
             "[models] {}: {id} only runs together with another model",
             st.as_str()
         );
-        ensure!(
-            m.serves_lang(lang),
-            "[models] {}: {id} does not serve source language {lang}",
-            st.as_str()
-        );
+        if !m.serves_lang(lang) {
+            fallbacks.push(Fallback {
+                stage: *st,
+                wanted: id.clone(),
+                used: models.get(st).cloned(),
+                lang: lang.to_string(),
+            });
+            continue;
+        }
         models.insert(*st, id.clone());
     }
     // the lite detector needs its mask companion; layout detectors make their own masks
@@ -390,7 +432,11 @@ pub fn resolve(cat: &Catalog, preset: Tier, overrides: &Overrides, lang: &str) -
     if !models.contains_key(&Stage::Detect) {
         bail!("no detect model for {}", preset.as_str());
     }
-    Ok(Resolved { preset, models })
+    Ok(Resolved {
+        preset,
+        models,
+        fallbacks,
+    })
 }
 
 /// Estimated totals of a combination: (download MB, peak RAM MiB, peak VRAM MiB). Stages run one
@@ -488,7 +534,6 @@ mod tests {
             (Stage::Detect, "nope"),
             (Stage::Detect, "inpaint-lama"),
             (Stage::Ocr, "ocr-hayai"),
-            (Stage::Ocr, "zh-ocr"),
             (Stage::Detect, "lglayout"),
         ] {
             let mut o = Overrides::new();
@@ -551,6 +596,51 @@ mod tests {
         std::fs::write(d.join(FILE_NAME), EMBEDDED).unwrap();
         assert!(Catalog::load(&d).1.ends_with(FILE_NAME));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The owner's sumi.toml (S4): manual preset, ja OCR + zh translator overrides. Every language
+    /// keeps a full set; an override that does not serve it falls back with a warning.
+    #[test]
+    fn language_overrides_fall_back_per_language() {
+        let c = Catalog::embedded();
+        let mut o = Overrides::new();
+        o.insert(Stage::Detect, "detect-ogkalu".into());
+        o.insert(Stage::Ocr, "ocr-charspot-small".into());
+        o.insert(Stage::Inpaint, "inpaint-lama-int8".into());
+        o.insert(Stage::Translate, "zh-translate".into());
+        let ja = resolve(&c, Tier::Gpu8, &o, "ja").unwrap();
+        assert_eq!(ja.id(Stage::Ocr), Some("ocr-charspot-small"));
+        assert_eq!(ja.id(Stage::Translate), Some("translate"));
+        assert_eq!(ja.id(Stage::Detect), Some("detect-ogkalu"));
+        assert_eq!(ja.id(Stage::Inpaint), Some("inpaint-lama-int8"));
+        assert_eq!(ja.fallbacks.len(), 1);
+        assert_eq!(
+            ja.fallbacks[0].to_string(),
+            "[models] translate: zh-translate does not serve ja; using translate"
+        );
+        // auto loads the ja OCR and Fume (D24): same as ja
+        let auto = resolve(&c, Tier::Gpu8, &o, "auto").unwrap();
+        assert_eq!(auto.models, ja.models);
+        assert_eq!(auto.fallbacks, ja.fallbacks);
+        let zh = resolve(&c, Tier::Gpu8, &o, "zh").unwrap();
+        assert_eq!(zh.id(Stage::Ocr), Some("zh-ocr"));
+        assert_eq!(zh.id(Stage::Translate), Some("zh-translate"));
+        assert_eq!(zh.id(Stage::Detect), Some("detect-ogkalu"));
+        assert_eq!(zh.fallbacks.len(), 1);
+        assert_eq!(zh.fallbacks[0].stage, Stage::Ocr);
+        assert_eq!(zh.fallbacks[0].used.as_deref(), Some("zh-ocr"));
+        // no overrides: no warnings for any language
+        for l in ["ja", "zh", "auto"] {
+            assert!(
+                resolve(&c, Tier::Gpu8, &Overrides::new(), l)
+                    .unwrap()
+                    .fallbacks
+                    .is_empty()
+            );
+        }
+        // a non-language problem still errors
+        o.insert(Stage::Ocr, "nope".into());
+        assert!(resolve(&c, Tier::Gpu8, &o, "zh").is_err());
     }
 
     #[test]

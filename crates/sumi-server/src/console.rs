@@ -135,7 +135,7 @@ pub(crate) fn banner(state: &State, o: &Options, url: &str, ready: Duration) {
         bind = %o.bind,
         data = %s.data_dir.display(),
         ready = %format!("{:.1}s", ready.as_secs_f64()),
-        "{} · protocol v1 · ready",
+        "{} · API v1 · ready",
         s.server_name
     );
 }
@@ -153,6 +153,38 @@ pub(crate) fn stopping(state: &State, signal: &str) {
         running,
         queued,
         "shutting down: the running page stops at its next check, queued pages are dropped"
+    );
+}
+
+/// A stop signal arrived before the server was listening: the load is abandoned.
+pub(crate) fn stopped_while_loading(signal: &str) {
+    tracing::info!(
+        target: CONSOLE,
+        kind = "lifecycle",
+        status = "warn",
+        signal,
+        "stopped while loading models"
+    );
+}
+
+/// Open connections were still open after the grace period; they are closed by the exit.
+pub(crate) fn closed_connections() {
+    tracing::info!(
+        target: CONSOLE,
+        kind = "lifecycle",
+        status = "warn",
+        "open connections closed (event streams, unfinished requests)"
+    );
+}
+
+/// A second stop signal: exit at once.
+pub(crate) fn forced(signal: &str) {
+    tracing::info!(
+        target: CONSOLE,
+        kind = "lifecycle",
+        status = "warn",
+        signal,
+        "forced exit"
     );
 }
 

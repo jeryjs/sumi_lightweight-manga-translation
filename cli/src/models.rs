@@ -92,6 +92,22 @@ pub fn resolved(cat: &Catalog, opts: &PipelineOptions) -> Result<Resolved> {
     catalog::resolve(cat, preset(opts).0, &overrides(), &opts.lang)
 }
 
+/// One line per `[models]` override set aside for the chosen language (S4); empty when the
+/// overrides all serve it.
+pub fn warnings(opts: &PipelineOptions) -> Vec<String> {
+    let (cat, _) = catalog();
+    resolved(&cat, opts)
+        .map(|r| r.fallbacks.iter().map(ToString::to_string).collect())
+        .unwrap_or_default()
+}
+
+/// Why the model selection cannot be used (an unknown, wrong-stage, unsupported or companion id
+/// in `[models]`); None = usable. Language mismatches are [warnings], never errors.
+pub fn selection_error(opts: &PipelineOptions) -> Option<String> {
+    let (cat, _) = catalog();
+    resolved(&cat, opts).err().map(|e| format!("{e:#}"))
+}
+
 /// Folder of catalogue model `id` (catalogue in effect).
 pub fn dir_of(cat: &Catalog, id: &str) -> PathBuf {
     let models = crate::config::models_dir();
