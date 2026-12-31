@@ -29,6 +29,16 @@ fn sumi(dir: &std::path::Path) -> Command {
 
 const LEVELS: [&str; 5] = ["TRACE", "DEBUG", "INFO", "WARN", "ERROR"];
 
+/// The one skip rule for serve tests: serve stopped before LISTENING, and its log says the
+/// ONNX Runtime or a model is missing (anything else is a failure).
+fn skip_no_runtime(log: &str) {
+    assert!(
+        log.contains("ONNX Runtime") || log.contains("model"),
+        "serve exited before LISTENING:\n{log}"
+    );
+    eprintln!("skipped: no ONNX Runtime / models here");
+}
+
 fn has_log_line(s: &str) -> bool {
     s.lines().any(|l| LEVELS.iter().any(|lv| l.starts_with(lv)))
 }
@@ -124,9 +134,7 @@ fn serve_first_stdout_line_is_listening() {
     let stderr = err.join().unwrap_or_default();
     let first = first.expect("sumi serve neither printed a line nor exited in 300 s");
     if first.is_empty() {
-        let missing = stderr.contains("ONNX Runtime") || stderr.contains("model");
-        assert!(missing, "serve exited before LISTENING:\n{stderr}");
-        eprintln!("skipped: no ONNX Runtime / models here:\n{stderr}");
+        skip_no_runtime(&stderr);
         return;
     }
     assert!(
@@ -187,11 +195,7 @@ fn serve_console_banner_plain_on_a_pipe_and_json_on_request() {
         let _ = child.wait();
         let stderr = err.join().unwrap_or_default();
         if first.is_empty() {
-            assert!(
-                stderr.contains("ONNX Runtime") || stderr.contains("model"),
-                "{stderr}"
-            );
-            eprintln!("skipped: no ONNX Runtime / models here");
+            skip_no_runtime(&stderr);
             return;
         }
         assert!(first.starts_with("LISTENING http://"), "{first:?}");
@@ -262,11 +266,7 @@ fn serve_token_hidden_keeps_the_token_out_of_every_log() {
     let _ = child.wait();
     let stderr = err.join().unwrap_or_default();
     if first.is_empty() {
-        assert!(
-            stderr.contains("ONNX Runtime") || stderr.contains("model"),
-            "{stderr}"
-        );
-        eprintln!("skipped: no ONNX Runtime / models here");
+        skip_no_runtime(&stderr);
         return;
     }
     let token = std::fs::read_to_string(data.join("token")).unwrap();
@@ -351,11 +351,7 @@ fn serve_stops_on_ctrl_break_while_loading_and_listening() {
         if !seen.contains(ready) {
             let _ = child.kill();
             let _ = child.wait();
-            assert!(
-                seen.contains("ONNX Runtime") || seen.contains("model"),
-                "{seen}"
-            );
-            eprintln!("skipped: no ONNX Runtime / models here");
+            skip_no_runtime(&seen);
             return;
         }
         // SAFETY: sends Ctrl-Break to the child's own process group only
