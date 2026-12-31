@@ -135,6 +135,8 @@ pub struct State {
     pub toasts: Toasts,
     /// the model selection does not resolve (full error text)
     pub model_err: Option<String>,
+    /// overrides replaced by the preset pick for this language (one line each)
+    pub model_warn: Vec<String>,
     /// a native picker is open
     pub picking: bool,
     pub waker: Waker,
@@ -167,6 +169,7 @@ impl State {
                 .unwrap_or(0),
             toasts: Toasts::default(),
             model_err: None,
+            model_warn: Vec::new(),
             opts,
             gpus: None,
             models: Vec::new(),
@@ -224,9 +227,8 @@ impl State {
     pub fn refresh_models(&mut self) {
         self.models = models::status(&self.opts);
         // why the selection does not resolve (the Models block shows it instead of going blank)
-        self.model_err = models::resolved(&models::catalog().0, &self.opts)
-            .err()
-            .map(|e| format!("{e:#}"));
+        self.model_err = models::selection_error(&self.opts);
+        self.model_warn = models::warnings(&self.opts);
         self.ort = sumi_runtime::runtime::ort_dll_path();
         self.cuda = sumi_runtime::runtime::cuda_runtime_present();
     }

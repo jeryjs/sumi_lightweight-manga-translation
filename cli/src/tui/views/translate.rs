@@ -557,6 +557,21 @@ impl Translate {
                 ),
             );
         }
+        for (i, w) in st.model_warn.iter().enumerate() {
+            let Some(rr) = fl.next(1) else { continue };
+            let a = A::Stage(usize::MAX - 2 - i);
+            let vr = Rect::new(rr.x + xv + 1, rr.y, tw, 1);
+            line(
+                f,
+                vr,
+                Line::styled(
+                    clip(&format!("⚠ {w}"), usize::from(tw)),
+                    Style::default().fg(t::warn()),
+                ),
+            );
+            self.ui.hit(vr, a);
+            self.ui.tip(a, format!("{w} · click: Choose models"));
+        }
         if let Some(e) = &st.model_err
             && let Some(rr) = fl.next(1)
         {
