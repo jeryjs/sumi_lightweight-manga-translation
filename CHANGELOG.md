@@ -40,6 +40,13 @@ A rewrite: sumi now runs on its own engine built around Koharu's models, and add
 - Serving from the TUI: "Serve API" now runs the server inside sumi and shows its address and token with copy buttons.
   While it runs, a Requests tab lists every request live; open one to see its stages, timings and log lines. Your own
   batches wait behind phone requests.
+- Status tab: device and runtime, live VRAM/RAM gauges, models per stage, queue, throughput, stage timings, cache, and
+  the request history of the TUI-started server.
+- `sumi serve` console: coloured start-up banner (address, token, device, tier, models), one line per request with
+  stage timings, and a stats line every 60 s while busy (`--stats`). Colours follow `--theme` / `[ui] theme`; `NO_COLOR`,
+  pipes and dumb terminals get plain text, `CLICOLOR_FORCE=1` forces colour. `--log-format json` or `[log] format =
+  "json"` for log collectors.
+- `sumi serve` shuts down cleanly on SIGTERM (systemd, pm2, docker stop), Ctrl-C and Ctrl-Break.
 - Log levels: `[log] level` in `sumi.toml` (error, warn, info, debug, trace, or per module), `-q` / `-v` / `-vv`, and
   `SUMI_LOG` / `RUST_LOG`. Logs always go to `data/logs/sumi.log` (rotated, 2 x 10 MB).
 
