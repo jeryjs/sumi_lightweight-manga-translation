@@ -7,6 +7,7 @@
 //! dragged. New records arrive through a [Watch] that wakes the UI at most 10 times a second
 //! while the tab is shown and once a second while hidden.
 
+use super::super::toast::Kind;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -322,11 +323,14 @@ impl Logs {
                 .and_then(|i| jobs.get(i + 1))
                 .cloned(),
         };
-        st.say(match &self.job {
-            Some(j) => format!("showing job {j} ({} jobs in memory; j cycles)", jobs.len()),
-            None if jobs.is_empty() => "no job has logged yet".into(),
-            None => "showing every job".into(),
-        });
+        st.say(
+            Kind::Info,
+            match &self.job {
+                Some(j) => format!("showing job {j} ({} jobs in memory; j cycles)", jobs.len()),
+                None if jobs.is_empty() => "no job has logged yet".into(),
+                None => "showing every job".into(),
+            },
+        );
         self.refilter();
     }
 
@@ -338,13 +342,16 @@ impl Logs {
         }
         self.level = l;
         if let Some(spec) = sumi_log::level() {
-            st.say(match sumi_log::set_level(spec.with_base(l)) {
-                Ok(()) => format!(
-                    "log level {} for this session (Settings → log.level keeps it)",
-                    NAMES[i.min(4)]
+            match sumi_log::set_level(spec.with_base(l)) {
+                Ok(()) => st.say(
+                    Kind::Info,
+                    format!(
+                        "log level {} for this session (Settings → log.level keeps it)",
+                        NAMES[i.min(4)]
+                    ),
                 ),
-                Err(e) => format!("log level not changed: {e:#}"),
-            });
+                Err(e) => st.say(Kind::Error, format!("log level not changed: {e:#}")),
+            }
         }
         self.refilter();
         Some(Effect::Redraw)
@@ -358,9 +365,9 @@ impl Logs {
         match self.sel.and_then(|s| self.rec(s)) {
             Some(r) => {
                 clipboard::copy(full_text(r), &st.waker);
-                st.say(format!("copying record #{}…", r.seq));
+                st.say(Kind::Info, format!("copying record #{}…", r.seq));
             }
-            None => st.say("click a record to select it; y copies it".into()),
+            None => st.say(Kind::Info, "click a record to select it; y copies it"),
         }
     }
 
@@ -465,7 +472,8 @@ impl Logs {
         bx += Btn::new(&copy, A::Copy)
             .enabled(self.sel.is_some())
             .draw(f, &mut self.ui, bx, y2)
-            + 1;
+            + 1
+            + super::super::widgets::room();
         let any = self.job.is_some() || !self.q.is_empty() || !self.tq.is_empty();
         Btn::new(&clear, A::Clear)
             .enabled(any)
@@ -715,13 +723,13 @@ impl Logs {
             A::TargetOf(s) => {
                 let tg = self.rec(s)?.target.clone();
                 self.target.set(&tg);
-                st.say(format!("showing target {tg} · x clears"));
+                st.say(Kind::Info, format!("showing target {tg} · x clears"));
                 self.queries_changed();
                 Some(Effect::Redraw)
             }
             A::JobOf(s) => {
                 let j = self.rec(s)?.job.clone()?;
-                st.say(format!("showing job {j} · x clears"));
+                st.say(Kind::Info, format!("showing job {j} · x clears"));
                 self.job = Some(j);
                 self.refilter();
                 Some(Effect::Redraw)

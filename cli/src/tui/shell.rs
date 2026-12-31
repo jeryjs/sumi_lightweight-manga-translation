@@ -5,6 +5,7 @@
 //! tab bar and the active view; the wheel scrolls whatever is under the pointer. The screen is
 //! redrawn only when a message changed something, plus a slow tick while something animates.
 
+use super::toast::Kind;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -216,6 +217,7 @@ impl Shell {
 
     pub fn draw(&mut self, f: &mut Frame, st: &State) {
         let area = f.area();
+        super::widgets::set_room(area);
         f.render_widget(Block::default().style(t::base()), area);
         let [bar, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
         self.draw_bar(f, bar, st);
@@ -364,7 +366,7 @@ impl Shell {
                 true
             }
             Msg::Clipboard(None) => {
-                st.say("clipboard is empty or unavailable".into());
+                st.say(Kind::Warn, "clipboard is empty or unavailable");
                 true
             }
             Msg::Catalog(r) => {
@@ -374,10 +376,10 @@ impl Shell {
                 true
             }
             Msg::Copied(r) => {
-                st.say(match r {
-                    Ok(n) => format!("copied {n} chars to the clipboard"),
-                    Err(e) => format!("copy failed: {e}"),
-                });
+                match r {
+                    Ok(n) => st.say(Kind::Ok, format!("copied {n} chars to the clipboard")),
+                    Err(e) => st.say(Kind::Error, format!("copy failed: {e}")),
+                }
                 true
             }
             Msg::Log => self.views.iter_mut().fold(false, |d, v| v.on_log() | d),
@@ -539,10 +541,13 @@ impl Shell {
                     self.open_settings(false);
                 }
             }
-            Cmd::Theme => st.say(format!(
-                "theme: {}  (Settings → ui.theme keeps it)",
-                super::theme::cycle()
-            )),
+            Cmd::Theme => st.say(
+                Kind::Info,
+                format!(
+                    "theme: {}  (Settings → ui.theme keeps it)",
+                    super::theme::cycle()
+                ),
+            ),
             Cmd::FocusNext | Cmd::FocusPrev => {
                 self.top().focus(c == Cmd::FocusPrev);
             }

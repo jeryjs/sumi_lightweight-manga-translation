@@ -148,7 +148,7 @@ fn button_row(
                     b.hidden(ui);
                     continue;
                 }
-                x += b.draw(f, ui, x, r.y);
+                x += b.draw(f, ui, x, r.y) + super::super::widgets::room();
             }
         }
         None => {
@@ -204,7 +204,8 @@ impl Translate {
             x += Btn::new(&l, a)
                 .enabled(en)
                 .draw(f, &mut self.ui, x, toolbar.y)
-                + 1;
+                + 1
+                + super::super::widgets::room();
         }
         if st.inputs.is_empty() {
             self.draw_drop_zone(f, list, busy);
@@ -348,7 +349,8 @@ impl Translate {
             x += Btn::new(&c, A::PickOutput)
                 .enabled(!busy)
                 .draw(f, &mut self.ui, x, y)
-                + 1;
+                + 1
+                + super::super::widgets::room();
             Btn::new("Open ↗", A::OpenOutput).draw(f, &mut self.ui, x, y);
         }
     }
@@ -388,8 +390,8 @@ impl Translate {
         let tw = vw.saturating_sub(1);
         let run = st.running();
         let mut fl = Flow::new(body, &mut self.cfg);
-        // short panes drop the blank line between groups
-        let gap = u16::from(inner.height >= 22);
+        // a blank row between groups; only very short panes (80x24 stacked) drop it
+        let gap = u16::from(inner.height >= 16 || super::super::widgets::room() > 0);
 
         // Device: a segmented choice, the detected GPU under it
         let dev: Vec<_> = DEVICES
@@ -553,6 +555,27 @@ impl Translate {
                     "{} · {} · click: Choose models",
                     m.model.id, m.model.description
                 ),
+            );
+        }
+        if let Some(e) = &st.model_err
+            && let Some(rr) = fl.next(1)
+        {
+            if used.is_empty() {
+                label(f, rr, "Models", xv);
+            }
+            let vr = Rect::new(rr.x + xv + 1, rr.y, tw, 1);
+            line(
+                f,
+                vr,
+                Line::styled(
+                    clip(&format!("✕ selection invalid: {e}"), usize::from(tw)),
+                    t::accent(),
+                ),
+            );
+            self.ui.hit(vr, A::Stage(usize::MAX - 1));
+            self.ui.tip(
+                A::Stage(usize::MAX - 1),
+                format!("{e} · click: Choose models"),
             );
         }
         if st.ort.is_none()

@@ -133,6 +133,8 @@ pub struct State {
     local_cancel: Option<Arc<AtomicBool>>,
     /// transient messages (bottom-right toasts)
     pub toasts: Toasts,
+    /// the model selection does not resolve (full error text)
+    pub model_err: Option<String>,
     /// a native picker is open
     pub picking: bool,
     pub waker: Waker,
@@ -164,6 +166,7 @@ impl State {
                 .position(|d| *d == pref.as_str())
                 .unwrap_or(0),
             toasts: Toasts::default(),
+            model_err: None,
             opts,
             gpus: None,
             models: Vec::new(),
@@ -186,13 +189,8 @@ impl State {
         st
     }
 
-    /// A transient message (toast); its kind follows the wording.
-    pub fn say(&mut self, text: String) {
-        self.toasts.push(Kind::guess(&text), text);
-    }
-
-    /// A transient message of a given kind.
-    pub fn toast(&mut self, kind: Kind, text: String) {
+    /// A transient message (toast); every caller states its kind.
+    pub fn say(&mut self, kind: Kind, text: impl Into<String>) {
         self.toasts.push(kind, text);
     }
 
@@ -203,9 +201,9 @@ impl State {
         };
         let short = id.get(..12).unwrap_or(id).to_string();
         if sumi_server::cancel_now(&s, id) {
-            self.toast(Kind::Ok, format!("cancelled job {short}"));
+            self.say(Kind::Ok, format!("cancelled job {short}"));
         } else {
-            self.toast(Kind::Warn, format!("job {short} already ended"));
+            self.say(Kind::Warn, format!("job {short} already ended"));
         }
     }
 
@@ -225,6 +223,10 @@ impl State {
     /// Model / runtime status for the current settings (stats files: call on change only).
     pub fn refresh_models(&mut self) {
         self.models = models::status(&self.opts);
+        // why the selection does not resolve (the Models block shows it instead of going blank)
+        self.model_err = models::resolved(&models::catalog().0, &self.opts)
+            .err()
+            .map(|e| format!("{e:#}"));
         self.ort = sumi_runtime::runtime::ort_dll_path();
         self.cuda = sumi_runtime::runtime::cuda_runtime_present();
     }
@@ -247,11 +249,11 @@ impl State {
             return;
         }
         let n = self.inputs.add(paths);
-        self.say(if n == 0 {
-            "no new images found in drop".into()
+        if n == 0 {
+            self.say(Kind::Warn, "no new images found in drop");
         } else {
-            format!("+{n} page(s)")
-        });
+            self.say(Kind::Ok, format!("+{n} page(s)"));
+        }
     }
 
     /// Open a native picker on its own thread; the answer arrives as [`Msg::Picked`].
@@ -260,7 +262,7 @@ impl State {
             return;
         }
         self.picking = true;
-        self.say("waiting for the file dialog…".into());
+        self.say(Kind::Info, "waiting for the file dialog…");
         let w = self.waker.clone();
         let out = self.out_dir.clone();
         std::thread::Builder::new()
@@ -292,14 +294,14 @@ impl State {
     pub fn on_picked(&mut self, what: Pick, r: Option<Vec<PathBuf>>) {
         self.picking = false;
         let Some(v) = r else {
-            self.say("nothing picked".into());
+            self.say(Kind::Info, "nothing picked");
             return;
         };
         match what {
             Pick::Files | Pick::Folder => self.add_inputs(v),
             Pick::Output => {
                 if let Some(d) = v.into_iter().next() {
-                    self.say(format!("output: {}", d.display()));
+                    self.say(Kind::Ok, format!("output: {}", d.display()));
                     self.out_dir = d;
                 }
             }
@@ -312,14 +314,18 @@ impl State {
     }
 
     pub fn set_models_dir(&mut self, d: Option<PathBuf>) {
-        self.say(match sumi::config::save_models_dir(d.as_deref()) {
-            Ok(p) => format!(
-                "models folder: {} (saved to {})",
-                sumi::config::models_dir().display(),
-                p.display()
+        let (k, m) = match sumi::config::save_models_dir(d.as_deref()) {
+            Ok(p) => (
+                Kind::Ok,
+                format!(
+                    "models folder: {} (saved to {})",
+                    sumi::config::models_dir().display(),
+                    p.display()
+                ),
             ),
-            Err(e) => format!("could not save models folder: {e:#}"),
-        });
+            Err(e) => (Kind::Error, format!("could not save models folder: {e:#}")),
+        };
+        self.say(k, m);
         self.refresh_models();
     }
 
@@ -327,7 +333,7 @@ impl State {
         if !self.running() && self.blocker().is_some() {
             self.refresh_models();
             if let Some(b) = self.blocker() {
-                self.say(b);
+                self.say(Kind::Warn, b);
                 return Start::Blocked;
             }
         }
@@ -350,7 +356,7 @@ impl State {
             finished: false,
         });
         let pref: DevicePref = DEVICES[self.device].parse().unwrap_or(DevicePref::Auto);
-        self.say("starting…".into());
+        self.say(Kind::Info, "starting…");
         // one engine owner: while the API server runs, pages go to its queue after API jobs
         if let Some(s) = self.server.as_ref().and_then(|s| s.state().cloned()) {
             let c = Arc::new(AtomicBool::new(false));
@@ -378,13 +384,13 @@ impl State {
             && self.running()
         {
             c.store(true, Ordering::Relaxed);
-            self.say("cancelling after current page…".into());
+            self.say(Kind::Warn, "cancelling after current page…");
             return true;
         }
         match &self.engine {
             Some(e) if self.running() => {
                 e.cancel();
-                self.say("cancelling after current page…".into());
+                self.say(Kind::Warn, "cancelling after current page…");
                 true
             }
             _ => false,
@@ -396,19 +402,20 @@ impl State {
             b.as_mut().and_then(|b| b.pages.get_mut(i))
         }
         match ev {
-            EngineEvent::Loading => self.say("loading models…".into()),
+            EngineEvent::Loading => self.say(Kind::Info, "loading models…"),
             EngineEvent::Loaded { secs, devices } => {
-                self.say(format!("models loaded in {secs:.1}s"));
+                self.say(Kind::Ok, format!("models loaded in {secs:.1}s"));
                 self.loaded = Some(devices);
             }
             EngineEvent::Reused { devices } => {
-                self.say("models already loaded".into());
+                self.say(Kind::Info, "models already loaded");
                 self.loaded = Some(devices);
             }
             EngineEvent::Shared { device } => {
-                self.say(format!(
-                    "on the API server's engine ({device}), after API jobs"
-                ));
+                self.say(
+                    Kind::Info,
+                    format!("on the API server's engine ({device}), after API jobs"),
+                );
             }
             EngineEvent::PageStart { index } => {
                 if let Some(p) = page(&mut self.batch, index) {
@@ -444,21 +451,25 @@ impl State {
                 if let Some(b) = &mut self.batch {
                     b.finished = true;
                 }
-                self.say(format!(
-                    "{} {ok} ok, {failed} failed in {secs:.1}s",
-                    if cancelled {
-                        "cancelled —"
-                    } else {
-                        "done —"
-                    }
-                ));
+                let k = Kind::batch(ok, failed, cancelled);
+                self.say(
+                    k,
+                    format!(
+                        "{} {ok} ok, {failed} failed in {secs:.1}s",
+                        if cancelled {
+                            "cancelled —"
+                        } else {
+                            "done —"
+                        }
+                    ),
+                );
             }
             EngineEvent::Fatal(e) => {
                 if let Some(b) = &mut self.batch {
                     b.finished = true;
                 }
                 self.loaded = None;
-                self.say(format!("error: {e}"));
+                self.say(Kind::Error, format!("error: {e}"));
             }
         }
     }
@@ -471,13 +482,13 @@ impl State {
         let (get, skip): (Vec<Model>, Vec<Model>) =
             list.into_iter().partition(|m| !m.urls.is_empty());
         if let Some(m) = skip.first() {
-            self.say(format!("{}: {}", m.id, models::export_hint(m)));
+            self.say(Kind::Warn, format!("{}: {}", m.id, models::export_hint(m)));
         }
         if get.is_empty() {
             return;
         }
         let ids: Vec<&str> = get.iter().map(|m| m.id.as_str()).collect();
-        self.say(format!("downloading {}…", ids.join(", ")));
+        self.say(Kind::Info, format!("downloading {}…", ids.join(", ")));
         self.dl = Some(Download::spawn(get, self.waker.clone()));
     }
 
@@ -521,13 +532,19 @@ impl State {
                 let cancelled = d.cancel.load(Ordering::Relaxed);
                 self.dl = None;
                 self.refresh_models();
-                self.say(if cancelled {
-                    "download cancelled".into()
+                let (k, m) = if cancelled {
+                    (Kind::Warn, "download cancelled".to_string())
                 } else if !failed.is_empty() {
-                    format!("download failed: {}", failed.join("; "))
+                    (
+                        Kind::Error,
+                        format!("download failed: {}", failed.join("; ")),
+                    )
+                } else if let Some(b) = self.blocker() {
+                    (Kind::Warn, b)
                 } else {
-                    self.blocker().unwrap_or_else(|| "models ready ✓".into())
-                });
+                    (Kind::Ok, "models ready ✓".to_string())
+                };
+                self.say(k, m);
             }
         }
     }
@@ -535,7 +552,7 @@ impl State {
     pub fn cancel_download(&mut self) {
         if let Some(d) = &self.dl {
             d.cancel();
-            self.say("cancelling download…".into());
+            self.say(Kind::Warn, "cancelling download…");
         }
     }
 
@@ -546,16 +563,19 @@ impl State {
         match &mut self.server {
             Some(s) if s.running() => {
                 if local_batch {
-                    self.say("a batch is using the server's engine: cancel it first".into());
+                    self.say(
+                        Kind::Warn,
+                        "a batch is using the server's engine: cancel it first",
+                    );
                     return;
                 }
                 srv::stop(s, &self.waker);
-                self.say("stopping the server…".into());
+                self.say(Kind::Info, "stopping the server…");
             }
             Some(_) => {}
             None => {
                 if batch {
-                    self.say("wait for the batch to finish before serving".into());
+                    self.say(Kind::Warn, "wait for the batch to finish before serving");
                     return;
                 }
                 // protocol v1 server (D35); casing and SFX are per-job options in the protocol
@@ -578,7 +598,10 @@ impl State {
                     self.loaded = None;
                 }
                 self.requests = Requests::default();
-                self.say(format!("starting the server on port {}…", self.serve_port));
+                self.say(
+                    Kind::Info,
+                    format!("starting the server on port {}…", self.serve_port),
+                );
                 self.server = Some(srv::start(args, self.waker.clone()));
             }
         }
@@ -591,20 +614,20 @@ impl State {
                 let s = self.server.as_mut()?;
                 srv::on_started(s, h);
                 let msg = format!("serving {} ({})", s.url, s.device);
-                self.toast(Kind::Ok, msg);
+                self.say(Kind::Ok, msg);
                 Some(Tab::Show)
             }
             ServerMsg::Started(Err(e)) => {
                 self.server = None;
-                self.say(format!("failed to start server: {e}"));
+                self.say(Kind::Error, format!("failed to start server: {e}"));
                 None
             }
             ServerMsg::Stopped(r) => {
                 self.server = None;
-                self.say(match r {
-                    Ok(()) => "server stopped".into(),
-                    Err(e) => format!("server stopped with an error: {e}"),
-                });
+                match r {
+                    Ok(()) => self.say(Kind::Info, "server stopped"),
+                    Err(e) => self.say(Kind::Error, format!("server stopped with an error: {e}")),
+                }
                 Some(Tab::Hide)
             }
             ServerMsg::Sync(v) => {

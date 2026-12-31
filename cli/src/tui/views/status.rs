@@ -5,6 +5,7 @@
 //! the sysinfo sampler, which runs only while this tab is shown; nothing here blocks the UI
 //! thread. Three columns from 140 cells, two from 76, one below.
 
+use super::super::toast::Kind;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -726,11 +727,14 @@ impl Status {
         match a {
             A::Live => {
                 let live = self.sampler.as_ref()?.toggle();
-                st.say(if live {
-                    "live gauges on".into()
-                } else {
-                    "live gauges paused".into()
-                });
+                st.say(
+                    Kind::Info,
+                    if live {
+                        "live gauges on"
+                    } else {
+                        "live gauges paused"
+                    },
+                );
                 Some(Effect::Redraw)
             }
             A::Models => Some(Effect::Open(Box::new(Select::manage(st)))),

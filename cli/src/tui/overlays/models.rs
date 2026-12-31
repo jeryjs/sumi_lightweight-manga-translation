@@ -2,6 +2,7 @@
 //! progress, the models folder (persisted to sumi.toml) and ONNX Runtime / CUDA status.
 //! Content scrolls; the action bar stays pinned at the bottom.
 
+use super::super::toast::Kind;
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -51,7 +52,7 @@ impl Models {
             A::OpenDir => open_path(&sumi::config::models_dir()),
             A::Rescan => {
                 st.refresh_models();
-                st.say("models rescanned".into());
+                st.say(Kind::Info, "models rescanned");
             }
             A::Row(i) => self.sel = i,
             A::Get(i) => {
@@ -140,7 +141,8 @@ impl Models {
                         .enabled(*en)
                         .vy(vy)
                         .draw(f, &mut self.ui, x, r.y)
-                        + 1;
+                        + 1
+                        + super::super::widgets::room();
                 }
             }
             None => {

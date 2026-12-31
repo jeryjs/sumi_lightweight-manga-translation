@@ -5,6 +5,7 @@
 //! choice). Test runs the real sumi-translate client on a fixed 2-line Japanese sample. Network,
 //! keyring and file work run on threads and report as [`ProbeMsg`]; nothing blocks the UI.
 
+use super::super::toast::Kind;
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::time::Duration;
@@ -115,7 +116,7 @@ pub fn record(st: &mut State, m: &ProbeMsg) {
         }
         ProbeMsg::Saved(Ok(msg)) => {
             st.refresh_models();
-            st.say(msg.clone());
+            st.say(Kind::Ok, msg.clone());
         }
         _ => {}
     }
@@ -1060,7 +1061,8 @@ impl Translator {
                     .enabled(!p.testing)
                     .vy(vy)
                     .draw(f, ui, x, r.y)
-                    + 1;
+                    + 1
+                    + super::super::widgets::room();
                 x += Btn::new("✕ Delete profile", A::Delete)
                     .vy(vy)
                     .draw(f, ui, x, r.y)
@@ -1212,7 +1214,8 @@ fn btn_rows(
                         .enabled(*en)
                         .vy(vy)
                         .draw(f, ui, x, r.y)
-                        + 1;
+                        + 1
+                        + super::super::widgets::room();
                 }
             }
             None => {

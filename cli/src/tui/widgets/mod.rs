@@ -4,6 +4,7 @@
 
 pub mod text_input;
 
+use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
@@ -11,7 +12,7 @@ use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
+use ratatui::widgets::{Block, BorderType, Borders, Padding, Paragraph};
 
 use super::theme as t;
 
@@ -310,6 +311,21 @@ pub fn tail(s: &str, max: usize) -> String {
     format!("…{t}")
 }
 
+thread_local! {
+    static ROOM: Cell<u16> = const { Cell::new(0) };
+}
+
+/// Spacing level of this frame, set by the shell from the terminal size: 0 keeps 80x24 dense,
+/// 1 (at least 120x34) adds inner margins to panes and overlays and wider gaps between buttons.
+pub fn set_room(area: Rect) {
+    ROOM.with(|r| r.set(u16::from(area.width >= 120 && area.height >= 34)));
+}
+
+/// The spacing level of this frame (see [`set_room`]).
+pub fn room() -> u16 {
+    ROOM.with(Cell::get)
+}
+
 /// Rounded pane; `active` (hovered or holding focus) draws the accent border.
 pub fn pane(title: &str, active: bool) -> Block<'_> {
     Block::default()
@@ -321,6 +337,7 @@ pub fn pane(title: &str, active: bool) -> Block<'_> {
             Span::styled(title, t::title()),
             Span::raw(" "),
         ]))
+        .padding(Padding::horizontal(room()))
         .style(t::panel())
 }
 

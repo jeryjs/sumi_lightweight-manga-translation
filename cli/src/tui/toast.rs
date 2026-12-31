@@ -22,6 +22,18 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Kind of a finished batch: all pages ok -> Ok, some failed -> Warn, none ok -> Error;
+    /// a cancelled batch is a Warn, an empty one Info.
+    pub fn batch(ok: usize, failed: usize, cancelled: bool) -> Kind {
+        match (ok, failed) {
+            _ if cancelled => Kind::Warn,
+            (0, 0) => Kind::Info,
+            (_, 0) => Kind::Ok,
+            (0, _) => Kind::Error,
+            _ => Kind::Warn,
+        }
+    }
+
     fn icon(self) -> &'static str {
         match self {
             Kind::Info => "ℹ",
@@ -36,24 +48,6 @@ impl Kind {
             Kind::Info | Kind::Ok => Duration::from_secs(4),
             Kind::Warn => Duration::from_secs(7),
             Kind::Error => Duration::from_secs(10),
-        }
-    }
-
-    /// Kind from the wording of a message (callers that only have text).
-    pub fn guess(s: &str) -> Kind {
-        let l = s.to_ascii_lowercase();
-        if l.starts_with("error") || l.contains("failed") || l.contains("could not") {
-            Kind::Error
-        } else if l.contains("missing") || l.contains("cancel") || l.contains("wait ") {
-            Kind::Warn
-        } else if l.contains('✓')
-            || l.starts_with("done")
-            || l.contains("saved")
-            || l.contains("copied")
-        {
-            Kind::Ok
-        } else {
-            Kind::Info
         }
     }
 }
@@ -174,8 +168,16 @@ mod tests {
         assert_eq!(t.list.len(), MAX);
         assert!(t.expire(Instant::now() + Duration::from_secs(60)));
         assert!(t.is_empty());
-        assert_eq!(Kind::guess("download failed: x"), Kind::Error);
-        assert_eq!(Kind::guess("models ready ✓"), Kind::Ok);
+    }
+
+    #[test]
+    fn batch_kind_follows_the_counts() {
+        // owner bug: "done — 4 ok, 0 failed" was a red error (the old wording guess saw "failed")
+        assert_eq!(Kind::batch(4, 0, false), Kind::Ok);
+        assert_eq!(Kind::batch(3, 1, false), Kind::Warn);
+        assert_eq!(Kind::batch(0, 4, false), Kind::Error);
+        assert_eq!(Kind::batch(4, 0, true), Kind::Warn);
+        assert_eq!(Kind::batch(0, 0, false), Kind::Info);
     }
 
     #[test]

@@ -6,6 +6,7 @@
 //! holds catalogue models only; the Translator field under TRANSLATE opens the Translator overlay
 //! (routes, endpoint profiles, keys). The content scrolls.
 
+use super::super::toast::Kind;
 use std::collections::BTreeMap;
 
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
@@ -283,7 +284,10 @@ impl Select {
             Ok(p) => {
                 st.opts.tier = PRESETS[self.preset].to_string();
                 st.refresh_models();
-                st.say(format!("model selection saved to {}", p.display()));
+                st.say(
+                    Kind::Ok,
+                    format!("model selection saved to {}", p.display()),
+                );
                 let missing = st.missing(true);
                 if missing.is_empty() {
                     Some(Effect::Close)
@@ -381,7 +385,8 @@ impl Layer for Select {
             tx += Btn::new(l, A::Tab(i))
                 .primary(self.tab == i)
                 .draw(f, &mut self.ui, tx, inner.y)
-                + 1;
+                + 1
+                + super::super::widgets::room();
         }
         let inner = Rect::new(
             inner.x,
@@ -410,23 +415,28 @@ impl Layer for Select {
         );
         let lw = fl.area.width;
 
-        // preset
-        let vy = fl.vy();
-        match fl.next(1) {
-            Some(r) => {
-                line(f, r, Line::styled("Preset", t::title()));
-                let mut x = r.x + 9;
-                for (i, p) in PRESETS.iter().enumerate() {
-                    x += Btn::new(p, A::Preset(i))
-                        .primary(self.preset == i)
-                        .vy(vy)
-                        .draw(f, &mut self.ui, x, r.y)
-                        + 1;
-                }
+        // preset: the buttons wrap onto a second row when the box is narrow (80 columns)
+        let mut vy = fl.vy();
+        let mut row = fl.next(1);
+        if let Some(r) = row {
+            line(f, r, Line::styled("Preset", t::title()));
+        }
+        let mut x = 9u16;
+        for (i, p) in PRESETS.iter().enumerate() {
+            let b = Btn::new(p, A::Preset(i)).primary(self.preset == i);
+            if x > 9 && x + b.width() > lw {
+                vy = fl.vy();
+                row = fl.next(1);
+                x = 9;
             }
-            None => {
-                for (i, p) in PRESETS.iter().enumerate() {
-                    Btn::new(p, A::Preset(i)).vy(vy).hidden(&mut self.ui);
+            let b = b.vy(vy);
+            match row {
+                Some(r) => {
+                    x += b.draw(f, &mut self.ui, r.x + x, r.y) + 1 + super::super::widgets::room();
+                }
+                None => {
+                    x += b.width() + 1 + super::super::widgets::room();
+                    b.hidden(&mut self.ui);
                 }
             }
         }
