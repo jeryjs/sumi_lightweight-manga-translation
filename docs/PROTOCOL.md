@@ -302,3 +302,9 @@ fetch runs after the POST answered). `HEAD` responses carry the status only.
 
 ## Resolved review points (owner, 2026-12-28)
 - O1: patches are streamed **per bubble**. O2: `debug_boxes` **stays** on the server.
+
+## Partial results (T3, 2026-12-31)
+- `job_state` and the SSE `done` event carry an optional `partial: true` when some lines could not be translated
+  (they keep their original pixels). Absent means complete.
+- A partial job is never reused: the next create with the same inputs re-runs it. Clients must show partial results
+  but must not cache them.

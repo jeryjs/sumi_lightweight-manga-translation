@@ -57,6 +57,8 @@ A rewrite: sumi now runs on its own engine built around Koharu's models, and add
   scrollbars, hover tooltips and toasts in the TUI.
 - Redesigned Configuration panel; Choose models is the one models button, with Manage models as a tab inside it.
 - More comfortable spacing on larger terminals.
+- Translator Test runs a realistic 8-line page and reports how many lines the first reply got right.
+- The auto preset says when the card's total VRAM would allow a higher tier.
 - Log levels: `[log] level` in `sumi.toml` (error, warn, info, debug, trace, or per module), `-q` / `-v` / `-vv`, and
   `SUMI_LOG` / `RUST_LOG`. Logs always go to `data/logs/sumi.log` (rotated, 2 x 10 MB).
 
@@ -85,6 +87,13 @@ A rewrite: sumi now runs on its own engine built around Koharu's models, and add
 - Esc no longer quits from the main screen; use `q` or `Ctrl+C`.
 - `sumi serve` shows `sumi <version> · API v1` instead of a separate server name and version.
 - A `[models]` override that doesn't fit the chosen language falls back to the preset's model with one warning.
+- OpenAI-compatible translators get an id-keyed reply format, so a missing or extra line no longer shifts every line
+  after it; missing lines are retried. A page with lines still missing is shown but marked partial and never cached,
+  so it is translated again next time (server and Tachi).
+- Job ids now start with `sumi <version>`; cached jobs re-run once after upgrading.
+- The TUI's API server keeps its token and cache in `<project>/data/server` (a new token is generated once).
+- Default theme is `sumi` when `sumi.toml` sets none; on light terminals the system theme underlines idle buttons.
+- One info log line per page, so the Logs job filter is useful without trace; trace no longer floods with ORT lines.
 - `--lang` / `[translate].source` default to `auto` instead of Japanese.
 - Choose models lists catalogue models only; endpoint settings moved to the Translator screen. Old `[translate]` keys
   still load and are rewritten as a profile on the next save.
@@ -104,6 +113,11 @@ A rewrite: sumi now runs on its own engine built around Koharu's models, and add
 - With `theme = system`, hovered and active buttons are no longer blacked out; hovering beside a button no longer
   highlights it; pasting with no field focused no longer runs commands; successful batches show a green toast.
 - The TUI wakes up far less often when idle.
+- Local translators that returned too many or too few lines left whole pages untranslated (e.g. llama-swap models).
+- Ctrl+C in the first seconds of `sumi serve` start-up stops it.
+- Holding a command key in the TUI is no longer mistaken for a paste.
+- Model warnings show at the top of Configuration, visible at 80x24.
+- Inpaint-only API jobs erase whole bubbles, one patch per bubble.
 - Warnings and native ONNX Runtime/CUDA output no longer break the TUI screen; they go to the log instead.
 
 ### Removed
