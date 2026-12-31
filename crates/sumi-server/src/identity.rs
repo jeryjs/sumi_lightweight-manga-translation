@@ -313,11 +313,7 @@ pub fn compute(cfg: &EngineConfig, cache_dir: Option<&Path>) -> Identity {
     }
 
     let text: String = manifest.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
-    let version = format!(
-        "sumi-server {} {:x}",
-        env!("CARGO_PKG_VERSION"),
-        Sha256::digest(text.as_bytes())
-    );
+    let version = format!("{} {:x}", crate::product(), Sha256::digest(text.as_bytes()));
     Identity { version, manifest }
 }
 
@@ -406,7 +402,11 @@ mod tests {
         let cfg = setup(&root);
         let base = compute(&cfg, None).version;
         assert_eq!(compute(&cfg, None).version, base, "deterministic");
-        assert!(base.starts_with(concat!("sumi-server ", env!("CARGO_PKG_VERSION"), " ")));
+        assert!(
+            base.starts_with(&format!("{} ", crate::product())),
+            "{base}"
+        );
+        assert!(base.starts_with("sumi "), "{base}");
 
         // model file contents (same path, same size: content hash, not path/size)
         for f in [
