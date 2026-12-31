@@ -535,6 +535,8 @@ pub fn prepare(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Op
             .map(|(name, _)| name.to_string())
     });
     settings.models = info_models(&cat, &resolved, &engine.models_dir, remote.as_deref());
+    settings.tier = picked.as_str().to_string();
+    settings.translators = info_translators(engine.translate.as_ref(), &settings.languages_source);
     let active: Vec<String> = settings
         .models
         .iter()
@@ -556,6 +558,30 @@ pub fn prepare(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Op
             show_token,
         },
     }))
+}
+
+/// `/v1/info` translators: per source language "local", the endpoint profile ("name (model)"), or "none".
+pub fn info_translators(
+    t: Option<&sumi_engine::TranslateConfig>,
+    langs: &[String],
+) -> std::collections::BTreeMap<String, String> {
+    langs
+        .iter()
+        .filter(|l| l.as_str() != "auto")
+        .map(|l| {
+            let v = match t {
+                None => "none".to_string(),
+                Some(t) => match t.settings.endpoint(l) {
+                    None => "local".to_string(),
+                    Some((name, s)) => match &s.model {
+                        Some(m) if !m.is_empty() => format!("{name} ({m})"),
+                        _ => name.to_string(),
+                    },
+                },
+            };
+            (l.clone(), v)
+        })
+        .collect()
 }
 
 /// `/v1/info` models: per stage the active model first (marked `*`), then the other installed

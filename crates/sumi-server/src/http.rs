@@ -126,7 +126,19 @@ async fn fallback(Extension(rid): Extension<ReqId>) -> Response {
 }
 
 async fn info(State(st): State<Arc<AppState>>, Extension(rid): Extension<ReqId>) -> Response {
-    let v = state::info_json(&st);
+    let mut v = state::info_json(&st);
+    // optional, additive fields (the info object is open): resolved tier and translator per language
+    if let Some(o) = v.as_object_mut() {
+        if !st.settings.tier.is_empty() {
+            o.insert("tier".into(), serde_json::json!(st.settings.tier));
+        }
+        if !st.settings.translators.is_empty() {
+            o.insert(
+                "translators".into(),
+                serde_json::json!(st.settings.translators),
+            );
+        }
+    }
     json_response(200, &v, &rid.0)
 }
 

@@ -116,7 +116,13 @@
         },
         "max_upload_bytes": { "type": "integer", "minimum": 1 },
         "max_wait_s": { "type": "number", "minimum": 0 },
-        "max_inline_bytes": { "type": "integer", "minimum": 0 }
+        "max_inline_bytes": { "type": "integer", "minimum": 0 },
+        "tier": { "description": "Optional: the resolved model tier.", "type": "string", "minLength": 1 },
+        "translators": {
+          "description": "Optional: translator per source language ('local', 'none' or an endpoint profile).",
+          "type": "object",
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        }
       }
     },
 

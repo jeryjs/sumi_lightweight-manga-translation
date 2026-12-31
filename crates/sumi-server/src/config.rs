@@ -90,6 +90,10 @@ pub struct Settings {
     pub cache_bytes: u64,
     pub data_dir: PathBuf,
     pub models: BTreeMap<String, Vec<String>>,
+    /// resolved model tier for /v1/info ("" = not reported)
+    pub tier: String,
+    /// translator per source language for /v1/info: "local" or the endpoint profile (and its model)
+    pub translators: BTreeMap<String, String>,
 }
 
 impl Default for Settings {
@@ -124,6 +128,8 @@ impl Default for Settings {
             fetch_timeout_secs: 10.0,
             cache_bytes: 4 * 1024 * 1024 * 1024,
             data_dir: PathBuf::from("sumi-server-data"),
+            tier: String::new(),
+            translators: BTreeMap::new(),
             models: BTreeMap::from([
                 (
                     "ocr".to_string(),
