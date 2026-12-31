@@ -91,7 +91,11 @@ Options:
   --fetch-timeout SECS     server fetch timeout (default 10)
   --context-kinds LIST     info.context.kinds, comma list (default source)
   --retry-after SECS       Retry-After on busy (default 2)
-  --quiet                  log errors only (same as sumi -q)
+  --quiet                  log errors only (same as sumi -q); hides the console lines too
+  --log-format FORMAT      console on stderr: human (themed by [ui] theme / --theme; colour unless
+                           NO_COLOR or not a terminal, CLICOLOR_FORCE=1 forces it) | json (one
+                           object per line); default [log] format in sumi.toml, else human
+  --stats SECS             stats line interval, 0 = off (default 60; quiet periods print none)
   --test-hooks             enable test-only fault injection (protocol conformance tests):
     --busy                   every new job -> 503 busy
     --fail-fetch KIND        server fetch fails: forbidden|bad_image|timeout
@@ -104,7 +108,7 @@ Bind address: host and port each come from --host / --port, else env HOST / PORT
 else [serve] in sumi.toml, else 0.0.0.0:5031. The result and its source are logged at start.
 ";
 
-/// Parse `args` (everything after `sumi serve`) and serve until Ctrl-C.
+/// Parse `args` (everything after `sumi serve`) and serve until SIGINT / SIGTERM.
 pub fn run(args: impl IntoIterator<Item = String>, host: &Host) -> Result<()> {
     let Some(p) = prepare(args, host)? else {
         print!("{USAGE}");
@@ -113,12 +117,14 @@ pub fn run(args: impl IntoIterator<Item = String>, host: &Host) -> Result<()> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    rt.block_on(crate::serve(p.cfg))
+    rt.block_on(crate::serve(p))
 }
 
 /// A resolved server configuration, ready to [`start`].
 pub struct Prepared {
     pub cfg: ServerConfig,
+    /// what `sumi serve`'s console shows (an embedding host draws its own)
+    pub console: crate::console::Options,
 }
 
 /// A server running in this process (the TUI's "Serve API"): its own tokio runtime on a thread.
@@ -248,6 +254,7 @@ pub fn prepare(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Op
     let mut test_hooks = false;
     let mut hooks = TestHooks::default();
     let mut hook_flags: Vec<String> = Vec::new();
+    let mut stats_secs = crate::console::DEFAULT_STATS_SECS;
     const STAGES: [&str; 6] = ["detect", "ocr", "translate", "inpaint", "letter", "sfx"];
 
     while let Some(a) = args.next() {
@@ -314,6 +321,19 @@ pub fn prepare(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Op
             "--device" => device = Some(val("--device")?),
             // the host applies it as the log level before start-up (same as sumi -q)
             "--quiet" => {}
+            // the host picks the formatter before logging starts; checked here
+            "--log-format" => {
+                let v = val("--log-format")?;
+                if !matches!(v.as_str(), "human" | "json") {
+                    bail!("--log-format must be human or json (got {v:?})");
+                }
+            }
+            "--stats" => {
+                let v = val("--stats")?;
+                stats_secs = v
+                    .parse()
+                    .map_err(|_| anyhow!("--stats {v:?}: expected whole seconds"))?;
+            }
             "--test-hooks" => test_hooks = true,
             "--busy" => {
                 hook_flags.push(a.clone());
@@ -365,8 +385,10 @@ pub fn prepare(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Op
         DEFAULT_PORT,
     )?;
     tracing::info!(bind = %listen, "bind address");
+    let bind_desc = listen.to_string();
     settings.host = listen.host;
     settings.port = listen.port;
+    let mut token_path = None;
     if let Some(f) = token_file {
         settings.token = std::fs::read_to_string(&f)
             .with_context(|| format!("read token file {}", f.display()))?
@@ -375,6 +397,7 @@ pub fn prepare(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Op
     }
     if settings.token.is_empty() {
         settings.token = generated_token(&settings.data_dir)?;
+        token_path = Some(settings.data_dir.join("token"));
         tracing::info!(
             token = %settings.token,
             file = %settings.data_dir.join("token").display(),
@@ -450,6 +473,7 @@ pub fn prepare(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Op
     // D33: resolve once here so the identity (job ids, D27) and /v1/info see the loaded tier
     let (picked, why) = engine.resolve_tier();
     tracing::info!(tier = picked.as_str(), reason = %why, "model tier");
+    let tier_desc = format!("{} ({why})", picked.as_str());
     engine.tier = Some(picked);
     let resolved = engine.resolve_models(picked).context("resolving models")?;
     let (cat, src) = engine.catalog();
@@ -471,6 +495,13 @@ pub fn prepare(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Op
             settings,
             engine,
             hooks,
+        },
+        console: crate::console::Options {
+            stats_secs,
+            bind: bind_desc,
+            tier: tier_desc,
+            catalogue: src.to_string(),
+            token_file: token_path,
         },
     }))
 }

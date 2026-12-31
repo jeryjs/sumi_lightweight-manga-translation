@@ -7,6 +7,7 @@
 
 mod blob;
 mod config;
+pub mod console;
 mod encode;
 pub mod events;
 mod fetch;
@@ -29,19 +30,92 @@ pub use identity::{BUILD, Identity};
 pub use launch::{Prepared, ServerHandle};
 pub use state::State;
 
-/// Bind and serve until Ctrl-C. Prints `LISTENING http://host:port` (same line the mock prints,
-/// so harnesses can wait for it). A wildcard bind prints the loopback URL (connectable on Windows).
-pub async fn serve(cfg: ServerConfig) -> anyhow::Result<()> {
-    let state = State::new(cfg)?;
+/// Bind and serve until SIGINT / SIGTERM (Windows: Ctrl-C, Ctrl-Break, console close, shutdown),
+/// then shut down gracefully. Prints `LISTENING http://host:port` as the first stdout line (the
+/// mock prints the same, harnesses wait for it); a wildcard bind prints the loopback URL. The
+/// console (banner, request lines, stats: [console]) goes to the log.
+pub async fn serve(p: Prepared) -> anyhow::Result<()> {
+    let started = std::time::Instant::now();
+    let state = State::new(p.cfg)?;
     let listener = bind(&state).await?;
-    println!(
-        "LISTENING {}",
-        sumi_runtime::bind::connect_url(listener.local_addr()?)
-    );
-    serve_until(state, listener, async {
-        let _ = tokio::signal::ctrl_c().await;
+    let url = sumi_runtime::bind::connect_url(listener.local_addr()?);
+    // subscribe before anyone can connect, so no request is missed
+    let feed = state.jobs.subscribe();
+    println!("LISTENING {url}");
+    console::banner(&state, &p.console, &url, started.elapsed());
+    let follow = tokio::spawn(console::run(state.clone(), feed, p.console.stats_secs));
+    let st = state.clone();
+    let r = serve_until(state, listener, async move {
+        let signal = shutdown_signal().await;
+        console::stopping(&st, signal);
     })
-    .await
+    .await;
+    follow.abort();
+    if r.is_ok() {
+        console::stopped();
+    }
+    r
+}
+
+/// Wait for a termination request; returns its name.
+async fn shutdown_signal() -> &'static str {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut term) => tokio::select! {
+                _ = ctrl_c => "SIGINT",
+                _ = term.recv() => "SIGTERM",
+            },
+            Err(e) => {
+                tracing::warn!(error = %e, "no SIGTERM handler; stop with Ctrl-C");
+                ctrl_c.await;
+                "SIGINT"
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows;
+        let brk = async {
+            match windows::ctrl_break() {
+                Ok(mut s) => {
+                    s.recv().await;
+                }
+                Err(_) => std::future::pending::<()>().await,
+            }
+        };
+        let close = async {
+            match windows::ctrl_close() {
+                Ok(mut s) => {
+                    s.recv().await;
+                }
+                Err(_) => std::future::pending::<()>().await,
+            }
+        };
+        let shutdown = async {
+            match windows::ctrl_shutdown() {
+                Ok(mut s) => {
+                    s.recv().await;
+                }
+                Err(_) => std::future::pending::<()>().await,
+            }
+        };
+        tokio::select! {
+            _ = ctrl_c => "Ctrl-C",
+            _ = brk => "Ctrl-Break",
+            _ = close => "console close",
+            _ = shutdown => "system shutdown",
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        ctrl_c.await;
+        "Ctrl-C"
+    }
 }
 
 /// Bind the configured address.

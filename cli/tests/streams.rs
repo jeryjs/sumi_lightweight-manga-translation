@@ -135,3 +135,85 @@ fn serve_first_stdout_line_is_listening() {
     );
     assert!(stderr.contains("logging started"), "{stderr}");
 }
+
+/// sumi serve's console: the banner follows LISTENING on stderr; a pipe gets no escape sequences
+/// (NO_COLOR-free, non-terminal); --log-format json gives one JSON object per stderr line.
+#[test]
+fn serve_console_banner_plain_on_a_pipe_and_json_on_request() {
+    for json in [false, true] {
+        let dir = scratch(if json { "serve-json" } else { "serve-human" });
+        let mut c = sumi(&dir);
+        c.env("SUMI_LOG", "warn")
+            .env_remove("CLICOLOR_FORCE")
+            .env_remove("FORCE_COLOR")
+            .args([
+                "serve",
+                "--port",
+                "0",
+                "--token",
+                "t",
+                "--no-gpu",
+                "--no-warm",
+            ])
+            .args(["--backend", "none", "--data-dir"])
+            .arg(dir.join("data"));
+        if json {
+            c.args(["--log-format", "json"]);
+        }
+        let mut child = c
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdout = child.stdout.take().unwrap();
+        let mut err_pipe = child.stderr.take().unwrap();
+        let err = std::thread::spawn(move || {
+            let mut s = String::new();
+            let _ = err_pipe.read_to_string(&mut s);
+            s
+        });
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut first = String::new();
+            let _ = BufReader::new(&mut stdout).read_line(&mut first);
+            let _ = tx.send(first);
+        });
+        let first = rx
+            .recv_timeout(Duration::from_secs(300))
+            .expect("no LISTENING in 300 s");
+        // the banner is written right after LISTENING
+        std::thread::sleep(Duration::from_millis(500));
+        let _ = child.kill();
+        let _ = child.wait();
+        let stderr = err.join().unwrap_or_default();
+        if first.is_empty() {
+            assert!(
+                stderr.contains("ONNX Runtime") || stderr.contains("model"),
+                "{stderr}"
+            );
+            eprintln!("skipped: no ONNX Runtime / models here");
+            return;
+        }
+        assert!(first.starts_with("LISTENING http://"), "{first:?}");
+        assert!(
+            !stderr.contains('\x1b'),
+            "escape sequences on a pipe:\n{stderr}"
+        );
+        assert!(stderr.contains("protocol v1 · ready"), "{stderr}");
+        if json {
+            for l in stderr.lines() {
+                let v: serde_json::Value =
+                    serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}"));
+                assert!(v["level"].is_string() && v["msg"].is_string(), "{l}");
+            }
+            assert!(stderr.contains("\"kind\":\"banner\""), "{stderr}");
+        } else {
+            assert!(
+                stderr
+                    .lines()
+                    .any(|l| l.trim_start().starts_with("token") && l.ends_with('t')),
+                "{stderr}"
+            );
+        }
+    }
+}

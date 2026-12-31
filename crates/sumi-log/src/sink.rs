@@ -40,7 +40,7 @@ impl Plain {
     };
 }
 
-fn needs_quotes(v: &str) -> bool {
+pub(crate) fn needs_quotes(v: &str) -> bool {
     v.is_empty() || v.chars().any(|c| c.is_whitespace() || c == '"' || c == '=')
 }
 

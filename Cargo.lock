@@ -3594,6 +3594,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sumi-engine",
+ "sumi-log",
  "sumi-runtime",
  "sumi-translate",
  "tokio",

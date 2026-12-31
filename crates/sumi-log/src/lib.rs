@@ -2,7 +2,9 @@
 //!
 //! - [Ring]: bounded in-memory records with a per-job index (the TUI reads it).
 //! - A rotating file, <dir>/sumi.log (current + one backup, 10 MB each).
-//! - stderr through a [Format], only outside the TUI ([Mode::Stderr]).
+//! - stderr through a [Format], only outside the TUI ([Mode::Stderr]). sumi serve uses
+//!   [console::Console] or [console::Json]; its console lines ([console::CONSOLE]: banner,
+//!   requests, stats) show at the default stderr level ([stderr_directive]).
 //!
 //! The level ([LevelSpec], resolved by [level::resolve]) applies to every sink and can be changed
 //! while running with [set_level]; [on_level_change] lets ONNX Runtime's own severity follow it.
@@ -12,6 +14,7 @@
 //! records, at a bounded rate.
 
 pub mod capture;
+pub mod console;
 mod file;
 mod filter;
 pub mod level;
@@ -83,6 +86,22 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The stderr directive with the console lines ([console::CONSOLE]) at info whenever stderr shows
+/// warnings (the default): a quiet setting (error/off) hides them, a directive naming the target wins.
+pub(crate) fn stderr_directive(d: &str) -> String {
+    let base = LevelSpec {
+        sinks: d.to_string(),
+        stderr: String::new(),
+        source: Source::Default,
+    }
+    .base();
+    if d.contains(console::CONSOLE) || base < LevelFilter::WARN {
+        d.to_string()
+    } else {
+        format!("{d},{}=info", console::CONSOLE)
+    }
+}
+
 /// True when a stderr sink is installed (capture must not run then).
 pub(crate) fn stderr_active() -> bool {
     STATE.get().is_some_and(|s| s.stderr.is_some())
@@ -130,7 +149,7 @@ pub fn init(opts: Options) -> Result<Arc<Ring>> {
     let stderr = match opts.mode {
         Mode::Tui => None,
         Mode::Stderr(format) => {
-            let (f, m) = level::filter(&spec.stderr)?;
+            let (f, m) = level::filter(&stderr_directive(&spec.stderr))?;
             max = max.max(m);
             let (f, h) = filter::SinkFilter::new(f);
             let l = sink::LineLayer {
@@ -186,7 +205,7 @@ pub fn set_level(spec: LevelSpec) -> Result<()> {
     }
     let stderr = match &st.stderr {
         Some(_) => {
-            let (f, m) = level::filter(&spec.stderr)?;
+            let (f, m) = level::filter(&stderr_directive(&spec.stderr))?;
             max = max.max(m);
             Some(f)
         }

@@ -46,7 +46,8 @@ struct Cli {
     #[arg(long, short = 'q', global = true, conflicts_with = "verbose")]
     quiet: bool,
 
-    /// TUI colour theme: system (terminal colours), ai, matcha, sakura, sumi
+    /// colour theme of the TUI and the sumi serve console: system (terminal colours), ai, matcha,
+    /// sakura, sumi
     /// (default: `[ui].theme` from sumi.toml, else system)
     #[arg(long, global = true, value_parser = ["system", "ai", "matcha", "sakura", "sumi"])]
     theme: Option<String>,
@@ -204,13 +205,19 @@ fn load(opts: &PipelineOptions, pref: DevicePref) -> Result<EngineHost> {
 }
 
 /// Install the log pipeline. Level: -q / -v / -vv > SUMI_LOG > RUST_LOG > [log] level > defaults.
-fn start_logging(cfg: &Config, verbosity: Verbosity, tui: bool) -> Result<()> {
+/// stderr gets `stderr` outside the TUI.
+fn start_logging(
+    cfg: &Config,
+    verbosity: Verbosity,
+    tui: bool,
+    stderr: Box<dyn sumi_log::Format>,
+) -> Result<()> {
     let level = sumi_log::level::resolve(verbosity, |k| std::env::var(k).ok(), cfg.log_level())?;
     sumi_log::init(sumi_log::Options {
         mode: if tui {
             sumi_log::Mode::Tui
         } else {
-            sumi_log::Mode::stderr()
+            sumi_log::Mode::Stderr(stderr)
         },
         dir: Some(config::log_dir()),
         level,
@@ -224,6 +231,25 @@ fn start_logging(cfg: &Config, verbosity: Verbosity, tui: bool) -> Result<()> {
     Ok(())
 }
 
+/// sumi serve's console format (D40): --log-format > [log] format > human, themed by --theme >
+/// [ui] theme. Batch runs keep the plain format.
+fn serve_console(args: &[String], cfg: &Config, theme: Option<&str>) -> Box<dyn sumi_log::Format> {
+    use std::io::IsTerminal;
+    let flag = args
+        .iter()
+        .position(|a| a == "--log-format")
+        .and_then(|i| args.get(i + 1));
+    match flag.map(String::as_str).or(cfg.log.format.as_deref()) {
+        Some("json") => Box::new(sumi_log::console::Json),
+        _ => Box::new(sumi_log::console::Console {
+            theme: sumi::palette::console_theme(theme.unwrap_or(&cfg.ui.theme)),
+            colour: sumi_log::console::stderr_colour(),
+            // pm2 / journald stamp lines themselves
+            time: std::io::stderr().is_terminal(),
+        }),
+    }
+}
+
 fn run() -> Result<()> {
     let cli = Cli::parse();
     let cfg = config::init(cli.config.as_deref())?;
@@ -235,10 +261,15 @@ fn run() -> Result<()> {
     };
     // sumi serve --quiet is the same as sumi -q
     let serve_quiet = matches!(&cli.command, Some(Command::Serve { args }) if args.iter().any(|a| a == "--quiet"));
+    let stderr: Box<dyn sumi_log::Format> = match &cli.command {
+        Some(Command::Serve { args }) => serve_console(args, cfg, cli.theme.as_deref()),
+        _ => Box::new(sumi_log::Plain::STDERR),
+    };
     start_logging(
         cfg,
         Verbosity::from_flags(cli.verbose, cli.quiet || serve_quiet),
         tui,
+        stderr,
     )?;
     tui::set_theme(cli.theme.as_deref().unwrap_or(&cfg.ui.theme));
     match cli.command {

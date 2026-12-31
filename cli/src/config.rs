@@ -97,7 +97,8 @@ impl Models {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Ui {
-    /// system (terminal colours) | ai | matcha | sakura | sumi  (`--theme` overrides)
+    /// system (terminal colours) | ai | matcha | sakura | sumi  (`--theme` overrides); the TUI and
+    /// sumi serve's console share it
     pub theme: String,
 }
 
@@ -117,6 +118,10 @@ pub struct Log {
     /// Unset: info in the log file and the TUI, warn on stderr.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub level: Option<String>,
+    /// sumi serve's console on stderr: human (themed, default) | json (one object per line).
+    /// `sumi serve --log-format` overrides.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
 }
 
 pub const THEMES: &[&str] = &["system", "ai", "matcha", "sakura", "sumi"];
@@ -221,6 +226,11 @@ impl Config {
         let cfg: Config = toml::from_str(text).context("parsing sumi.toml")?;
         if let Some(l) = &cfg.log.level {
             sumi_log::level::validate(l).context("log.level")?;
+        }
+        if let Some(f) = &cfg.log.format
+            && !matches!(f.as_str(), "human" | "json")
+        {
+            bail!("log.format must be \"human\" or \"json\" (got {f:?})");
         }
         if !matches!(cfg.runtime.device.as_str(), "auto" | "cuda" | "cpu") {
             bail!(
@@ -561,6 +571,15 @@ mod tests {
         assert!(Config::parse("[runtime]\ngpu_mem_mb = -1").is_err());
         assert!(Config::parse("unknown_key = 1").is_err());
         assert!(Config::parse("[ui]\ntheme = \"neon\"").is_err());
+        assert!(Config::parse("[log]\nformat = \"xml\"").is_err());
+        assert_eq!(
+            Config::parse("[log]\nformat = \"json\"")
+                .unwrap()
+                .log
+                .format
+                .as_deref(),
+            Some("json")
+        );
         assert_eq!(
             Config::parse("[ui]\ntheme = \"matcha\"").unwrap().ui.theme,
             "matcha"
