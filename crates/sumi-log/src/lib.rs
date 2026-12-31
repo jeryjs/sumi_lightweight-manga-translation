@@ -8,7 +8,8 @@
 //! while running with [set_level]; [on_level_change] lets ONNX Runtime's own severity follow it.
 //! Events are attributed to a job through the innermost span named "job" (its id field is the
 //! key). [capture] moves the process's stdout/stderr into the log while the TUI owns the
-//! terminal; [panic] logs panics.
+//! terminal; [panic] logs panics; [watch] wakes a ring reader (the TUI's Logs view) after new
+//! records, at a bounded rate.
 
 pub mod capture;
 mod file;
@@ -18,6 +19,7 @@ pub mod panic;
 mod record;
 mod ring;
 mod sink;
+pub mod watch;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};

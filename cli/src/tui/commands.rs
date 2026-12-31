@@ -43,6 +43,14 @@ pub enum Cmd {
     EditEndpoint,
     // settings overlay
     Save,
+    // logs view
+    LogFollow,
+    LogCopy,
+    LogSearch,
+    LogClear,
+    LogMore,
+    LogLess,
+    LogJob,
 }
 
 /// Where a binding applies: the shell (always) or one view / overlay (when it is on top).
@@ -54,6 +62,7 @@ pub enum Scope {
     Select,
     Settings,
     Palette,
+    Logs,
 }
 
 impl Scope {
@@ -65,6 +74,7 @@ impl Scope {
             Scope::Select => "choose models",
             Scope::Settings => "settings",
             Scope::Palette => "palette",
+            Scope::Logs => "logs",
         }
     }
 }
@@ -160,7 +170,8 @@ const fn b(scope: Scope, cmd: Cmd, title: &'static str, keys: &'static [Key]) ->
 }
 
 use Scope::{
-    Global as G, Models as Mo, Palette as P, Select as Se, Settings as St, Translate as T,
+    Global as G, Logs as L, Models as Mo, Palette as P, Select as Se, Settings as St,
+    Translate as T,
 };
 
 /// The table. Order matters inside a scope: the first enabled binding of a key wins
@@ -252,6 +263,15 @@ pub const BINDINGS: &[Binding] = &[
     b(St, Cmd::Close, "Close", &[key(KeyCode::Esc), ch('q')]),
     // palette
     b(P, Cmd::Close, "Close", &[key(KeyCode::Esc)]),
+    // logs view
+    b(L, Cmd::LogFollow, "Follow new records", &[ch('f')]),
+    b(L, Cmd::LogCopy, "Copy the selected record", &[ch('y')]),
+    b(L, Cmd::LogSearch, "Search the log", &[ch('/')]),
+    b(L, Cmd::LogClear, "Clear the filters", &[ch('x')]),
+    b(L, Cmd::LogMore, "More detail (log level up)", &[ch('+')]),
+    b(L, Cmd::LogLess, "Less detail (log level down)", &[ch('-')]),
+    b(L, Cmd::LogJob, "Next job filter", &[ch('j')]),
+    b(L, Cmd::Quit, "Quit", &[ch('q')]),
 ];
 
 /// Bindings of `scope` whose keys match `e`, in table order.

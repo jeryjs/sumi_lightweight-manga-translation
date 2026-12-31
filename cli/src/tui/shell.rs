@@ -38,6 +38,10 @@ pub enum Msg {
     Gpus(Vec<String>),
     Clipboard(Option<String>),
     Catalog(Result<String, String>),
+    /// a clipboard write finished: chars copied or the error
+    Copied(Result<usize, String>),
+    /// new log records in the ring (sent only while a view follows the log)
+    Log,
     Wake,
 }
 
@@ -102,6 +106,12 @@ pub trait Layer {
     /// Enter / Space on the focused control.
     fn activate(&mut self, st: &mut State) -> Option<Effect>;
     fn on_catalog(&mut self, _r: &Result<String, String>, _st: &mut State) {}
+    /// The view became the active tab (true) or stopped being it (false).
+    fn shown(&mut self, _on: bool) {}
+    /// New log records arrived ([`Msg::Log`]); true when the view must be redrawn.
+    fn on_log(&mut self) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,6 +150,16 @@ impl Shell {
         self.exit_with_overlays = standalone;
         self.overlays
             .push(Box::new(Settings::open(&self.config, standalone)));
+    }
+
+    /// Make tab `i` the active one (out of range: ignored).
+    pub fn switch(&mut self, i: usize) {
+        if i >= self.views.len() || i == self.active {
+            return;
+        }
+        self.views[self.active].shown(false);
+        self.active = i;
+        self.views[i].shown(true);
     }
 
     fn top(&mut self) -> &mut Box<dyn Layer> {
@@ -262,6 +282,14 @@ impl Shell {
                 }
                 true
             }
+            Msg::Copied(r) => {
+                st.status = match r {
+                    Ok(n) => format!("copied {n} chars to the clipboard"),
+                    Err(e) => format!("copy failed: {e}"),
+                };
+                true
+            }
+            Msg::Log => self.views.iter_mut().fold(false, |d, v| v.on_log() | d),
             Msg::Wake => true,
         }
     }
@@ -338,7 +366,7 @@ impl Shell {
             }
             MouseEventKind::Down(MouseButton::Left) => match self.bar.at(m.column, m.row) {
                 Some(Bar::Tab(i)) => {
-                    self.active = i;
+                    self.switch(i);
                     true
                 }
                 Some(Bar::Palette) => self.global(Cmd::Palette, st),
@@ -373,13 +401,13 @@ impl Shell {
             Cmd::Quit => st.quit = true,
             Cmd::NextTab | Cmd::PrevTab if self.overlays.is_empty() => {
                 let n = self.views.len();
-                self.active = if c == Cmd::NextTab {
+                self.switch(if c == Cmd::NextTab {
                     (self.active + 1) % n
                 } else {
                     (self.active + n - 1) % n
-                };
+                });
             }
-            Cmd::Tab(i) if self.overlays.is_empty() && i < self.views.len() => self.active = i,
+            Cmd::Tab(i) if self.overlays.is_empty() && i < self.views.len() => self.switch(i),
             Cmd::Settings => {
                 if !self.overlays.iter().any(|o| o.scope() == Scope::Settings) {
                     self.open_settings(false);

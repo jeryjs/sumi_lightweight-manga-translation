@@ -93,6 +93,31 @@ impl LevelSpec {
             source: Source::Default,
         }
     }
+
+    /// Level of targets no directive names in the ring/file setting ("warn,ort=error" -> WARN).
+    pub fn base(&self) -> LevelFilter {
+        parse(&self.sinks).map_or(LevelFilter::OFF, |p| p.default)
+    }
+
+    /// The same setting with its bare level replaced by `l` (per-target directives kept), for
+    /// every sink; source becomes [Source::Runtime].
+    pub fn with_base(&self, l: LevelFilter) -> Self {
+        let swap = |d: &str| {
+            let mut parts: Vec<String> = split_top(d, ',')
+                .into_iter()
+                .map(str::trim)
+                .filter(|p| !p.is_empty() && split_top(p, '=').len() > 1)
+                .map(String::from)
+                .collect();
+            parts.insert(0, l.to_string().to_ascii_lowercase());
+            parts.join(",")
+        };
+        Self {
+            sinks: swap(&self.sinks),
+            stderr: swap(&self.stderr),
+            source: Source::Runtime,
+        }
+    }
 }
 
 struct Parsed {
@@ -273,6 +298,26 @@ mod tests {
         assert!(validate(",").is_err());
         assert!(validate("warn,[job{id=a}]=debug").is_ok());
         assert!(validate("OFF").is_ok());
+    }
+
+    #[test]
+    fn base_level_swaps_and_keeps_target_directives() {
+        let s =
+            LevelSpec::uniform("warn,sumi_engine=debug,[job{id=a}]=trace", Source::Config).unwrap();
+        assert_eq!(s.base(), LevelFilter::WARN);
+        let d = s.with_base(LevelFilter::DEBUG);
+        assert_eq!(d.sinks, "debug,sumi_engine=debug,[job{id=a}]=trace");
+        assert_eq!(d.source, Source::Runtime);
+        assert_eq!(d.base(), LevelFilter::DEBUG);
+        validate(&d.sinks).unwrap();
+        // no bare level before (OFF for other targets): one is added
+        let t = LevelSpec::uniform("ort=error", Source::Cli).unwrap();
+        assert_eq!(t.base(), LevelFilter::OFF);
+        assert_eq!(t.with_base(LevelFilter::INFO).sinks, "info,ort=error");
+        assert_eq!(
+            LevelSpec::defaults().with_base(LevelFilter::ERROR).stderr,
+            "error"
+        );
     }
 
     #[test]

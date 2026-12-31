@@ -5,6 +5,7 @@
 //! buttons, scroll, text input), `commands` (every binding), `state` (shared data and
 //! non-blocking actions), `engine` (the persistent engine worker).
 
+mod clipboard;
 mod commands;
 mod engine;
 mod inputs;
@@ -96,8 +97,9 @@ fn session(
 ) -> Result<()> {
     let (waker, rx) = shell::channel_pair();
     let mut st = state::State::new(opts, pref, out, inputs, waker);
+    let logs = Box::new(views::logs::Logs::new(&st.waker));
     let mut sh = shell::Shell::new(
-        vec![Box::new(views::translate::Translate::default())],
+        vec![Box::new(views::translate::Translate::default()), logs],
         config.to_path_buf(),
     );
     setup(&mut sh);
