@@ -138,6 +138,20 @@ def main():
         s, st, _ = m.json("DELETE", f"/jobs/{c['id']}")
         put("error.cancelled", "error", st["error"], {"via": "job_state.error after DELETE"})
 
+    # T3: a page whose translation partly failed: done but partial, and the next POST reruns it
+    with MockProc("--delay", "0.02", "--partial") as m:
+        d = m.upload(test_png(400, 600, (240, 220, 220)))
+        s, c, _ = m.json("POST", "/jobs", {"image": {"sha256": d}})
+        events, _, _ = m.sse(c["id"])
+        assert events[-1]["data"].get("partial") is True, events[-1]
+        put("sse.partial", "sse_transcript", events, {"method": "GET", "path": "/v1/jobs/{id}/events"})
+        s, st, _ = m.json("GET", f"/jobs/{c['id']}?wait=5")
+        put("job_state.partial", "job_state", st, {"method": "GET", "path": "/v1/jobs/{id}?wait=5", "status": s})
+        s, again, _ = m.json("POST", "/jobs", {"image": {"sha256": d}})
+        assert again["result"] is None, again
+        put("job_create_response.partial_rerun", "job_create_response", again,
+            {"method": "POST", "path": "/v1/jobs", "status": s})
+
     # cross-page context: two pages of one chapter
     with MockProc("--delay", "0.02") as m:
         for p in (0, 1):

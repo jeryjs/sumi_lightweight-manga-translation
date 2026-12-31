@@ -279,7 +279,7 @@ fn on_event(live: &mut HashMap<String, Live>, win: &mut Window, ev: JobEvent) {
             }
         }
         Kind::Patch => {}
-        Kind::Done { timings_ms } => {
+        Kind::Done { timings_ms, .. } => {
             let l = live.remove(&ev.id);
             let wall = l
                 .as_ref()

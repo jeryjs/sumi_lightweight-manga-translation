@@ -165,6 +165,7 @@ impl Runner for ServerRunner {
             source_lines: Vec::new(),
             patches: seq,
             inpaint_model: model,
+            untranslated: 0,
         })));
         Ok(ServerMid::InpaintOnly)
     }

@@ -19,6 +19,9 @@ pub struct TestHooks {
     /// it, until that job run ends by restart (force), cancel or failure: a provably running
     /// job and a provably busy queue, without sleeps.
     pub hold_stage: Option<String>,
+    /// every finished translate job reports at least one untranslated line, so it is `partial`
+    /// and not reused (mock `--partial`; T3)
+    pub partial: bool,
 }
 
 /// Key of one protocol run of a job.

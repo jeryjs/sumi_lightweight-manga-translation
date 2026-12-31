@@ -112,7 +112,10 @@ pub fn tested(st: &State, name: &str, p: &Profile) -> Option<bool> {
 pub fn record(st: &mut State, m: &ProbeMsg) {
     match m {
         ProbeMsg::Test { name, print, r, .. } => {
-            st.tested.insert(name.clone(), (*print, r.is_ok()));
+            st.tested.insert(
+                name.clone(),
+                (*print, r.as_ref().is_ok_and(|p| p.missing == 0)),
+            );
         }
         ProbeMsg::Saved(Ok(msg)) => {
             st.refresh_models();
@@ -1084,19 +1087,38 @@ impl Translator {
             }
         }
         if p.testing {
-            text(f, fl, "translating the 2-line Japanese sample…", t::muted());
+            text(
+                f,
+                fl,
+                "translating the 8-line Japanese sample page…",
+                t::muted(),
+            );
         }
         match &p.test {
             Some(Ok(pr)) => {
+                let n = SAMPLE.len();
+                let (mark, style) = if pr.missing > 0 {
+                    ("✗", Style::default().fg(t::warn()))
+                } else if pr.first < n {
+                    ("⚠", Style::default().fg(t::warn()))
+                } else {
+                    ("✓", Style::default().fg(t::ok()))
+                };
                 text(
                     f,
                     fl,
                     &format!(
-                        "✓ {} ms · response_format {} · reply:",
+                        "{mark} {} ms · {} · first reply {}/{n} lines{}",
                         pr.latency.as_millis(),
-                        pr.mode
+                        pr.mode,
+                        pr.first,
+                        match (pr.missing, pr.calls) {
+                            (0, 1) => String::new(),
+                            (0, c) => format!(" · fixed by {} retries", c - 1),
+                            (m, _) => format!(" · {m} lines lost: pages will be marked"),
+                        }
                     ),
-                    Style::default().fg(t::ok()),
+                    style,
                 );
                 for (s, o) in SAMPLE.iter().zip(&pr.reply) {
                     text(

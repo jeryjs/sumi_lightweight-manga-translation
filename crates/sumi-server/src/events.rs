@@ -52,6 +52,8 @@ pub enum Kind {
     Patch,
     Done {
         timings_ms: BTreeMap<String, f64>,
+        /// dialogue lines left untranslated (> 0 = partial result, not cached)
+        untranslated: usize,
     },
     Failed {
         code: String,
@@ -83,6 +85,8 @@ pub struct JobSummary {
     pub blocks: usize,
     pub patches: usize,
     pub timings_ms: BTreeMap<String, f64>,
+    /// dialogue lines left untranslated by a done job (> 0 = partial)
+    pub untranslated: usize,
     pub error: Option<(String, String)>,
 }
 

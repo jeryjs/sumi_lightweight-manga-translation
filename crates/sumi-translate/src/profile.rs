@@ -105,21 +105,43 @@ pub struct Probe {
     /// json_schema | json_object | plain
     pub mode: &'static str,
     pub reply: Vec<String>,
+    /// lines the first reply answered by id (a weak model shows its misses here)
+    pub first: usize,
+    /// chat requests made, fallbacks included
+    pub calls: u32,
+    /// lines with no usable translation after every fallback
+    pub missing: usize,
 }
 
-/// Fixed two-line Japanese sample of the Test button.
-pub const SAMPLE: [&str; 2] = ["おはよう、先輩！", "今日も一緒に帰ろうか？"];
+/// The Test button's sample: one realistic 8-block page (short and long bubbles, a shout, an
+/// aside, ellipses), so a model that drops, merges or adds blocks shows it (T3).
+pub const SAMPLE: [&str; 8] = [
+    "おはよう、先輩！",
+    "今日も一緒に帰ろうか？",
+    "えっ…でも部活があるんじゃ…",
+    "サボる！",
+    "ちょっと！！それはダメでしょ！？",
+    "冗談だよ、冗談。終わったら校門で待っててね",
+    "…しょうがないなあ",
+    "やったー！",
+];
+/// Source context sent with [`SAMPLE`] (the page before), as a reader page would have.
+pub const SAMPLE_CONTEXT: [&str; 2] = ["先輩、また明日！", "うん、気をつけてね"];
 
 /// Translate [`SAMPLE`] with the real client (same structured-output negotiation as pages).
 pub fn probe(s: &OpenAiSettings) -> Result<Probe> {
     let c = OpenAiCompat::from_settings(s);
     let lines: Vec<String> = SAMPLE.iter().map(|s| s.to_string()).collect();
+    let ctx: Vec<String> = SAMPLE_CONTEXT.iter().map(|s| s.to_string()).collect();
     let t = Instant::now();
-    let reply = c.translate_page(&lines)?;
+    let o = c.translate(sumi_text::prompt::Task::Page, &lines, &ctx)?;
     Ok(Probe {
         latency: t.elapsed(),
         mode: c.mode(),
-        reply,
+        first: o.first,
+        calls: o.calls,
+        missing: o.missing(),
+        reply: o.lines.into_iter().map(Option::unwrap_or_default).collect(),
     })
 }
 

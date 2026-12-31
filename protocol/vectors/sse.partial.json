@@ -1,0 +1,323 @@
+{
+  "def": "sse_transcript",
+  "http": {
+    "method": "GET",
+    "path": "/v1/jobs/{id}/events"
+  },
+  "value": [
+    {
+      "event": "snapshot",
+      "data": {
+        "state": "running",
+        "stage": "detect",
+        "queue_position": 0,
+        "size": [
+          400,
+          600
+        ],
+        "blocks": [],
+        "patches": []
+      }
+    },
+    {
+      "event": "blocks",
+      "data": {
+        "blocks": [
+          {
+            "id": 0,
+            "kind": "dialogue",
+            "rect": [
+              248,
+              36,
+              112,
+              132
+            ]
+          },
+          {
+            "id": 1,
+            "kind": "caption",
+            "rect": [
+              24,
+              30,
+              120,
+              60
+            ]
+          },
+          {
+            "id": 2,
+            "kind": "sfx",
+            "rect": [
+              80,
+              372,
+              120,
+              108
+            ],
+            "polygon": [
+              [
+                80,
+                399
+              ],
+              [
+                200,
+                372
+              ],
+              [
+                200,
+                480
+              ],
+              [
+                80,
+                453
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "event": "stage",
+      "data": {
+        "stage": "ocr",
+        "queue_position": 0
+      }
+    },
+    {
+      "event": "blocks",
+      "data": {
+        "blocks": [
+          {
+            "id": 0,
+            "kind": "dialogue",
+            "rect": [
+              248,
+              36,
+              112,
+              132
+            ],
+            "source": "こんにちは！"
+          },
+          {
+            "id": 1,
+            "kind": "caption",
+            "rect": [
+              24,
+              30,
+              120,
+              60
+            ],
+            "source": "そのころ…"
+          },
+          {
+            "id": 2,
+            "kind": "sfx",
+            "rect": [
+              80,
+              372,
+              120,
+              108
+            ],
+            "polygon": [
+              [
+                80,
+                399
+              ],
+              [
+                200,
+                372
+              ],
+              [
+                200,
+                480
+              ],
+              [
+                80,
+                453
+              ]
+            ],
+            "source": "ドドド"
+          }
+        ]
+      }
+    },
+    {
+      "event": "stage",
+      "data": {
+        "stage": "translate",
+        "queue_position": 0
+      }
+    },
+    {
+      "event": "blocks",
+      "data": {
+        "blocks": [
+          {
+            "id": 0,
+            "kind": "dialogue",
+            "rect": [
+              248,
+              36,
+              112,
+              132
+            ],
+            "source": "こんにちは！",
+            "translation": "Hello!"
+          },
+          {
+            "id": 1,
+            "kind": "caption",
+            "rect": [
+              24,
+              30,
+              120,
+              60
+            ],
+            "source": "そのころ…",
+            "translation": "Meanwhile..."
+          },
+          {
+            "id": 2,
+            "kind": "sfx",
+            "rect": [
+              80,
+              372,
+              120,
+              108
+            ],
+            "polygon": [
+              [
+                80,
+                399
+              ],
+              [
+                200,
+                372
+              ],
+              [
+                200,
+                480
+              ],
+              [
+                80,
+                453
+              ]
+            ],
+            "source": "ドドド",
+            "translation": "RUMBLE"
+          }
+        ]
+      }
+    },
+    {
+      "event": "stage",
+      "data": {
+        "stage": "inpaint",
+        "queue_position": 0
+      }
+    },
+    {
+      "event": "patch",
+      "data": {
+        "seq": 0,
+        "rect": [
+          248,
+          36,
+          112,
+          132
+        ],
+        "layer": "plate",
+        "blob": "410dbd9648802c0bc76e6bf0b9af8abd9807f178f8a5b51b7228bfc6781ea2ff"
+      }
+    },
+    {
+      "event": "patch",
+      "data": {
+        "seq": 1,
+        "rect": [
+          24,
+          30,
+          120,
+          60
+        ],
+        "layer": "plate",
+        "blob": "383c2b1d88fc718f6b0c7fe2daf2cdadbdf715473ae15c2804998004dd36a8fa"
+      }
+    },
+    {
+      "event": "patch",
+      "data": {
+        "seq": 2,
+        "rect": [
+          80,
+          372,
+          120,
+          108
+        ],
+        "layer": "plate",
+        "blob": "6e6e928090546982a5ae17351e12533b1dcd2864d4568d3637be4ab121d6312d"
+      }
+    },
+    {
+      "event": "stage",
+      "data": {
+        "stage": "letter",
+        "queue_position": 0
+      }
+    },
+    {
+      "event": "patch",
+      "data": {
+        "seq": 3,
+        "rect": [
+          248,
+          36,
+          112,
+          132
+        ],
+        "layer": "text",
+        "blob": "625f43f86f1b6a8cc1a7c60773ac0340601ce892f8d5aa130c369ef055d5ceec"
+      }
+    },
+    {
+      "event": "patch",
+      "data": {
+        "seq": 4,
+        "rect": [
+          24,
+          30,
+          120,
+          60
+        ],
+        "layer": "text",
+        "blob": "8d4b69ed8da9dd487d3b1a59a8b26f69d63fe2c5b4192f5def0cedea80de11dd"
+      }
+    },
+    {
+      "event": "stage",
+      "data": {
+        "stage": "sfx",
+        "queue_position": 0
+      }
+    },
+    {
+      "event": "patch",
+      "data": {
+        "seq": 5,
+        "rect": [
+          80,
+          372,
+          120,
+          108
+        ],
+        "layer": "sfx",
+        "blob": "58232361dd8db0c715d495312d2526c1d56a1e45d94bf868bdf2dfceca97418b"
+      }
+    },
+    {
+      "event": "done",
+      "data": {
+        "result": "add62a7615bc007ecc4759ea9cd62e38631613caaff5759a0fa89020d38f4190",
+        "partial": true
+      }
+    }
+  ]
+}

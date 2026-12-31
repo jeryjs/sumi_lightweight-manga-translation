@@ -275,6 +275,7 @@ class Job:
         self.result = None
         self.error = None
         self.context_used = None
+        self.partial = False     # done, but some lines were left untranslated: never reused
         self.events: list[tuple[str, dict]] = []
         self.request_id = request_id
 
@@ -285,7 +286,12 @@ class Job:
         }
         if self.context_used is not None:
             v["context_used"] = self.context_used
+        if self.partial:
+            v["partial"] = True
         return v
+
+    def done_data(self) -> dict:
+        return {"result": self.result, "partial": True} if self.partial else {"result": self.result}
 
     def snapshot(self) -> dict:
         return {
@@ -354,7 +360,7 @@ class Mock:
     @staticmethod
     def terminal_event(job: Job):
         if job.state == "done":
-            return ("done", {"result": job.result})
+            return ("done", job.done_data())
         if job.state in ("failed", "cancelled"):
             return ("failed", {"error": job.error})
         return None
@@ -517,7 +523,8 @@ class Mock:
             live()
             self.blobs[blob] = data
             job.state, job.result, job.queue_position = "done", blob, None
-            self.emit(job, "done", {"result": blob})
+            job.partial = bool(a.partial and "translate" in stages)
+            self.emit(job, "done", job.done_data())
 
     def render_result(self, job: Job) -> bytes:
         fmt, q = job.opts["format"], job.opts["quality"]
@@ -692,7 +699,7 @@ class Mock:
             job.refs = 1
         else:
             self.apply_ctx(job, ctx)
-            if job.state in ("failed", "cancelled") or (force and job.state == "done"):
+            if job.state in ("failed", "cancelled") or ((force or job.partial) and job.state == "done"):
                 self.admit()
                 self.enqueue(job, request_id)
                 job.refs = 1
@@ -758,7 +765,7 @@ class Mock:
                 self.enqueue(fj, fj.request_id, reset=False)  # keep events: open streams just continue
             else:  # image already known (upload or another URL): follow it
                 fj.forward = target
-                if target.state in ("failed", "cancelled") or (fj.force and target.state == "done"):
+                if target.state in ("failed", "cancelled") or ((fj.force or target.partial) and target.state == "done"):
                     self.enqueue(target, fj.request_id)
                     target.refs = fj.refs
                 elif fj.force:
@@ -1070,6 +1077,8 @@ def parse_args(argv=None):
     p.add_argument("--busy", action="store_true", help="inject: every new job -> 503 busy")
     p.add_argument("--fail-fetch", choices=["forbidden", "bad_image", "timeout"], help="inject: server fetch fails")
     p.add_argument("--fail-stage", choices=STAGES, help="inject: jobs fail when reaching this stage")
+    p.add_argument("--partial", action="store_true",
+                   help="inject: translate jobs finish as partial (lines left untranslated; never reused)")
     p.add_argument("--fail-code", default="internal", choices=sorted(RETRYABLE), help="code for --fail-stage")
     p.add_argument("--self-check", action="store_true", help="validate outgoing JSON against the strict schema")
     p.add_argument("--quiet", action="store_true")

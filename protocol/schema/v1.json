@@ -208,7 +208,8 @@
         "size": { "anyOf": [{ "$ref": "#/$defs/size" }, { "type": "null" }] },
         "result": { "anyOf": [{ "$ref": "#/$defs/sha256" }, { "type": "null" }] },
         "error": { "anyOf": [{ "$ref": "#/$defs/error" }, { "type": "null" }] },
-        "context_used": { "type": "array", "items": { "$ref": "#/$defs/context_used_item" } }
+        "context_used": { "type": "array", "items": { "$ref": "#/$defs/context_used_item" } },
+        "partial": { "description": "done, but some text was left untranslated (translator failure): not cached; the next create request runs the page again. Absent = false.", "const": true }
       },
       "allOf": [
         { "if": { "properties": { "state": { "const": "done" } } }, "then": { "properties": { "result": { "$ref": "#/$defs/sha256" }, "error": { "type": "null" } } } },
@@ -271,7 +272,10 @@
     "sse_patch": { "$ref": "#/$defs/patch" },
     "sse_done": {
       "type": "object", "required": ["result"],
-      "properties": { "result": { "$ref": "#/$defs/sha256" } }
+      "properties": {
+        "result": { "$ref": "#/$defs/sha256" },
+        "partial": { "description": "see job_state.partial", "const": true }
+      }
     },
     "sse_failed": {
       "description": "Terminal for state failed AND cancelled (error.code tells which).",

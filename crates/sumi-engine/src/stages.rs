@@ -117,10 +117,15 @@ impl Inpaint for Inpainter {
 pub struct SumiTranslator(pub sumi_translate::Router);
 
 impl Translate for SumiTranslator {
-    fn page(&mut self, lang: &str, lines: &[String], previous: &[String]) -> Result<Vec<String>> {
+    fn page(
+        &mut self,
+        lang: &str,
+        lines: &[String],
+        previous: &[String],
+    ) -> Result<Vec<Option<String>>> {
         self.0.get(lang)?.translate_page_ctx(lines, previous)
     }
-    fn sfx(&mut self, lang: &str, lines: &[String]) -> Option<Result<Vec<String>>> {
+    fn sfx(&mut self, lang: &str, lines: &[String]) -> Option<Result<Vec<Option<String>>>> {
         match self.0.get(lang) {
             Ok(t) => t.translate_sfx(lines),
             Err(e) => Some(Err(e)),
@@ -330,7 +335,10 @@ pub fn total_vram_mib() -> Option<u64> {
 
 fn nvidia_smi_mib(field: &str) -> Option<u64> {
     let o = std::process::Command::new("nvidia-smi")
-        .args([&format!("--query-gpu={field}"), "--format=csv,noheader,nounits"])
+        .args([
+            &format!("--query-gpu={field}"),
+            "--format=csv,noheader,nounits",
+        ])
         .output()
         .ok()?;
     String::from_utf8_lossy(&o.stdout)

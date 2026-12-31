@@ -72,7 +72,7 @@ def target_flags(flags) -> list:
             i += 1
         elif f in _MOCK_PACING_FLAGS:
             i += 2
-        elif f == "--busy":
+        elif f in ("--busy", "--partial"):
             out.append(f)
             i += 1
         elif f in _HOOK_VALUE_FLAGS:
@@ -80,7 +80,7 @@ def target_flags(flags) -> list:
             i += 2
         else:
             raise unittest.SkipTest(f"mock-only flag {f} has no real-server equivalent")
-    if any(f == "--busy" or f in _HOOK_VALUE_FLAGS for f in out):
+    if any(f in ("--busy", "--partial") or f in _HOOK_VALUE_FLAGS for f in out):
         out.insert(0, "--test-hooks")
     return out
 

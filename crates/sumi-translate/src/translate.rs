@@ -5,17 +5,18 @@
 //!
 //! Settings are passed in explicitly ([`TranslateSettings`]); this crate reads no config file.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::fume::FumeTranslator;
 use crate::opus::OpusTranslator;
 use sumi_runtime::runtime::{DevicePref, oe};
-use sumi_text::prompt::{Prompt, page_prompt, page_prompt_with_context, sfx_prompt};
+use sumi_text::prompt::{self, Shape, Task};
 
 /// Where the local models live, the named endpoint profiles (keys resolved) and the
 /// per-language routing (D40/U6).
@@ -94,37 +95,34 @@ impl Translator {
         }
     }
 
-    pub fn translate_page(&mut self, lines: &[String]) -> Result<Vec<String>> {
-        match self {
-            Translator::Local(f) => f.translate_page(lines),
-            Translator::Opus(o) => o.translate_page(lines),
-            Translator::OpenAi(o) => o.translate_page(lines),
-        }
-    }
-
     /// Page translation with the previous page's source lines as context (D19). Opus-MT has
-    /// no context input and ignores it.
+    /// no context input and ignores it. `None` = that line got no usable translation.
     pub fn translate_page_ctx(
         &mut self,
         lines: &[String],
         context: &[String],
-    ) -> Result<Vec<String>> {
+    ) -> Result<Vec<Option<String>>> {
         match self {
-            Translator::Local(f) => f.translate_page_ctx(lines, context),
-            Translator::Opus(o) => o.translate_page(lines),
+            Translator::Local(f) => Ok(some(f.translate_page_ctx(lines, context)?)),
+            Translator::Opus(o) => Ok(some(o.translate_page(lines)?)),
             Translator::OpenAi(o) => o.translate_page_ctx(lines, context),
         }
     }
 
     /// LLM SFX translation is only offered by the OpenAI-compatible backend (the local
     /// path uses the curated SFX lexicon instead; Fume turns SFX into prose).
-    pub fn translate_sfx(&mut self, lines: &[String]) -> Option<Result<Vec<String>>> {
+    pub fn translate_sfx(&mut self, lines: &[String]) -> Option<Result<Vec<Option<String>>>> {
         match self {
             Translator::Local(_) => None,
-            Translator::Opus(o) => Some(o.translate_page(lines)),
+            Translator::Opus(o) => Some(o.translate_page(lines).map(some)),
             Translator::OpenAi(o) => Some(o.translate_sfx(lines)),
         }
     }
+}
+
+/// Local translators answer every line.
+fn some(v: Vec<String>) -> Vec<Option<String>> {
+    v.into_iter().map(Some).collect()
 }
 
 /// Page languages the router distinguishes; other scripts use `default`.
@@ -225,28 +223,74 @@ pub struct OpenAiCompat {
     api_key: String,
     model: String,
     agent: ureq::Agent,
-    /// strictest `response_format` the endpoint accepted so far (see [`response_format`])
+    /// strictest reply format the endpoint accepted so far (see [`response_format`])
     format: AtomicU8,
+    /// the endpoint rejected `max_tokens` once; it is not sent again
+    no_max_tokens: AtomicBool,
 }
 
-/// `response_format` by level, strictest first: a JSON-schema array of strings, JSON mode, none.
-/// An endpoint that rejects one (HTTP 400/422) gets the next level from then on.
-fn response_format(level: u8) -> Option<Value> {
+/// Lines of one request, in order; `None` = no usable reply for that line after every fallback.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Outcome {
+    pub lines: Vec<Option<String>>,
+    /// lines the first reply answered (== lines.len() when the model got it right at once)
+    pub first: usize,
+    /// chat requests made (1 when the first reply was complete)
+    pub calls: u32,
+}
+
+impl Outcome {
+    pub fn missing(&self) -> usize {
+        self.lines.iter().filter(|l| l.is_none()).count()
+    }
+}
+
+/// `response_format` by level, strictest first. An endpoint that rejects one (HTTP 400/422)
+/// gets the next level from then on:
+/// 0. a JSON schema of exactly the request's ids, each value length-capped. On llama.cpp the
+///    schema becomes a grammar, so a missing, extra or merged id and a runaway string cannot
+///    be produced at all (T3, Assistant-Pepe-8B: 39/39 pages aligned vs 33/39 for a bare array);
+/// 1. the same schema without length caps (endpoints that reject `maxLength`);
+/// 2. JSON mode; 3 ([`PLAIN`]): no `response_format`, numbered lines.
+fn response_format(level: u8, ids: &[String], lines: &[String]) -> Option<Value> {
     match level {
-        0 => Some(json!({
-            "type": "json_schema",
-            "json_schema": {
-                "name": "lines",
-                "strict": true,
-                "schema": {"type": "array", "items": {"type": "string"}},
-            },
-        })),
-        1 => Some(json!({"type": "json_object"})),
+        0 | 1 => {
+            let props: Map<String, Value> = ids
+                .iter()
+                .zip(lines)
+                .map(|(i, l)| {
+                    let mut p = json!({"type": "string"});
+                    if level == 0 {
+                        p["maxLength"] = json!(cap(l));
+                    }
+                    (i.clone(), p)
+                })
+                .collect();
+            Some(json!({
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "blocks",
+                    "strict": true,
+                    "schema": {
+                        "type": "object",
+                        "properties": props,
+                        "required": ids,
+                        "additionalProperties": false,
+                    },
+                },
+            }))
+        }
+        2 => Some(json!({"type": "json_object"})),
         _ => None,
     }
 }
 
-const PLAIN: u8 = 2;
+const PLAIN: u8 = 3;
+
+/// Longest translation accepted for a source line (chars): generous for English, short of a loop.
+fn cap(source: &str) -> usize {
+    4 * source.chars().count() + 40
+}
 
 /// At most 160 chars of `s`, for error messages.
 fn snip(s: &str) -> String {
@@ -257,58 +301,144 @@ fn snip(s: &str) -> String {
     out
 }
 
-fn item_text(v: &Value) -> String {
+fn item_text(v: &Value) -> Option<String> {
     match v {
-        Value::String(s) => s.clone(),
-        Value::Null => String::new(),
-        other => other.to_string(),
+        Value::String(s) => Some(s.trim().to_string()),
+        Value::Null => Some(String::new()),
+        Value::Object(o) => ["text", "translation", "en", "value"]
+            .iter()
+            .find_map(|k| o.get(*k))
+            .and_then(item_text),
+        Value::Number(_) | Value::Bool(_) => Some(v.to_string()),
+        Value::Array(_) => None,
     }
 }
 
-/// The array in a parsed value: the value itself, or the array field of a JSON-mode object.
-fn array_of(v: &Value) -> Option<&Vec<Value>> {
+/// Position of a reply key among the request ids, by number: "3", "03", "#3" and 3 all match "03".
+fn slot_of(key: &str, nums: &[usize]) -> Option<usize> {
+    let n: usize = key
+        .trim()
+        .trim_start_matches(['#', 'i', 'd', ' '])
+        .parse()
+        .ok()?;
+    nums.iter().position(|&x| x == n)
+}
+
+/// Answers keyed by request position, from one parsed JSON value.
+fn from_value(v: &Value, nums: &[usize], out: &mut BTreeMap<usize, String>) {
     match v {
-        Value::Array(a) => Some(a),
-        Value::Object(o) => o.values().find_map(Value::as_array),
-        _ => None,
+        Value::Object(o) => {
+            for k in ["blocks", "translations", "lines", "result"] {
+                if let Some(inner) = o.get(k).filter(|x| x.is_object() || x.is_array()) {
+                    from_value(inner, nums, out);
+                    return;
+                }
+            }
+            for (k, x) in o {
+                if let (Some(i), Some(t)) = (slot_of(k, nums), item_text(x)) {
+                    out.entry(i).or_insert(t);
+                }
+            }
+        }
+        Value::Array(a) => {
+            // [{id, text}] items map by id; a bare array of strings only when its length is exact
+            let keyed = a.iter().filter_map(|x| {
+                let id = x.get("id")?;
+                let id = id
+                    .as_str()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| id.to_string());
+                Some((slot_of(&id, nums)?, item_text(x)?))
+            });
+            let before = out.len();
+            for (i, t) in keyed {
+                out.entry(i).or_insert(t);
+            }
+            if out.len() == before && a.len() == nums.len() {
+                for (i, x) in a.iter().enumerate() {
+                    if let Some(t) = item_text(x) {
+                        out.entry(i).or_insert(t);
+                    }
+                }
+            }
+        }
+        _ => {}
     }
 }
 
-/// The first JSON array of `n` items in a model reply. Tolerates prose, code fences, tags such as
-/// `[json]` and a JSON-mode object around the array; `null` items become empty strings.
-fn parse_lines(content: &str, n: usize) -> Result<Vec<String>> {
-    let mut other_len = None;
-    for (i, _) in content
-        .char_indices()
-        .filter(|&(_, c)| c == '[' || c == '{')
-    {
-        let Some(Ok(v)) = serde_json::Deserializer::from_str(&content[i..])
+/// `"key": "value"` pairs anywhere in `s`: recovers a reply cut off mid-object (a looping model
+/// that hit `max_tokens`), keeping every complete pair before the cut.
+fn from_pairs(s: &str, nums: &[usize], out: &mut BTreeMap<usize, String>) {
+    for (p, _) in s.match_indices('"') {
+        let mut it = serde_json::Deserializer::from_str(&s[p..]).into_iter::<String>();
+        let Some(Ok(key)) = it.next() else { continue };
+        let rest = s[p + it.byte_offset()..].trim_start();
+        let Some(rest) = rest.strip_prefix(':') else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        if !rest.starts_with('"') {
+            continue;
+        }
+        if let (Some(i), Some(Ok(val))) = (
+            slot_of(&key, nums),
+            serde_json::Deserializer::from_str(rest)
+                .into_iter::<String>()
+                .next(),
+        ) {
+            out.entry(i).or_insert_with(|| val.trim().to_string());
+        }
+    }
+}
+
+/// `N. text` / `N) text` / `N: text` lines.
+fn from_numbered(s: &str, nums: &[usize], out: &mut BTreeMap<usize, String>) {
+    for line in s.lines() {
+        let l = line.trim().trim_start_matches(['-', '*', ' ']);
+        let d = l.len() - l.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        if d == 0 {
+            continue;
+        }
+        let rest = &l[d..];
+        let Some(text) = rest.strip_prefix(['.', ')', ':']) else {
+            continue;
+        };
+        if let Some(i) = slot_of(&l[..d], nums) {
+            out.entry(i)
+                .or_insert_with(|| text.trim().trim_matches('"').to_string());
+        }
+    }
+}
+
+/// Every answer in a model reply, keyed by request position. Tolerates prose, code fences,
+/// `[json]` tags, a wrapping object, `[{id, text}]`, zero-padding differences, a truncated
+/// object and numbered lines; ids the reply lacks are simply absent.
+fn parse_reply(content: &str, ids: &[String]) -> BTreeMap<usize, String> {
+    let nums: Vec<usize> = ids
+        .iter()
+        .map(|i| i.parse().unwrap_or(usize::MAX))
+        .collect();
+    // the JSON value with the most answers wins
+    let mut best = BTreeMap::new();
+    for (p, _) in content.match_indices(['{', '[']) {
+        let Some(Ok(v)) = serde_json::Deserializer::from_str(&content[p..])
             .into_iter::<Value>()
             .next()
         else {
             continue;
         };
-        if let Some(items) = array_of(&v) {
-            if items.len() == n {
-                return Ok(items.iter().map(item_text).collect());
-            }
-            other_len = Some(items.len());
+        let mut got = BTreeMap::new();
+        from_value(&v, &nums, &mut got);
+        if got.len() > best.len() {
+            best = got;
+        }
+        if best.len() == ids.len() {
+            return best;
         }
     }
-    match other_len {
-        Some(k) => bail!("{k} items for {n} lines: {}", snip(content)),
-        None => bail!("no JSON array: {}", snip(content)),
-    }
-}
-
-/// Lines from a chat completions response body.
-fn reply_lines(body: &str, n: usize) -> Result<Vec<String>> {
-    let data: Value = serde_json::from_str(body)
-        .with_context(|| format!("response is not JSON: {}", snip(body)))?;
-    let content = data["choices"][0]["message"]["content"]
-        .as_str()
-        .ok_or_else(|| anyhow::anyhow!("no message content: {}", snip(body)))?;
-    parse_lines(content, n)
+    from_pairs(content, &nums, &mut best);
+    from_numbered(content, &nums, &mut best);
+    best
 }
 
 impl OpenAiCompat {
@@ -341,15 +471,30 @@ impl OpenAiCompat {
             model: model.unwrap_or_else(|| "gemini-3.5-flash-lite".to_string()),
             agent,
             format: AtomicU8::new(0),
+            no_max_tokens: AtomicBool::new(false),
         }
     }
 
-    /// POST one chat request at the strictest `response_format` the endpoint accepts; a 400/422
-    /// rejection steps the format down for this and later requests.
-    fn request(&self, prompt: &Prompt) -> Result<String> {
+    /// POST one chat request for the blocks `ids` -> `lines` at the strictest format the endpoint
+    /// accepts; a 400/422 rejection steps the format down for this and later requests. Returns
+    /// the message content.
+    fn request(
+        &self,
+        task: Task,
+        ids: &[String],
+        lines: &[String],
+        context: &[String],
+        strict: bool,
+    ) -> Result<String> {
         let url = format!("{}/chat/completions", self.base_url);
         loop {
             let level = self.format.load(Ordering::Relaxed);
+            let shape = if level >= PLAIN {
+                Shape::Numbered
+            } else {
+                Shape::Json
+            };
+            let prompt = prompt::build(task, shape, ids, lines, context, strict)?;
             let mut payload = json!({
                 "model": self.model,
                 "messages": [
@@ -358,7 +503,13 @@ impl OpenAiCompat {
                 ],
                 "temperature": 0.2,
             });
-            if let Some(f) = response_format(level) {
+            let send_max = !self.no_max_tokens.load(Ordering::Relaxed);
+            if send_max {
+                // ~4 chars a token: room for every capped answer plus the JSON around it
+                let chars: usize = lines.iter().map(|l| cap(l) + 16).sum();
+                payload["max_tokens"] = json!(chars / 3 + 256);
+            }
+            if let Some(f) = response_format(level, ids, lines) {
                 payload["response_format"] = f;
             }
             let mut resp = self
@@ -375,12 +526,25 @@ impl OpenAiCompat {
             let status = resp.status().as_u16();
             let body = resp.body_mut().read_to_string().map_err(oe)?;
             match status {
-                200..=299 => return Ok(body),
+                200..=299 => {
+                    let data: Value = serde_json::from_str(&body)
+                        .with_context(|| format!("response is not JSON: {}", snip(&body)))?;
+                    let msg = &data["choices"][0]["message"];
+                    if msg.is_null() {
+                        bail!("no message in the response: {}", snip(&body));
+                    }
+                    return Ok(msg["content"].as_str().unwrap_or_default().to_string());
+                }
+                400 | 422 if send_max && body.contains("max_tokens") => {
+                    tracing::warn!(url = %url, status, "endpoint rejected max_tokens, not sending it");
+                    self.no_max_tokens.store(true, Ordering::Relaxed);
+                }
                 400 | 422 if level < PLAIN => {
                     tracing::warn!(
                         url = %url,
                         level,
                         status,
+                        reply = %snip(&body),
                         "endpoint rejected response_format, trying the next"
                     );
                     self.format.fetch_max(level + 1, Ordering::Relaxed);
@@ -390,43 +554,136 @@ impl OpenAiCompat {
         }
     }
 
-    /// Translations of `lines`; a reply that does not parse is requested once more.
-    fn chat(&self, prompt: &Prompt, lines: &[String]) -> Result<Vec<String>> {
-        match reply_lines(&self.request(prompt)?, lines.len()) {
-            Ok(v) => Ok(v),
-            Err(e) => {
-                tracing::warn!(error = %format!("{e:#}"), "unusable translator reply, retrying once");
-                reply_lines(&self.request(prompt)?, lines.len())
-            }
+    /// One request for the page positions `group`; answers fill the empty slots of `out`. A part
+    /// of the page carries the rest of the page as context.
+    #[allow(clippy::too_many_arguments)]
+    fn attempt(
+        &self,
+        task: Task,
+        lines: &[String],
+        ids: &[String],
+        group: &[usize],
+        context: &[String],
+        strict: bool,
+        out: &mut Outcome,
+    ) -> Result<()> {
+        out.calls += 1;
+        let gi: Vec<String> = group.iter().map(|&i| ids[i].clone()).collect();
+        let gl: Vec<String> = group.iter().map(|&i| lines[i].clone()).collect();
+        let ctx: Vec<String> = if group.len() == lines.len() {
+            context.to_vec()
+        } else {
+            context
+                .iter()
+                .cloned()
+                .chain(
+                    (0..lines.len())
+                        .filter(|i| !group.contains(i))
+                        .map(|i| lines[i].clone()),
+                )
+                .collect()
+        };
+        let content = self.request(task, &gi, &gl, &ctx, strict)?;
+        let got = parse_reply(&content, &gi);
+        if got.len() < gi.len() {
+            tracing::debug!(
+                got = got.len(),
+                want = gi.len(),
+                reply = %snip(&content),
+                "translator reply incomplete"
+            );
         }
+        for (k, t) in got {
+            out.lines[group[k]].get_or_insert(t);
+        }
+        Ok(())
     }
 
-    /// The `response_format` level negotiated so far: json_schema | json_object | plain.
+    /// Translate `lines` by id. A reply missing some ids is completed by: the missing lines again
+    /// with a stricter prompt, then halves of what is still missing, then single lines. Only the
+    /// first request's error fails the call; a failing fallback keeps what was answered.
+    pub fn translate(&self, task: Task, lines: &[String], context: &[String]) -> Result<Outcome> {
+        let n = lines.len();
+        let mut out = Outcome {
+            lines: vec![None; n],
+            ..Outcome::default()
+        };
+        if n == 0 {
+            return Ok(out);
+        }
+        let ids = prompt::ids(n);
+        let all: Vec<usize> = (0..n).collect();
+        self.attempt(task, lines, &ids, &all, context, false, &mut out)?;
+        out.first = n - out.missing();
+        if out.first < n {
+            tracing::warn!(
+                answered = out.first,
+                lines = n,
+                "translator reply incomplete, retrying the missing lines"
+            );
+        }
+        let missing = |o: &Outcome| (0..n).filter(|&i| o.lines[i].is_none()).collect::<Vec<_>>();
+        for round in 0..3 {
+            let m = missing(&out);
+            if m.is_empty() {
+                break;
+            }
+            let groups: Vec<Vec<usize>> = match round {
+                0 => vec![m],
+                1 if m.len() > 2 => {
+                    let h = m.len().div_ceil(2);
+                    vec![m[..h].to_vec(), m[h..].to_vec()]
+                }
+                1 => continue,
+                _ => m.into_iter().map(|i| vec![i]).collect(),
+            };
+            for g in groups {
+                if let Err(e) = self.attempt(task, lines, &ids, &g, context, true, &mut out) {
+                    tracing::warn!(error = %format!("{e:#}"), "translator fallback request failed");
+                    return Ok(out);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The `response_format` level negotiated so far.
     pub fn mode(&self) -> &'static str {
         match self.format.load(Ordering::Relaxed) {
             0 => "json_schema",
-            1 => "json_object",
-            _ => "plain",
+            1 => "json_schema (no length caps)",
+            2 => "json_object",
+            _ => "numbered lines",
         }
     }
 
-    pub fn translate_page(&self, lines: &[String]) -> Result<Vec<String>> {
-        self.chat(&page_prompt(lines)?, lines)
+    pub fn translate_page_ctx(
+        &self,
+        lines: &[String],
+        context: &[String],
+    ) -> Result<Vec<Option<String>>> {
+        Ok(self.translate(Task::Page, lines, context)?.lines)
     }
 
-    pub fn translate_page_ctx(&self, lines: &[String], context: &[String]) -> Result<Vec<String>> {
-        self.chat(&page_prompt_with_context(lines, context)?, lines)
-    }
-
-    pub fn translate_sfx(&self, lines: &[String]) -> Result<Vec<String>> {
-        self.chat(&sfx_prompt(lines)?, lines)
+    pub fn translate_sfx(&self, lines: &[String]) -> Result<Vec<Option<String>>> {
+        Ok(self.translate(Task::Sfx, lines, &[])?.lines)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+
+    fn ids(n: usize) -> Vec<String> {
+        prompt::ids(n)
+    }
+    fn got(content: &str, n: usize) -> Vec<Option<String>> {
+        let m = parse_reply(content, &ids(n));
+        (0..n).map(|i| m.get(&i).cloned()).collect()
+    }
+    fn s(x: &str) -> Option<String> {
+        Some(x.to_string())
+    }
 
     #[test]
     fn defaults_match_reference() {
@@ -441,45 +698,63 @@ mod tests {
     }
 
     #[test]
-    fn parser_finds_the_real_array() {
-        let ab = vec!["a".to_string(), "b".to_string()];
-        // T1: Gemini prefixed the array with a [json] tag
-        assert_eq!(parse_lines("[json]\n[\"a\", \"b\"]", 2).unwrap(), ab);
+    fn parser_maps_by_id() {
+        let ab = vec![s("a"), s("b")];
+        assert_eq!(got(r#"{"1": "a", "2": "b"}"#, 2), ab);
+        assert_eq!(got("Sure!\n```json\n{\"2\":\"b\",\"1\":\"a\"}\n```", 2), ab);
         assert_eq!(
-            parse_lines("Sure!\n```json\n[\"a\",\"b\"]\n```", 2).unwrap(),
+            got("[json]\n{\"blocks\": {\"1\": \"a\", \"2\": \"b\"}}", 2),
             ab
         );
-        assert_eq!(parse_lines("{\"lines\": [\"a\", \"b\"]}", 2).unwrap(), ab);
         assert_eq!(
-            parse_lines("[\"a\", null]", 2).unwrap(),
-            vec!["a".to_string(), String::new()]
+            got(r#"[{"id": 1, "text": "a"}, {"id": "2", "text": "b"}]"#, 2),
+            ab
         );
-        // an array of the wrong length is skipped for a later one of the right length
-        assert_eq!(parse_lines("[1] then [\"a\",\"b\"]", 2).unwrap(), ab);
+        // a model that drops the zero padding still maps
+        let g = got(r#"{"1": "a", "10": "j"}"#, 10);
+        assert_eq!((g[0].clone(), g[9].clone()), (s("a"), s("j")));
+        // a bare array maps by position only when its length is exact
+        assert_eq!(got(r#"["a", "b"]"#, 2), ab);
+        assert_eq!(got(r#"["a", "b", "c"]"#, 2), vec![None, None]);
+        // null = empty answer (an unreadable SFX), not a missing one
+        assert_eq!(got(r#"{"1": null, "2": "b"}"#, 2), vec![s(""), s("b")]);
     }
 
     #[test]
-    fn parser_rejects_broken_replies() {
-        // T1: corrupted opening bracket, no valid array
-        let e = parse_lines("[すす\n\"Can I look?\", \"x\"]", 2).unwrap_err();
-        assert!(e.to_string().contains("no JSON array"), "{e}");
-        let e = parse_lines("[\"a\"]", 2).unwrap_err();
-        assert!(e.to_string().contains("1 items for 2 lines"), "{e}");
-        assert!(reply_lines("<html>", 1).is_err());
+    fn parser_keeps_partial_answers() {
+        // the owner's log: an extra / missing / merged item no longer shifts the rest
         assert_eq!(
-            reply_lines(
-                &json!({"choices": [{"message": {"content": "[\"x\"]"}}]}).to_string(),
-                1
-            )
-            .unwrap(),
-            vec!["x".to_string()]
+            got(r#"{"1": "a", "3": "c", "4": "x"}"#, 3),
+            vec![s("a"), None, s("c")]
         );
+        // a looping model cut off by max_tokens keeps the complete pairs
+        assert_eq!(
+            got(r#"{"1": "Hey!", "2": "WOOOOOOOOOOOOOOOO"#, 3),
+            vec![s("Hey!"), None, None]
+        );
+        // numbered lines (endpoints without JSON mode)
+        assert_eq!(
+            got("Here you go:\n1. Morning!\n02) \"Walk home?\"\n3: Sure", 3),
+            vec![s("Morning!"), s("Walk home?"), s("Sure")]
+        );
+        assert_eq!(got("[すす\n\"Can I look?\"", 2), vec![None, None]);
     }
 
     #[test]
-    fn response_format_steps_down_to_plain() {
-        assert_eq!(response_format(0).unwrap()["type"], "json_schema");
-        assert_eq!(response_format(1).unwrap()["type"], "json_object");
-        assert!(response_format(PLAIN).is_none());
+    fn schema_is_exact_and_steps_down() {
+        let (i, l) = (ids(2), vec!["おはよう".to_string(), "x".to_string()]);
+        let f = response_format(0, &i, &l).unwrap();
+        let sch = &f["json_schema"]["schema"];
+        assert_eq!(sch["required"], json!(["1", "2"]));
+        assert_eq!(sch["additionalProperties"], json!(false));
+        assert_eq!(sch["properties"]["1"]["maxLength"], json!(56));
+        let f = response_format(1, &i, &l).unwrap();
+        assert!(
+            f["json_schema"]["schema"]["properties"]["1"]
+                .get("maxLength")
+                .is_none()
+        );
+        assert_eq!(response_format(2, &i, &l).unwrap()["type"], "json_object");
+        assert!(response_format(PLAIN, &i, &l).is_none());
     }
 }

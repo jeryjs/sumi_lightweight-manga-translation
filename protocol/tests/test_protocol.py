@@ -396,6 +396,25 @@ class InjectionAndFetch(unittest.TestCase):
             _, st, _ = m.json("GET", f"/jobs/{c['id']}?wait=10")
             self.assertEqual((st["state"], st["error"]["code"], st["error"]["stage"]), ("failed", "internal", "ocr"))
 
+    def test_partial_page_is_not_reused(self):
+        # T3: a page whose translation partly failed is done (the client may show it) but marked
+        # partial, and the next request for it runs again instead of returning the cached result
+        with MockProc("--delay", "0.02", "--partial") as m:
+            d = m.upload(real_page(0, "partial"))
+            body = {"image": {"sha256": d}}
+            _, c, _ = m.json("POST", "/jobs", body)
+            for _ in range(5):
+                _, st, _ = m.json("GET", f"/jobs/{c['id']}?wait=60")
+                if st["state"] in mock_server.TERMINAL:
+                    break
+            assert_valid(self, st, "job_state")
+            self.assertEqual((st["state"], st.get("partial")), ("done", True))
+            s2, c2, _ = m.json("POST", "/jobs", body)
+            assert_valid(self, c2, "job_create_response")
+            self.assertEqual(s2, 200)
+            self.assertIn(c2["state"], ("queued", "running"))
+            self.assertIsNone(c2["result"])
+
     def test_server_fetch_returns_before_fetch(self):
         _Src.delay = 0.6
         try:

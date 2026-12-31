@@ -119,6 +119,9 @@ pub struct PageResult {
     pub source_lines: Vec<String>,
     pub patches: u32,
     pub inpaint_model: &'static str,
+    /// dialogue lines the translator gave no usable reply for (left untranslated): a page with
+    /// any is not a good result and must not be cached as one (T3)
+    pub untranslated: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -248,9 +251,15 @@ pub trait Inpaint {
 pub trait Translate {
     /// Dialogue lines of one page in reading order, with depth-1 previous-page source context.
     /// `lang` is the page language (D39: `ja`, `zh`, …; "" = undecided), which routes the call.
-    fn page(&mut self, lang: &str, lines: &[String], previous: &[String]) -> Result<Vec<String>>;
+    /// `None` = that line got no usable translation (left untranslated, page marked).
+    fn page(
+        &mut self,
+        lang: &str,
+        lines: &[String],
+        previous: &[String],
+    ) -> Result<Vec<Option<String>>>;
     /// SFX lines; None = backend has no SFX path (the lexicon is used instead).
-    fn sfx(&mut self, lang: &str, lines: &[String]) -> Option<Result<Vec<String>>>;
+    fn sfx(&mut self, lang: &str, lines: &[String]) -> Option<Result<Vec<Option<String>>>>;
 }
 
 /// Language code of a decided page script, for translator routing ("" = undecided).
@@ -547,7 +556,8 @@ pub fn group_bubbles(blocks: Vec<Block>, bubbles: &[Vec<usize>]) -> Vec<Block> {
     out
 }
 
-/// Dialogue + SFX translations as (block index, text); runs on the translate thread.
+/// Dialogue + SFX translations as (block index, text, romaji fallback), and the number of
+/// dialogue lines left untranslated by a failed reply; runs on the translate thread.
 fn translate_blocks(
     tr: &mut (dyn Translate + Send),
     lang: &str,
@@ -556,22 +566,35 @@ fn translate_blocks(
     previous: &[String],
     sfx: &[usize],
     sfx_lines: &[String],
-) -> Vec<(usize, String, bool)> {
+) -> (Vec<(usize, String, bool)>, usize) {
     let mut out = Vec::new();
+    let mut untranslated = 0;
     if !dialogue.is_empty() {
         // a failed reply leaves the dialogue untranslated (original pixels); the page completes
         match tr.page(lang, lines, previous) {
-            Ok(r) => out.extend(
-                dialogue
-                    .iter()
-                    .zip(r)
-                    .map(|(&i, e)| (i, e.trim().to_string(), false)),
-            ),
-            Err(e) => tracing::warn!(
-                stage = "translate",
-                error = %format!("{e:#}"),
-                "dialogue translation failed, left untranslated"
-            ),
+            Ok(r) => {
+                for (&i, e) in dialogue.iter().zip(r) {
+                    match e {
+                        Some(e) => out.push((i, e.trim().to_string(), false)),
+                        None => untranslated += 1,
+                    }
+                }
+                if untranslated > 0 {
+                    tracing::warn!(
+                        stage = "translate",
+                        lines = untranslated,
+                        "translator gave no usable reply for some lines, left untranslated"
+                    );
+                }
+            }
+            Err(e) => {
+                untranslated = dialogue.len();
+                tracing::warn!(
+                    stage = "translate",
+                    error = %format!("{e:#}"),
+                    "dialogue translation failed, left untranslated"
+                )
+            }
         }
     }
     if !sfx.is_empty() {
@@ -586,7 +609,7 @@ fn translate_blocks(
         for (k, &i) in sfx.iter().enumerate() {
             let mut t = llm
                 .as_ref()
-                .and_then(|v| v.get(k))
+                .and_then(|v| v.get(k).cloned().flatten())
                 .map(|s| s.trim().to_string())
                 .unwrap_or_default();
             let mut fallback = false;
@@ -603,7 +626,7 @@ fn translate_blocks(
             out.push((i, t, fallback));
         }
     }
-    out
+    (out, untranslated)
 }
 
 /// Layout input prepared ahead of the detector, with the time the preparation took (ms).
@@ -621,6 +644,7 @@ pub struct Mid {
     inpainted: Option<(RgbImage, Vec<Hole>)>,
     inpaint_model: &'static str,
     t_all: Instant,
+    untranslated: usize,
 }
 
 impl Engine {
@@ -742,6 +766,7 @@ impl Engine {
             .collect();
         let do_inp = do_tr && opts.has(Stage::Inpaint) && !cand.is_empty();
         let mut inpainted = None;
+        let mut untranslated = 0;
         cancel.check()?;
         if do_tr {
             self.enter(Stage::Translate, emit);
@@ -776,7 +801,9 @@ impl Engine {
                 });
                 (h.join(), ires)
             });
-            let (tr_res, tr_ms) = tres.map_err(|_| anyhow::anyhow!("translate thread panicked"))?;
+            let ((tr_res, missed), tr_ms) =
+                tres.map_err(|_| anyhow::anyhow!("translate thread panicked"))?;
+            untranslated = missed;
             timings.insert("translate", tr_ms);
             for (i, t, fb) in tr_res {
                 blocks[i].sfx_fallback = fb;
@@ -798,6 +825,7 @@ impl Engine {
             inpainted,
             inpaint_model: self.inpaint.model(),
             t_all,
+            untranslated,
         })
     }
 }
@@ -841,6 +869,7 @@ impl Finisher {
             inpainted,
             inpaint_model,
             t_all,
+            untranslated,
         } = mid;
         let t_post = Instant::now();
         let mut seq = 0u32;
@@ -990,6 +1019,7 @@ impl Finisher {
             source_lines,
             patches: seq,
             inpaint_model,
+            untranslated,
         })));
         Ok(())
     }

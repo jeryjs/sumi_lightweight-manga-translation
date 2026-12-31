@@ -72,6 +72,9 @@ pub struct Job {
     feed: broadcast::Sender<JobEvent>,
     created: Instant,
     timings_ms: BTreeMap<String, f64>,
+    /// dialogue lines of the finished run left untranslated (translator failure): such a
+    /// `done` job is `partial` and is never reused as a cached result (T3)
+    untranslated: usize,
 }
 
 #[derive(Default)]
@@ -218,6 +221,7 @@ impl State {
                 blocks: j.blocks.len(),
                 patches: j.patches.len(),
                 timings_ms: j.timings_ms.clone(),
+                untranslated: j.untranslated,
                 error: j
                     .error
                     .as_ref()
@@ -467,6 +471,7 @@ impl Job {
             feed: feed.clone(),
             created: Instant::now(),
             timings_ms: BTreeMap::new(),
+            untranslated: 0,
         }
     }
 
@@ -525,6 +530,7 @@ fn kind_of(j: &Job, name: &str, data: &Value) -> Option<Kind> {
         "patch" => Kind::Patch,
         "done" => Kind::Done {
             timings_ms: j.timings_ms.clone(),
+            untranslated: j.untranslated,
         },
         "failed" if j.state == "cancelled" => Kind::Cancelled,
         "failed" => {
@@ -560,6 +566,9 @@ fn view_json(j: &Job) -> Value {
     if let Some(cu) = &j.context_used {
         v["context_used"] = json!(cu);
     }
+    if partial(j) {
+        v["partial"] = json!(true);
+    }
     v
 }
 
@@ -576,7 +585,7 @@ fn snapshot_value(j: &Job) -> Value {
 
 fn terminal_event(j: &Job) -> Option<(&'static str, Value)> {
     match j.state {
-        "done" => Some(("done", json!({"result": j.result}))),
+        "done" => Some(("done", done_data(j))),
         "failed" | "cancelled" => Some(("failed", json!({"error": j.error}))),
         _ => None,
     }
@@ -702,6 +711,21 @@ fn reset_stream(j: &mut Job, request_id: &str) {
     j.request_id = request_id.to_string();
     j.ocr_done = false;
     j.translate_done = false;
+    j.untranslated = 0;
+}
+
+/// A finished job whose result must not be served as a good cached page (T3).
+fn partial(j: &Job) -> bool {
+    j.state == "done" && j.untranslated > 0
+}
+
+/// `done` event data; `partial` only when set, so older clients see the same event.
+fn done_data(j: &Job) -> Value {
+    let mut v = json!({"result": j.result});
+    if partial(j) {
+        v["partial"] = json!(true);
+    }
+    v
 }
 
 // ---------------------------------------------------------------- cross-page context
@@ -1002,7 +1026,8 @@ fn post_job(
         }
         let state = db.jobs[id].state;
         let in_pending = pending_contains(db, id);
-        if state == "failed" || state == "cancelled" || (force && state == "done") {
+        let partial = partial(&db.jobs[id]);
+        if state == "failed" || state == "cancelled" || ((force || partial) && state == "done") {
             admit(st, db)?;
             start_rerun(st, db, id, request_id, Some(1), 0, submit);
             {
@@ -1486,7 +1511,10 @@ pub(crate) fn complete_fetch(
                 }
                 let t_state = db.jobs[&target_id].state;
                 let in_pending = pending_contains(&db, &target_id);
-                if t_state == "failed" || t_state == "cancelled" || (fj_force && t_state == "done")
+                let t_partial = partial(&db.jobs[&target_id]);
+                if t_state == "failed"
+                    || t_state == "cancelled"
+                    || ((fj_force || t_partial) && t_state == "done")
                 {
                     start_rerun(
                         st,
@@ -1888,7 +1916,14 @@ fn bridge(st: Arc<State>, id: String, token: u64, rx: std::sync::mpsc::Receiver<
                         j.result = Some(sha.clone());
                         j.error = None;
                         j.queue_position = None;
-                        emit(j, "done", json!({"result": sha}));
+                        j.untranslated =
+                            if st.hooks.partial && j.opts.stages.iter().any(|x| x == "translate") {
+                                pr.untranslated.max(1)
+                            } else {
+                                pr.untranslated
+                            };
+                        let data = done_data(j);
+                        emit(j, "done", data);
                         pins.append(&mut j.pins);
                         db.pending.retain(|x| x != &id);
                         requeue(&mut db);

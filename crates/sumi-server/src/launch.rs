@@ -111,6 +111,7 @@ Options:
     --fail-stage STAGE       jobs fail when they reach STAGE
     --fail-code CODE         error code for --fail-stage (default internal)
     --hold-stage STAGE       the first job reaching STAGE holds the GPU until restarted/cancelled
+    --partial                translate jobs finish as partial (a line left untranslated)
   --help                   show this help
 
 Bind address: host and port each come from --host / --port, else env HOST / PORT,
@@ -395,6 +396,10 @@ pub fn prepare(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Op
                 } else {
                     hooks.hold_stage = Some(s)
                 }
+            }
+            "--partial" => {
+                hook_flags.push(a.clone());
+                hooks.partial = true
             }
             "--fail-code" => {
                 hook_flags.push(a.clone());

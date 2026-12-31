@@ -1,102 +1,195 @@
 //! Page-dialogue and SFX translation prompts (no HTTP).
 //!
-//! The user message is the JSON array of input lines; the CLI's OpenAI-compatible backend
-//! sends `[system, user]` chat messages built from [`Prompt`].
+//! Lines go out keyed by id (T3): the model copies each id back next to its translation, so an
+//! extra, missing or merged item maps by id instead of shifting every later line. Weak local
+//! models count badly but copy well. Ids are zero-padded to one width, so they sort in reading
+//! order as JSON object keys. [`Shape::Numbered`] is the same request as `N. text` lines, for
+//! endpoints without any JSON mode.
 
-/// System prompt for translating one page's dialogue blocks, in reading order, into English.
-pub const PAGE_SYSTEM_PROMPT: &str = "\
+use serde_json::{Map, Value, json};
+
+/// What the lines are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Task {
+    /// dialogue / captions of one page, in reading order
+    Page,
+    /// sound effects, lettered in ALL CAPS
+    Sfx,
+}
+
+/// How the reply is asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    /// a JSON object keyed by id
+    Json,
+    /// one `N. text` line per block
+    Numbered,
+}
+
+const PAGE_ROLE: &str = "\
 You are a professional manga translator (Japanese or Chinese to English). \
-You get every dialogue block of ONE manga page in reading order, as a JSON array of strings. \
-Translate each block into natural, idiomatic English that keeps the speaker's voice, register and humor. \
-Keep the same array length and order. Reply with ONLY a JSON array of strings, no commentary.";
+Each block is one dialogue block of a manga page, in reading order. \
+Translate every block separately into natural, idiomatic English that keeps the speaker's voice, \
+register and humor. Never merge or split blocks.";
 
-/// System prompt for translating SFX/onomatopoeia into short ALL-CAPS English lettering.
-pub const SFX_SYSTEM_PROMPT: &str = "\
-You are a professional manga letterer. Input: a JSON array of Japanese or Chinese manga sound \
-effects / onomatopoeia (possibly slightly garbled OCR). Translate each into the short, \
-punchy English sound effect a scanlation would letter, in ALL CAPS \
-(e.g. ドキッ -> THUMP!, ビクッ -> FLINCH!, はぁ -> SIGH..., ザワザワ -> MURMUR, \
-ぴゅーん -> WHOOSH, スクラップ -> SCRAP). Keep the same array length and order. \
-If an item is not readable as a sound effect, return an empty string for it. \
-Reply with ONLY a JSON array of strings, no commentary.";
+const SFX_ROLE: &str = "\
+You are a professional manga letterer. Each block is a Japanese or Chinese manga sound effect / \
+onomatopoeia (possibly slightly garbled OCR). Translate each into the short, punchy English sound \
+effect a scanlation would letter, in ALL CAPS (e.g. ドキッ -> THUMP!, ビクッ -> FLINCH!, \
+はぁ -> SIGH..., ザワザワ -> MURMUR, ぴゅーん -> WHOOSH, スクラップ -> SCRAP). \
+If a block is not readable as a sound effect, give an empty string for it.";
 
-/// System prompt for one page with the previous page's source text as context (D19 depth 1).
-pub const PAGE_CONTEXT_SYSTEM_PROMPT: &str = "\
-You are a professional manga translator (Japanese or Chinese to English). \
-You get a JSON object: \"previous_page\" holds the source text of the page before, for context only; \
-\"page\" holds every dialogue block of the CURRENT page in reading order. \
-Translate each \"page\" block into natural, idiomatic English that keeps the speaker's voice, register and humor, \
-using the previous page only to resolve names, referents and tone. Do not translate the previous page. \
-Reply with ONLY a JSON array of strings with the same length and order as \"page\", no commentary.";
+const CONTEXT_NOTE: &str = " The context lines are nearby source text, only to resolve names, \
+referents and tone: do not translate them.";
 
-/// A system + user chat prompt. `user` is the JSON array of input lines.
+const JSON_REPLY: &str = " Reply with ONLY a JSON object: the same ids as keys, each block's \
+English text as the value. No commentary.";
+
+const NUMBERED_REPLY: &str = " Reply with ONLY the translations, one line per block, each line \
+starting with the block's number, like `07. text`. No commentary.";
+
+/// A system + user chat prompt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prompt {
-    pub system: &'static str,
+    pub system: String,
     pub user: String,
 }
 
-fn build(system: &'static str, lines: &[String]) -> Result<Prompt, serde_json::Error> {
-    Ok(Prompt {
-        system,
-        user: serde_json::to_string(lines)?,
-    })
+/// Ids of a page with `n` blocks: "1".."9", or "01".."12" (one width, so they sort).
+pub fn ids(n: usize) -> Vec<String> {
+    let w = n.to_string().len();
+    (1..=n).map(|i| format!("{i:0w$}")).collect()
 }
 
-/// Build the page-dialogue prompt for `lines`.
-pub fn page_prompt(lines: &[String]) -> Result<Prompt, serde_json::Error> {
-    build(PAGE_SYSTEM_PROMPT, lines)
-}
-
-/// Page prompt with the previous page's source lines as context. With no context this is
-/// exactly [`page_prompt`].
-pub fn page_prompt_with_context(
+/// The request for the blocks `ids[k]` -> `lines[k]` (a whole page or a part of it). `context`
+/// is source text for reference only (the previous page, or the rest of this page on a retry).
+/// `strict` adds the exact id list and count, for a retry after a reply that did not match.
+pub fn build(
+    task: Task,
+    shape: Shape,
+    ids: &[String],
     lines: &[String],
-    previous: &[String],
+    context: &[String],
+    strict: bool,
 ) -> Result<Prompt, serde_json::Error> {
-    if previous.is_empty() {
-        return page_prompt(lines);
+    let mut system = String::from(match task {
+        Task::Page => PAGE_ROLE,
+        Task::Sfx => SFX_ROLE,
+    });
+    if !context.is_empty() {
+        system.push_str(CONTEXT_NOTE);
     }
-    Ok(Prompt {
-        system: PAGE_CONTEXT_SYSTEM_PROMPT,
-        user: serde_json::to_string(
-            &serde_json::json!({ "previous_page": previous, "page": lines }),
-        )?,
-    })
+    system.push_str(match shape {
+        Shape::Json => JSON_REPLY,
+        Shape::Numbered => NUMBERED_REPLY,
+    });
+    if strict {
+        system.push_str(&format!(
+            " There are exactly {} blocks, ids {}. Answer every id exactly once.",
+            ids.len(),
+            ids.join(", ")
+        ));
+    }
+    let user = match shape {
+        Shape::Json => {
+            let blocks: Map<String, Value> = ids
+                .iter()
+                .zip(lines)
+                .map(|(i, l)| (i.clone(), Value::String(l.clone())))
+                .collect();
+            let v = if context.is_empty() {
+                json!({ "blocks": blocks })
+            } else {
+                json!({ "context": context, "blocks": blocks })
+            };
+            serde_json::to_string(&v)?
+        }
+        Shape::Numbered => {
+            let mut u = String::new();
+            if !context.is_empty() {
+                u.push_str("Context (do not translate):\n");
+                for c in context {
+                    u.push_str(&format!("- {}\n", one_line(c)));
+                }
+                u.push_str("\nBlocks:\n");
+            }
+            for (i, l) in ids.iter().zip(lines) {
+                u.push_str(&format!("{i}. {}\n", one_line(l)));
+            }
+            u
+        }
+    };
+    Ok(Prompt { system, user })
 }
 
-/// Build the SFX prompt for `lines`.
-pub fn sfx_prompt(lines: &[String]) -> Result<Prompt, serde_json::Error> {
-    build(SFX_SYSTEM_PROMPT, lines)
+/// A source line on one line (OCR text may hold line breaks).
+fn one_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn user_message_is_json_array() {
-        let lines = vec!["おはよう".to_string(), "a \"quote\"".to_string()];
-        let p = page_prompt(&lines).unwrap();
-        assert_eq!(p.system, PAGE_SYSTEM_PROMPT);
-        assert_eq!(p.user, r#"["おはよう","a \"quote\""]"#);
-        let s = sfx_prompt(&["ドキッ".to_string()]).unwrap();
-        assert_eq!(s.system, SFX_SYSTEM_PROMPT);
-        assert_eq!(s.user, r#"["ドキッ"]"#);
+    fn v(s: &[&str]) -> Vec<String> {
+        s.iter().map(|x| x.to_string()).collect()
     }
 
     #[test]
-    fn context_prompt_falls_back_and_wraps() {
-        let lines = vec!["おはよう".to_string()];
-        assert_eq!(
-            page_prompt_with_context(&lines, &[]).unwrap(),
-            page_prompt(&lines).unwrap()
-        );
-        let p = page_prompt_with_context(&lines, &["よつば".to_string()]).unwrap();
-        assert_eq!(p.system, PAGE_CONTEXT_SYSTEM_PROMPT);
+    fn ids_sort_in_reading_order() {
+        assert_eq!(ids(3), v(&["1", "2", "3"]));
+        let i = ids(12);
+        assert_eq!((i[0].as_str(), i[11].as_str()), ("01", "12"));
+        let mut s = i.clone();
+        s.sort();
+        assert_eq!(s, i);
+    }
+
+    #[test]
+    fn json_user_message_is_keyed_by_id() {
+        let p = build(
+            Task::Page,
+            Shape::Json,
+            &ids(2),
+            &v(&["おはよう", "a \"quote\""]),
+            &[],
+            false,
+        )
+        .unwrap();
+        assert_eq!(p.user, r#"{"blocks":{"1":"おはよう","2":"a \"quote\""}}"#);
+        assert!(!p.system.contains("context lines"));
+        let p = build(
+            Task::Page,
+            Shape::Json,
+            &ids(1),
+            &v(&["おはよう"]),
+            &v(&["よつば"]),
+            true,
+        )
+        .unwrap();
         assert_eq!(
             p.user,
-            r#"{"page":["おはよう"],"previous_page":["よつば"]}"#
+            r#"{"blocks":{"1":"おはよう"},"context":["よつば"]}"#
         );
+        assert!(p.system.contains("context lines"));
+        assert!(p.system.contains("exactly 1 blocks, ids 1."));
+    }
+
+    #[test]
+    fn numbered_user_message() {
+        let p = build(
+            Task::Sfx,
+            Shape::Numbered,
+            &v(&["03", "11"]),
+            &v(&["ドキッ", "ざわ\nざわ"]),
+            &v(&["前"]),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            p.user,
+            "Context (do not translate):\n- 前\n\nBlocks:\n03. ドキッ\n11. ざわ ざわ\n"
+        );
+        assert!(p.system.contains("ALL CAPS") && p.system.contains("`07. text`"));
     }
 }

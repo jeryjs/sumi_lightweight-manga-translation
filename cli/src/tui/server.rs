@@ -277,9 +277,17 @@ fn describe(k: &Kind) -> String {
         Kind::Stage { stage } => format!("stage {stage}"),
         Kind::Blocks { n } => format!("{n} blocks"),
         Kind::Patch => "patch".into(),
-        Kind::Done { timings_ms } => format!(
-            "done in {:.0} ms",
-            timings_ms.get("total").copied().unwrap_or(0.0)
+        Kind::Done {
+            timings_ms,
+            untranslated,
+        } => format!(
+            "done in {:.0} ms{}",
+            timings_ms.get("total").copied().unwrap_or(0.0),
+            if *untranslated > 0 {
+                format!(" · partial: {untranslated} lines untranslated (not cached)")
+            } else {
+                String::new()
+            }
         ),
         Kind::Failed {
             code,
@@ -405,7 +413,7 @@ impl Requests {
             }
             Kind::Blocks { n } => r.blocks = n,
             Kind::Patch => r.patches += 1,
-            Kind::Done { timings_ms } => {
+            Kind::Done { timings_ms, .. } => {
                 r.state = "done";
                 r.timings_ms = timings_ms;
                 r.ended = Some(ev.at);
@@ -471,7 +479,13 @@ mod tests {
         q.apply(ev("img123456789abc", Kind::Patch));
         let mut t = BTreeMap::new();
         t.insert("total".to_string(), 812.0);
-        q.apply(ev("img123456789abc", Kind::Done { timings_ms: t }));
+        q.apply(ev(
+            "img123456789abc",
+            Kind::Done {
+                timings_ms: t,
+                untranslated: 0,
+            },
+        ));
         assert_eq!(q.rows.len(), 1);
         let r = &q.rows[0];
         assert_eq!(r.id, "img123456789abc");
@@ -527,6 +541,7 @@ mod tests {
             blocks: 0,
             patches: 0,
             timings_ms: BTreeMap::new(),
+            untranslated: 0,
             error: Some(("internal".into(), "boom".into())),
         }]);
         assert_eq!(q.rows[0].events.len(), 2, "history kept across a resync");
