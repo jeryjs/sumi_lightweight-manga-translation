@@ -393,6 +393,51 @@ impl Translate {
         // a blank row between groups; only very short panes (80x24 stacked) drop it
         let gap = u16::from(inner.height >= 16 || super::super::widgets::room() > 0);
 
+        // model selection error and warnings first: at 80x24 the Models rows sit below the fold
+        let mut warned = false;
+        if let Some(e) = &st.model_err
+            && let Some(rr) = fl.next(1)
+        {
+            label(f, rr, "Models", xv);
+            warned = true;
+            let vr = Rect::new(rr.x + xv + 1, rr.y, tw, 1);
+            line(
+                f,
+                vr,
+                Line::styled(
+                    clip(&format!("✕ selection invalid: {e}"), usize::from(tw)),
+                    t::accent(),
+                ),
+            );
+            self.ui.hit(vr, A::Stage(usize::MAX - 1));
+            self.ui.tip(
+                A::Stage(usize::MAX - 1),
+                format!("{e} · click: Choose models"),
+            );
+        }
+        for (i, w) in st.model_warn.iter().enumerate() {
+            let Some(rr) = fl.next(1) else { continue };
+            if !warned {
+                label(f, rr, "Models", xv);
+                warned = true;
+            }
+            let a = A::Stage(usize::MAX - 2 - i);
+            let vr = Rect::new(rr.x + xv + 1, rr.y, tw, 1);
+            line(
+                f,
+                vr,
+                Line::styled(
+                    clip(&format!("⚠ {w}"), usize::from(tw)),
+                    Style::default().fg(t::warn()),
+                ),
+            );
+            self.ui.hit(vr, a);
+            self.ui.tip(a, format!("{w} · click: Choose models"));
+        }
+        if warned {
+            fl.gap(gap);
+        }
+
         // Device: a segmented choice, the detected GPU under it
         let dev: Vec<_> = DEVICES
             .iter()
@@ -519,11 +564,13 @@ impl Translate {
             .iter()
             .filter(|m| !m.present && m.need == Need::Required)
             .count();
+        let mut labelled = false;
         for (k, m) in used.iter().enumerate() {
             let a = A::Stage(k);
             let Some(rr) = fl.next(1) else { continue };
-            if k == 0 {
+            if !labelled {
                 label(f, rr, "Models", xv);
+                labelled = true;
             }
             let (mark, ms) = match (m.present, m.need) {
                 (true, _) => ("✓", Style::default().fg(t::ok())),
@@ -555,42 +602,6 @@ impl Translate {
                     "{} · {} · click: Choose models",
                     m.model.id, m.model.description
                 ),
-            );
-        }
-        for (i, w) in st.model_warn.iter().enumerate() {
-            let Some(rr) = fl.next(1) else { continue };
-            let a = A::Stage(usize::MAX - 2 - i);
-            let vr = Rect::new(rr.x + xv + 1, rr.y, tw, 1);
-            line(
-                f,
-                vr,
-                Line::styled(
-                    clip(&format!("⚠ {w}"), usize::from(tw)),
-                    Style::default().fg(t::warn()),
-                ),
-            );
-            self.ui.hit(vr, a);
-            self.ui.tip(a, format!("{w} · click: Choose models"));
-        }
-        if let Some(e) = &st.model_err
-            && let Some(rr) = fl.next(1)
-        {
-            if used.is_empty() {
-                label(f, rr, "Models", xv);
-            }
-            let vr = Rect::new(rr.x + xv + 1, rr.y, tw, 1);
-            line(
-                f,
-                vr,
-                Line::styled(
-                    clip(&format!("✕ selection invalid: {e}"), usize::from(tw)),
-                    t::accent(),
-                ),
-            );
-            self.ui.hit(vr, A::Stage(usize::MAX - 1));
-            self.ui.tip(
-                A::Stage(usize::MAX - 1),
-                format!("{e} · click: Choose models"),
             );
         }
         if st.ort.is_none()
