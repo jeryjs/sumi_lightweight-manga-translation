@@ -35,6 +35,11 @@ A rewrite: sumi now runs on its own engine built around Koharu's models, and add
   dialogs that scroll and close on Esc or a click outside, and the mouse wheel scrolls whatever is under the pointer.
 - Real text fields (cursor, selection, paste, `Ctrl+V`); API keys show as `•••••••• set`, `Ctrl+R` reveals them.
 - Settings screen inside the TUI (`,` or the gear button); `sumi config` opens the same screen.
+- Logs tab: every log line live, filter by level, module and request, search, copy. Changing the level filter changes
+  the running log level.
+- Serving from the TUI: "Serve API" now runs the server inside sumi and shows its address and token with copy buttons.
+  While it runs, a Requests tab lists every request live; open one to see its stages, timings and log lines. Your own
+  batches wait behind phone requests.
 - Log levels: `[log] level` in `sumi.toml` (error, warn, info, debug, trace, or per module), `-q` / `-v` / `-vv`, and
   `SUMI_LOG` / `RUST_LOG`. Logs always go to `data/logs/sumi.log` (rotated, 2 x 10 MB).
 
