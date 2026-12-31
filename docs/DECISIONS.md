@@ -289,6 +289,11 @@ Format: decision – why – rejected alternatives. All dated 2026-12-28 unless 
 - "Sumi" appears only in code that exists specifically to talk to a Sumi server (backend client, protocol models, job client).
 - Exception kept: the // Sumi --> upstream edit markers. No aliases or migration (unshipped). Implemented as P9b.
 
+**D36 amended (owner, 2026-12-31):** the Sumi brand may appear in user-visible places as the backend's identity:
+the Settings -> Connections tile (logo + name) and the translation notification small icon (Tachi 3a8ec83500), and
+the Sumi repo README/app icon (8b1efee). Everything else stays neutral as before: pref keys, folders, channel IDs,
+and reader/settings strings say "translation". Code markers stay `// Sumi -->`.
+
 ## D35 One executable: sumi serve (owner, 2026-12-30)
 - sumi.exe is the only release executable. `sumi serve` runs the protocol v1 server via the sumi-server library.
 - The standalone sumi-server binary and the CLI's old server.rs (127.0.0.1:7878, no auth) are deleted, no shims.
