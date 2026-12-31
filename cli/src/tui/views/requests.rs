@@ -8,7 +8,7 @@ use std::time::Instant;
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
@@ -101,8 +101,62 @@ impl Requests {
         Some(Effect::Redraw)
     }
 
+    /// The pairing QR to draw (D45): only while the token is revealed (it holds the token), never
+    /// with a hidden token, and only when it fits beside the header text.
+    fn qr<'a>(&self, area: Rect, st: &'a State) -> Option<&'a str> {
+        let s = st.server.as_ref()?;
+        let qr = s.pairing.as_ref()?.qr.as_deref()?;
+        let w = qr.lines().next().map_or(0, |l| l.chars().count()) as u16;
+        let h = qr.lines().count() as u16;
+        (self.reveal && s.show_token && area.width >= w + 64 && area.height >= h + 8).then_some(qr)
+    }
+
+    fn header_height(&self, area: Rect, st: &State) -> u16 {
+        self.qr(area, st)
+            .map_or(3, |q| (q.lines().count() as u16).max(3))
+    }
+
     fn draw_header(&mut self, f: &mut Frame, r: Rect, st: &State) {
         let Some(s) = &st.server else { return };
+        if let Some(qr) = self.qr(r, st) {
+            let w = qr.lines().next().map_or(0, |l| l.chars().count()) as u16;
+            let lines: Vec<Line> = qr
+                .lines()
+                .map(|l| {
+                    Line::styled(
+                        l.to_string(),
+                        Style::default().fg(Color::White).bg(Color::Black),
+                    )
+                })
+                .collect();
+            let h = lines.len() as u16;
+            f.render_widget(
+                Paragraph::new(lines),
+                Rect::new(r.right().saturating_sub(w + 1), r.y, w, h.min(r.height)),
+            );
+        }
+        if let Some(p) = &s.pairing {
+            let hint = match (&p.png, s.show_token && self.reveal, p.lan) {
+                (_, _, false) => {
+                    "no LAN address found: a phone cannot reach this server".to_string()
+                }
+                (Ok(png), true, _) => format!(
+                    "pair: scan the QR from the phone's translation settings; not legible? open {}",
+                    png.display()
+                ),
+                (Ok(png), false, _) => format!(
+                    "pair a phone: Reveal shows the QR, or open {}",
+                    png.display()
+                ),
+                (Err(e), _, _) => format!("pairing QR unavailable: {e}"),
+            };
+            let w = r.width.saturating_sub(2);
+            line(
+                f,
+                Rect::new(r.x + 1, r.y + 2, w, 1),
+                Line::styled(clip(&hint, w as usize), t::muted()),
+            );
+        }
         let token = if self.reveal {
             s.token.clone()
         } else {
@@ -311,7 +365,7 @@ impl Layer for Requests {
     fn draw(&mut self, f: &mut Frame, area: Rect, st: &State) {
         self.ui.begin();
         let [head, list, foot] = Layout::vertical([
-            Constraint::Length(3),
+            Constraint::Length(self.header_height(area, st)),
             Constraint::Min(0),
             Constraint::Length(1),
         ])

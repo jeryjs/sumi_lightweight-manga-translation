@@ -46,6 +46,9 @@ pub(crate) fn needs_quotes(v: &str) -> bool {
 
 impl Format for Plain {
     fn format(&self, r: &LogRecord, out: &mut String) {
+        if crate::console::is_art(r) {
+            return;
+        }
         if self.time {
             out.push_str(&rfc3339(r.time));
             out.push(' ');

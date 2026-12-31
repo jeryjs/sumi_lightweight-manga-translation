@@ -20,6 +20,14 @@ use crate::sink::{Format, needs_quotes, rfc3339};
 
 /// Target of console lines (banner, requests, stats); shown at the default stderr level.
 pub const CONSOLE: &str = "sumi::console";
+/// `kind` of a console record that is a terminal picture (the pairing QR): only [Console] draws
+/// it; [Json] and [crate::Plain] (stderr of batch runs, the log file) skip it.
+pub const ART: &str = "art";
+
+/// A console picture record (see [ART]).
+pub fn is_art(r: &LogRecord) -> bool {
+    r.target == CONSOLE && r.field("kind") == Some(ART)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Colour {
@@ -298,6 +306,23 @@ impl Console {
         }
     }
 
+    /// A terminal picture: the message lines as they are, light on black when colour is on (so a
+    /// light-module QR keeps its polarity on light terminals too).
+    fn art(&self, r: &LogRecord, out: &mut String) {
+        for line in r.message.lines() {
+            out.push_str(self.pad());
+            out.push_str("  ");
+            if self.colour.is_some() {
+                out.push_str("\x1b[97;40m");
+                out.push_str(line);
+                out.push_str("\x1b[0m");
+            } else {
+                out.push_str(line);
+            }
+            out.push('\n');
+        }
+    }
+
     fn status_line(&self, r: &LogRecord, out: &mut String) {
         let t = self.theme;
         let (glyph, c) = match (r.field("status"), r.field("kind")) {
@@ -328,6 +353,10 @@ impl Console {
 
 impl Format for Console {
     fn format(&self, r: &LogRecord, out: &mut String) {
+        if is_art(r) {
+            self.art(r, out);
+            return;
+        }
         let t = self.theme;
         if self.time {
             self.put(out, t.muted, false, &rfc3339(r.time)[11..19]);
@@ -390,6 +419,9 @@ fn json_str(out: &mut String, s: &str) {
 
 impl Format for Json {
     fn format(&self, r: &LogRecord, out: &mut String) {
+        if is_art(r) {
+            return;
+        }
         out.push_str("{\"ts\":");
         json_str(out, &rfc3339(r.time));
         out.push_str(",\"level\":");
@@ -442,6 +474,20 @@ mod tests {
         colour: None,
         time: false,
     };
+
+    #[test]
+    fn art_is_drawn_only_by_the_human_console() {
+        let r = rec(
+            Level::INFO,
+            CONSOLE,
+            "\u{2588}\u{2580}\n\u{2584} ",
+            &[("kind", ART)],
+        );
+        assert_eq!(fmt(&MONO, &r), "  \u{2588}\u{2580}\n  \u{2584} \n");
+        assert_eq!(fmt(&Json, &r), "");
+        assert_eq!(fmt(&crate::Plain::STDERR, &r), "");
+        assert_eq!(fmt(&crate::Plain::FILE, &r), "");
+    }
 
     #[test]
     fn mono_log_line_matches_plain() {

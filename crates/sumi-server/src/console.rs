@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use std::sync::Arc;
-use sumi_log::console::CONSOLE;
+use sumi_log::console::{ART, CONSOLE};
 use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 use crate::State;
@@ -138,6 +138,47 @@ pub(crate) fn banner(state: &State, o: &Options, url: &str, ready: Duration) {
         "{} · API v1 · ready",
         s.server_name
     );
+}
+
+/// The pairing QR (D45) right after the banner, then a line pointing at its PNG. A hidden token
+/// prints no QR (the PNG is still written, next to the token file). The QR is an [ART] record:
+/// only the human console draws it; the JSON format and the log file skip it.
+pub(crate) fn pairing(p: &crate::pairing::Pairing, show_token: bool) {
+    if show_token && let Some(qr) = &p.qr {
+        tracing::info!(target: CONSOLE, kind = ART, "{qr}");
+    }
+    let urls = p.urls.join(" ");
+    match (&p.png, show_token) {
+        (Ok(png), true) => tracing::info!(
+            target: CONSOLE,
+            kind = "pairing",
+            urls = %urls,
+            "pair a phone: scan the QR from the translation settings; if the QR is not legible, open {}",
+            png.display()
+        ),
+        (Ok(png), false) => tracing::info!(
+            target: CONSOLE,
+            kind = "pairing",
+            urls = %urls,
+            "pairing QR (holds the token, so not shown here): open {}",
+            png.display()
+        ),
+        (Err(e), _) => tracing::warn!(
+            target: CONSOLE,
+            kind = "pairing",
+            status = "warn",
+            urls = %urls,
+            "pairing QR unavailable: {e}"
+        ),
+    }
+    if !p.lan {
+        tracing::warn!(
+            target: CONSOLE,
+            kind = "pairing",
+            status = "warn",
+            "no LAN address found: a phone cannot reach this server (bind 0.0.0.0 or a LAN address)"
+        );
+    }
 }
 
 /// Shutdown started (a signal arrived).

@@ -15,6 +15,7 @@ mod hooks;
 mod http;
 mod identity;
 pub mod launch;
+pub mod pairing;
 mod protocol;
 mod runner;
 mod state;
@@ -78,11 +79,14 @@ pub(crate) async fn serve_with(
         }
     };
     let listener = bind(&state).await?;
-    let url = sumi_runtime::bind::connect_url(listener.local_addr()?);
+    let addr = listener.local_addr()?;
+    let url = sumi_runtime::bind::connect_url(addr);
     // subscribe before anyone can connect, so no request is missed
     let feed = state.jobs.subscribe();
     println!("LISTENING {url}");
     console::banner(&state, &p.console, &url, started.elapsed());
+    let pair = pairing::Pairing::new(addr, &state.settings.token, &state.settings.data_dir);
+    console::pairing(&pair, p.console.show_token);
     let follow = tokio::spawn(console::run(state.clone(), feed, p.console.stats_secs));
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
     let mut server = tokio::spawn(serve_until(state.clone(), listener, async move {

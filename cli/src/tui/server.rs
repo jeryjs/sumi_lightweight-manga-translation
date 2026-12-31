@@ -19,11 +19,20 @@ use super::shell::{Msg, Waker};
 
 #[derive(Debug)]
 pub enum ServerMsg {
-    Started(Result<Box<ServerHandle>, String>),
+    Started(Result<Box<Running>, String>),
     Stopped(Result<(), String>),
     /// full state after subscribing or after lagging behind
     Sync(Vec<JobSummary>),
     Job(JobEvent),
+}
+
+/// A server that just started, with its pairing code (built on the start thread: it writes the
+/// PNG) and whether the token may be shown.
+#[derive(Debug)]
+pub struct Running {
+    pub handle: ServerHandle,
+    pub pairing: sumi_server::pairing::Pairing,
+    pub show_token: bool,
 }
 
 /// What the shell does with the Requests tab after a message.
@@ -47,6 +56,10 @@ pub struct ServerUi {
     pub url: String,
     pub token: String,
     pub device: String,
+    /// the pairing QR (D45) once running
+    pub pairing: Option<sumi_server::pairing::Pairing>,
+    /// false: `[serve] show_token = false` / `--token-hidden`: no QR on screen
+    pub show_token: bool,
     handle: Option<Box<ServerHandle>>,
 }
 
@@ -66,18 +79,29 @@ pub fn start(args: Vec<String>, waker: Waker) -> ServerUi {
     std::thread::Builder::new()
         .name("sumi-serve-start".into())
         .spawn(move || {
-            let r = (|| -> anyhow::Result<ServerHandle> {
+            let r = (|| -> anyhow::Result<Running> {
                 let label = sumi::config::config_path(None).display().to_string();
                 let host = sumi::engine::serve_host(label)?;
                 let p = sumi_server::launch::prepare(args, &host)?
                     .ok_or_else(|| anyhow::anyhow!("--help is not a server option here"))?;
-                sumi_server::launch::start(p)
+                let show_token = p.console.show_token;
+                let handle = sumi_server::launch::start(p)?;
+                let pairing = sumi_server::pairing::Pairing::new(
+                    handle.bind,
+                    &handle.token,
+                    &handle.state.settings.data_dir,
+                );
+                Ok(Running {
+                    handle,
+                    pairing,
+                    show_token,
+                })
             })();
             match r {
                 Ok(h) => {
                     feed(
-                        Arc::downgrade(&h.state),
-                        h.state.jobs.subscribe(),
+                        Arc::downgrade(&h.handle.state),
+                        h.handle.state.jobs.subscribe(),
                         w.clone(),
                     );
                     w.send(Msg::Server(ServerMsg::Started(Ok(Box::new(h)))));
@@ -91,6 +115,8 @@ pub fn start(args: Vec<String>, waker: Waker) -> ServerUi {
         url: String::new(),
         token: String::new(),
         device: String::new(),
+        pairing: None,
+        show_token: false,
         handle: None,
     }
 }
@@ -117,12 +143,19 @@ pub fn shutdown(ui: Option<ServerUi>) {
 }
 
 /// Apply a started message; true when the server is now running.
-pub fn on_started(ui: &mut ServerUi, h: Box<ServerHandle>) {
+pub fn on_started(ui: &mut ServerUi, r: Box<Running>) {
+    let Running {
+        handle: h,
+        pairing,
+        show_token,
+    } = *r;
     ui.url = h.url.clone();
     ui.token = h.token.clone();
     ui.device = h.state.settings.device.clone();
+    ui.pairing = Some(pairing);
+    ui.show_token = show_token;
     ui.phase = Phase::Running;
-    ui.handle = Some(h);
+    ui.handle = Some(Box::new(h));
 }
 
 /// Subscribe first, then snapshot: no event between the two is lost.
