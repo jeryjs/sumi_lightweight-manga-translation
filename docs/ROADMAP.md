@@ -153,6 +153,21 @@
   Follow-up: re-host h1032/h1272 from the pinned toolchain to drop the LEGACY_MAIN exception in export-tier.py.
 - Order (owner, 2026-12-31): U6 fix -> U7 mouse polish -> cleanup sweep of the small items (engine, TUI/serve, Tachi).
   Deferred until after the sweep: docs consolidation, release, git/PRs, branding.
+- Planned: C2 vision context for endpoint translators (owner, 2026-12-31; idea from koharu-rs/koharu#508, closed
+  there without an implementation). Model-specific feature like C1: one global toggle, shown only when supported.
+  - Research first (current models and providers only, no stale assumptions): how other apps detect image input per
+    provider/model - provider model-list metadata (input modalities / capability fields), OpenRouter's
+    architecture.input_modalities, LiteLLM's model map, Ollama/LM Studio model info, plus a tiny probe image via Test
+    as the fallback. Then one small capability layer in sumi-translate: vision yes/no + reasoning control per provider.
+  - Reasoning control: current models reason by default. Per provider, reliably disable or set the lowest effort
+    (reasoning_effort / thinking budget 0 / provider-specific flags); detect what the endpoint accepts like the
+    structured-output step-down; Test shows the effective mode.
+  - Images: the current page plus its context pages (same context depth setting, silently clamped to 3), downscaled
+    to 720 px long side, sharp (proper resampling + light sharpen) at the smallest file size without visible loss
+    (pick WebP/JPEG quality by measurement).
+  - Gate before shipping as an option: A/B on the bench corpus, text-only vs page image vs page + context images,
+    same model, reasoning off. Score accuracy (speaker, gender, tone, names, OCR-error recovery) with the visual
+    check + judge, plus tokens, latency and cost. Forums disagree on gains; ship only if it measurably helps.
 - Later (owner): Language sprint - test es, ko, ru, pt, fr (ExHentai non-H galleries + language filters) and implement proper
   support (OCR routing, fonts, prompts). Not started.
 - Done: P6 (Tachi sumi-translation e8e8ece3da, 86567e9341): background translation queue + worker, download hook via
