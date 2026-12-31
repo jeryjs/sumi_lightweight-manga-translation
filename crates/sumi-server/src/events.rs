@@ -36,6 +36,8 @@ pub enum Kind {
         position: Option<Position>,
         /// "detect,ocr,… ja->en webp"
         opts: String,
+        /// requested `context.depth` (None = server default)
+        depth: Option<u32>,
     },
     /// A job queued again (failed/cancelled/forced rerun); the earlier run's events are void.
     Restarted,
@@ -54,6 +56,8 @@ pub enum Kind {
         timings_ms: BTreeMap<String, f64>,
         /// dialogue lines left untranslated (> 0 = partial result, not cached)
         untranslated: usize,
+        /// context pages actually used, for the console request line (None = no translate stage)
+        context_used: Option<String>,
     },
     Failed {
         code: String,

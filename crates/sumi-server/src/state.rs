@@ -494,6 +494,7 @@ impl Job {
             source: source_of(self),
             position: self.position.clone(),
             opts: opts_summary(&self.opts),
+            depth: self.depth,
         });
     }
 
@@ -536,6 +537,7 @@ fn kind_of(j: &Job, name: &str, data: &Value) -> Option<Kind> {
         "done" => Kind::Done {
             timings_ms: j.timings_ms.clone(),
             untranslated: j.untranslated,
+            context_used: context_used_text(&j.context_used),
         },
         "failed" if j.state == "cancelled" => Kind::Cancelled,
         "failed" => {
@@ -887,6 +889,21 @@ fn context_pages(db: &Db, job_id: &str, st: &State) -> Vec<(f64, u64, &'static s
         Some(Neighbour::Missing)
     });
     out.reverse();
+    if !out.is_empty() {
+        let pages: Vec<String> = out
+            .iter()
+            .map(|(ch, p, kind, lines)| {
+                let chars: usize = lines.iter().map(|s| s.chars().count()).sum();
+                format!("ch{ch} p{p} {kind} {chars}ch")
+            })
+            .collect();
+        tracing::trace!(
+            job = %job_id.get(..12).unwrap_or(job_id),
+            depth,
+            pages = %pages.join(", "),
+            "context pages used"
+        );
+    }
     out
 }
 
@@ -896,6 +913,16 @@ fn previous_lines_for(db: &Db, job_id: &str, st: &State) -> Vec<String> {
         lines.extend(ls);
     }
     lines
+}
+
+/// Compact `context_used` for the console request line: nearest previous page first.
+fn context_used_text(cu: &Option<Vec<ContextUsed>>) -> Option<String> {
+    cu.as_ref().map(|v| {
+        v.iter()
+            .map(|c| format!("ch{} p{} {}", c.chapter, c.page, c.kind))
+            .collect::<Vec<_>>()
+            .join(", ")
+    })
 }
 
 fn context_used_for(db: &Db, job_id: &str, st: &State) -> Vec<ContextUsed> {

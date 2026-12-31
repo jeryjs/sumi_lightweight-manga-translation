@@ -275,6 +275,7 @@ fn describe(k: &Kind) -> String {
         Kind::Done {
             timings_ms,
             untranslated,
+            ..
         } => format!(
             "done in {:.0} ms{}",
             timings_ms.get("total").copied().unwrap_or(0.0),
@@ -454,6 +455,7 @@ mod tests {
                 source: Source::Url("http://x/p.png".into()),
                 position: None,
                 opts: "detect ja->en webp".into(),
+                depth: None,
             },
         ));
         q.apply(ev(
@@ -479,6 +481,7 @@ mod tests {
             Kind::Done {
                 timings_ms: t,
                 untranslated: 0,
+                context_used: None,
             },
         ));
         assert_eq!(q.rows.len(), 1);
@@ -512,6 +515,7 @@ mod tests {
                 source: Source::Upload,
                 position: None,
                 opts: String::new(),
+                depth: None,
             },
         ));
         q.apply(ev(

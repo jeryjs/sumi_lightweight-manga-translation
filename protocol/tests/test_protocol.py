@@ -298,7 +298,7 @@ class Endpoints(unittest.TestCase):
         s, b, _ = self.m.req("POST", "/jobs", raw=b"{not json", headers={"Content-Type": "application/json"})
         self.assertEqual((s, json.loads(b)["code"]), (400, "bad_request"))
         s, b, _ = self.m.json("POST", "/jobs", {"image": {"sha256": "5" * 64}, "context": {"depth": 99}})
-        self.assertEqual(b["code"], "bad_request")
+        self.assertEqual((s, b["code"]), (400, "bad_request"))
         s, b, _ = self.m.json("POST", "/jobs", {"image": {"sha256": "6" * 64}})
         self.assertEqual((s, b["code"]), (409, "blob_missing"))
 
@@ -307,6 +307,19 @@ class Endpoints(unittest.TestCase):
         s, c, _ = self.m.json("POST", "/jobs", {"image": {"sha256": d}, "future_field": 1,
                                                 "options": {"future_opt": "x"}})
         self.assertEqual(s, 201, c)
+
+    def test_context_depth_above_max_depth_is_400(self):
+        info = self.m.json("GET", "/info")[1]
+        maxd = info["context"]["max_depth"]
+        for d in (maxd + 1, maxd + 100):
+            s, b, _ = self.m.json("POST", "/jobs", {"image": {"sha256": "5" * 64},
+                                                    "context": {"depth": d}})
+            self.assertEqual((s, b["code"]), (400, "bad_request"), (d, s, b))
+        # exactly max_depth is accepted (fails later only because the blob is missing)
+        s, b, _ = self.m.json("POST", "/jobs", {"image": {"sha256": "5" * 64},
+                                                "context": {"depth": maxd}})
+        self.assertNotEqual(s, 400, b)
+        self.assertNotEqual(b.get("code"), "bad_request", b)
 
     def test_context_used(self):
         # P1g default kinds = source only: neighbours are reported as 'source' even when translated

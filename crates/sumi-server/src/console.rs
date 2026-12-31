@@ -239,6 +239,7 @@ fn on_event(live: &mut HashMap<String, Live>, win: &mut Window, ev: JobEvent) {
             source: src,
             position,
             opts,
+            depth,
         } => {
             live.insert(
                 ev.id.clone(),
@@ -247,12 +248,14 @@ fn on_event(live: &mut HashMap<String, Live>, win: &mut Window, ev: JobEvent) {
                     blocks: 0,
                 },
             );
+            let depth_text = depth.map_or_else(|| "default".to_string(), |d| d.to_string());
             tracing::info!(
                 target: CONSOLE,
                 kind = "request",
                 id,
                 src = %source(&src),
                 page = position.as_ref().map(|p| display(page(p))),
+                depth = %depth_text,
                 opts = %opts,
                 "received"
             );
@@ -279,7 +282,11 @@ fn on_event(live: &mut HashMap<String, Live>, win: &mut Window, ev: JobEvent) {
             }
         }
         Kind::Patch => {}
-        Kind::Done { timings_ms, .. } => {
+        Kind::Done {
+            timings_ms,
+            context_used,
+            ..
+        } => {
             let l = live.remove(&ev.id);
             let wall = l
                 .as_ref()
@@ -289,12 +296,18 @@ fn on_event(live: &mut HashMap<String, Live>, win: &mut Window, ev: JobEvent) {
             win.totals.push(total);
             let stages = stage_times(&timings_ms);
             let sep = if stages.is_empty() { "" } else { " · " };
+            let ctx = match context_used.as_deref() {
+                Some("") => "none",
+                Some(s) => s,
+                None => "-",
+            };
             tracing::info!(
                 target: CONSOLE,
                 kind = "request",
                 status = "done",
                 id,
                 blocks = l.as_ref().map_or(0, |l| l.blocks),
+                context_used = %ctx,
                 wall = wall.map(|w| display(dur(w))),
                 "done {}{sep}{stages}",
                 dur(total)
