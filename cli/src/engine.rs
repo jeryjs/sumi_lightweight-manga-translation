@@ -503,6 +503,9 @@ pub fn run_batch_on(
                     match save_page(&res, &pages[idx], out_dir, opts, devices) {
                         Ok(info) => {
                             ok += 1;
+                            page_span(&pages[idx]).in_scope(|| {
+                                tracing::info!(secs = format!("{secs:.2}"), "page done")
+                            });
                             emit(BatchEvent::Done {
                                 index: idx,
                                 path: &pages[idx],
@@ -512,6 +515,9 @@ pub fn run_batch_on(
                         }
                         Err(e) => {
                             failed += 1;
+                            page_span(&pages[idx]).in_scope(
+                                || tracing::info!(error = %format!("{e:#}"), "page failed"),
+                            );
                             emit(BatchEvent::Failed {
                                 index: idx,
                                 path: &pages[idx],
@@ -522,6 +528,8 @@ pub fn run_batch_on(
                 }
                 Some(Err(error)) => {
                     failed += 1;
+                    page_span(&pages[idx])
+                        .in_scope(|| tracing::info!(error = %error, "page failed"));
                     emit(BatchEvent::Failed {
                         index: idx,
                         path: &pages[idx],
