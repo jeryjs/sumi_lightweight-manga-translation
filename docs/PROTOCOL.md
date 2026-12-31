@@ -314,3 +314,14 @@ fetch runs after the POST answered). `HEAD` responses carry the status only.
   (object: source language -> "local" | "none" | "<profile> (<model>)"). Absent on older servers and the mock.
 - Clients show them; they never choose models. `context.depth` stays a per-request client parameter, clamped to
   `info.context.max_depth` (above it: 400).
+
+## Instructions, page image, capabilities (C1, 2027-01-01; D43/D44)
+- `options.instructions`: optional string, max 2000 chars, trimmed; omitted = server default; "" turns it off.
+- `options.vision`: optional bool; sends the current page (1024 px long side) to a vision-capable translator.
+- Both are part of the canonical options, so they change the job id.
+- `/v1/info`: `defaults.instructions`, `defaults.vision`, and `translator_features` per source language
+  (`{instructions, vision}`). Clients show the controls only when advertised.
+
+## Pairing (P11, 2027-01-01; D45)
+- `sumi serve` and the TUI show a QR of a versioned pairing payload (address + token) and write a PNG of it in the
+  data dir. Exact payload format: .references/reports/p11.md (to be folded in here in the docs pass).

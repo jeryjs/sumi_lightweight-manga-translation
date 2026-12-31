@@ -291,3 +291,11 @@
   - PROTOCOL.md / TACHI-CONNECTOR.md: instructions, vision, capabilities, pairing flow; docs/README "Agent use" row.
 - Later: Linux/macOS releases, checksums, install script, GPU runtime fetch (G8); `serve --check --json`, QR fields in
   machine output (G13/G14); MCP wrapper only if someone needs it (G10).
+
+## Status 2027-01-01
+- Done: CD (8fabf0f), C1 (700a13d, Tachi 3ea277e92a), P11 (cad5fb5, 2250e2c, Tachi 50b0a3c668), AG2 agent P0 (a551d96).
+  Orchestrator gates on a551d96: fmt, clippy, test, build --locked, check-deps, protocol mock 37/37 + real 37/37.
+- Open: M52 device check of C1 + P11 and a physical QR scan (owner); C2 page-image A/B running.
+- Open follow-ups: context_used can name a page the prompt never got when two jobs race (CD; record at translate time
+  + concurrency test); keyring set-secret round trip and a real non-dry-run download unverified (AG2); switch
+  SUMI_GUIDE_URL to the github.io page when it exists.

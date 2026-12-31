@@ -102,6 +102,19 @@ A rewrite: sumi now runs on its own engine built around Koharu's models, and add
 - Tachi: after a server restart, pages in progress resume within about a second of the server being back.
 - Tachi: download cleanup also removes translation folders left behind by deleted chapters or manga.
 - Server: `/v1/info` reports the resolved tier and the translator per source language.
+- Custom translation instructions: one global text field (TUI, server default, Tachi) for prompt-based translators,
+  e.g. "keep -san/-chan honorifics". Local Fume/Opus ignore it.
+- Optional "send the current page image" to vision-capable translators (off by default, not recommended).
+- Sumi detects what each translator model supports (images, reasoning) and remembers rejected request formats per
+  profile in sumi.toml, so it never sends a rejected call again. New per-profile Reasoning setting (lowest/off/provider).
+- Pairing: `sumi serve` and the TUI show a QR code with the address and token (plus a PNG of it); Tachi fills both by
+  scanning it. Tachi also gets a short setup guide and an Advanced switch hiding the technical settings; context depth
+  defaults to 1.
+- Context depth is shown in the server console and events; depths above the server maximum are rejected.
+- Agent-friendly CLI: `doctor --json`, `models status --json`, `download-models --json/--tier/--all/--dry-run`,
+  `config get/set/unset/validate/paths/set-secret`, one exit-code table, JSON error objects; `sumi tui`/`config` exit
+  instead of hanging without a terminal; `sumi help serve` shows the real flags.
+- Fixed: `doctor` and `download-models` ignored the `[models] preset` and always picked the automatic tier.
 - `--lang` / `[translate].source` default to `auto` instead of Japanese.
 - Choose models lists catalogue models only; endpoint settings moved to the Translator screen. Old `[translate]` keys
   still load and are rewritten as a profile on the next save.
