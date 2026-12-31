@@ -70,6 +70,8 @@ pub struct Logs {
     recs: VecDeque<Arc<LogRecord>>,
     /// seqs of the records that pass the filters, ascending
     matches: VecDeque<u64>,
+    /// some record in recs belongs to a job (the job column is shown only then)
+    any_job: bool,
     level: LevelFilter,
     job: Option<JobKey>,
     search: TextInput,
@@ -191,6 +193,7 @@ impl Logs {
             watch,
             recs: VecDeque::new(),
             matches: VecDeque::new(),
+            any_job: false,
             level: current_level(),
             job: None,
             search: TextInput::new(""),
@@ -260,6 +263,7 @@ impl Logs {
             self.matches.clear();
         }
         for r in new {
+            self.any_job |= r.job.is_some();
             if self.passes(&r) {
                 self.matches.push_back(r.seq);
             }
@@ -511,6 +515,8 @@ impl Logs {
                 "logging is not initialised"
             } else if self.recs.is_empty() {
                 "nothing logged yet"
+            } else if self.recs.iter().all(|r| r.level > self.level) {
+                "every record in memory is below this level · + or a level chip shows more"
             } else {
                 "no record matches the filters · x clears them"
             };
@@ -524,7 +530,7 @@ impl Logs {
         let w = inner.width.saturating_sub(1);
         let wide = w >= 120;
         let tw: u16 = if wide { 22 } else { 12 };
-        let jw: u16 = if self.job.is_some() {
+        let jw: u16 = if self.job.is_some() || !self.any_job {
             0
         } else if wide {
             16
@@ -579,12 +585,13 @@ impl Logs {
             } else {
                 t::muted()
             };
-            spans.push(Span::styled(
-                format!(
+            spans.extend(highlight(
+                &format!(
                     "{:<w$} ",
                     clip(&rec.target, usize::from(tw)),
                     w = usize::from(tw)
                 ),
+                &self.q,
                 tst,
             ));
             self.ui.hit(Rect::new(x, y, tw, 1), A::TargetOf(seq));
@@ -951,6 +958,7 @@ mod tests {
             watch: None,
             recs: recs.into(),
             matches: VecDeque::new(),
+            any_job: true,
             level: LevelFilter::TRACE,
             job: None,
             search: TextInput::new(""),
