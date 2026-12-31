@@ -1,0 +1,659 @@
+//! State shared by the views and overlays, and the actions on it. Nothing here blocks the UI
+//! thread: file pickers, the GPU probe, downloads, the catalogue refresh and clipboard reads
+//! run on their own threads and report back as [`Msg`]s through the [`Waker`].
+
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+
+use sumi::engine::{PipelineOptions, default_out_dir};
+use sumi::models::{self, DlEvent, ModelStatus, Need};
+use sumi_engine::catalog::Model;
+use sumi_runtime::runtime::DevicePref;
+
+use super::engine::{EngineEvent, EngineWorker};
+use super::inputs::InputSet;
+use super::shell::{Msg, Waker};
+
+pub const DEVICES: &[&str] = &["auto", "cuda", "cpu"];
+pub const BACKENDS: &[&str] = &["local", "openai"];
+pub const LANGS: &[&str] = &["auto", "ja", "zh"];
+
+#[derive(Debug, Clone, Default)]
+pub struct PageState {
+    pub name: String,
+    pub stage: Option<&'static str>,
+    pub done: Option<f64>,
+    pub blocks: usize,
+    pub error: Option<String>,
+}
+
+/// The current (or last) batch.
+pub struct Batch {
+    pub pages: Vec<PageState>,
+    pub started: Instant,
+    pub finished: bool,
+}
+
+/// Which native picker answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pick {
+    Files,
+    Folder,
+    Output,
+    ModelsDir,
+}
+
+#[derive(Debug)]
+pub enum DlMsg {
+    Ev(DlEvent),
+    Failed(String, String),
+    Finished,
+}
+
+pub struct Download {
+    cancel: Arc<AtomicBool>,
+    pub current: String,
+    pub file: String,
+    pub done: u64,
+    pub total: u64,
+    failed: Vec<String>,
+}
+
+impl Download {
+    fn spawn(list: Vec<Model>, waker: Waker) -> Self {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let c = cancel.clone();
+        let dir = sumi::config::models_dir();
+        std::thread::Builder::new()
+            .name("sumi-download".into())
+            .spawn(move || {
+                for m in list {
+                    if c.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let w = waker.clone();
+                    if let Err(e) = models::fetch_model(&m, &dir, &c, &mut |ev| {
+                        w.send(Msg::Download(DlMsg::Ev(ev)));
+                    }) {
+                        waker.send(Msg::Download(DlMsg::Failed(m.id.clone(), format!("{e:#}"))));
+                    }
+                }
+                waker.send(Msg::Download(DlMsg::Finished));
+            })
+            .expect("spawn download thread");
+        Self {
+            cancel,
+            current: String::new(),
+            file: String::new(),
+            done: 0,
+            total: 0,
+            failed: Vec::new(),
+        }
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+/// What [`State::start`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Start {
+    Started,
+    /// runtime or required models missing: the caller shows the Models overlay
+    Blocked,
+    NotReady,
+}
+
+pub struct State {
+    pub inputs: InputSet,
+    pub out_dir: PathBuf,
+    pub device: usize,
+    pub opts: PipelineOptions,
+    /// None while nvidia-smi is still being asked
+    pub gpus: Option<Vec<String>>,
+    pub models: Vec<ModelStatus>,
+    pub ort: Option<PathBuf>,
+    pub cuda: bool,
+    pub dl: Option<Download>,
+    engine: Option<EngineWorker>,
+    pub batch: Option<Batch>,
+    /// device summary of the loaded engine
+    pub loaded: Option<String>,
+    pub server: Option<(Child, String)>,
+    pub serve_port: u16,
+    pub status: String,
+    /// a native picker is open
+    pub picking: bool,
+    pub waker: Waker,
+    pub quit: bool,
+}
+
+impl State {
+    pub fn new(
+        opts: PipelineOptions,
+        pref: DevicePref,
+        out: Option<PathBuf>,
+        inputs: Vec<PathBuf>,
+        waker: Waker,
+    ) -> Self {
+        let mut set = InputSet::default();
+        set.add(inputs);
+        let w = waker.clone();
+        std::thread::Builder::new()
+            .name("sumi-gpu-probe".into())
+            .spawn(move || w.send(Msg::Gpus(detect_gpus())))
+            .expect("spawn gpu probe");
+        let mut st = Self {
+            inputs: set,
+            out_dir: out.unwrap_or_else(default_out_dir),
+            device: DEVICES
+                .iter()
+                .position(|d| *d == pref.as_str())
+                .unwrap_or(0),
+            status: if opts.backend == "openai" {
+                "translator: OpenAI-compatible endpoint".into()
+            } else {
+                "ready — drop pages to begin".into()
+            },
+            opts,
+            gpus: None,
+            models: Vec::new(),
+            ort: None,
+            cuda: false,
+            dl: None,
+            engine: None,
+            batch: None,
+            loaded: None,
+            server: None,
+            serve_port: sumi_server::DEFAULT_PORT,
+            picking: false,
+            waker,
+            quit: false,
+        };
+        st.refresh_models();
+        if let Some(b) = st.blocker() {
+            st.status = b;
+        }
+        st
+    }
+
+    pub fn backend(&self) -> usize {
+        BACKENDS
+            .iter()
+            .position(|b| *b == self.opts.backend)
+            .unwrap_or(0)
+    }
+
+    pub fn running(&self) -> bool {
+        self.batch.as_ref().is_some_and(|b| !b.finished)
+    }
+
+    /// Something is moving on screen (clocks, gauges): the shell keeps a slow tick.
+    pub fn animating(&self) -> bool {
+        self.running() || self.dl.is_some()
+    }
+
+    pub fn can_start(&self) -> bool {
+        !self.running() && !self.inputs.is_empty() && self.dl.is_none() && self.blocker().is_none()
+    }
+
+    /// Model / runtime status for the current settings (stats files: call on change only).
+    pub fn refresh_models(&mut self) {
+        self.models = models::status(&self.opts);
+        self.ort = sumi_runtime::runtime::ort_dll_path();
+        self.cuda = sumi_runtime::runtime::cuda_runtime_present();
+    }
+
+    /// Why translation can't start right now (missing runtime / needed models), if anything.
+    pub fn blocker(&self) -> Option<String> {
+        if self.ort.is_none() {
+            return Some("ONNX Runtime missing · press m".into());
+        }
+        let miss = self
+            .models
+            .iter()
+            .filter(|m| m.need == Need::Required && !m.present)
+            .count();
+        (miss > 0).then(|| format!("{miss} required model(s) missing · press m"))
+    }
+
+    pub fn add_inputs(&mut self, paths: Vec<PathBuf>) {
+        if self.running() || paths.is_empty() {
+            return;
+        }
+        let n = self.inputs.add(paths);
+        self.status = if n == 0 {
+            "no new images found in drop".into()
+        } else {
+            format!("+{n} page(s)")
+        };
+    }
+
+    /// Open a native picker on its own thread; the answer arrives as [`Msg::Picked`].
+    pub fn pick(&mut self, what: Pick) {
+        if self.picking {
+            return;
+        }
+        self.picking = true;
+        self.status = "waiting for the file dialog…".into();
+        let w = self.waker.clone();
+        let out = self.out_dir.clone();
+        std::thread::Builder::new()
+            .name("sumi-picker".into())
+            .spawn(move || {
+                let r = match what {
+                    Pick::Files => rfd::FileDialog::new()
+                        .set_title("sumi — pick manga pages")
+                        .add_filter("images", super::inputs::IMAGE_EXTS)
+                        .pick_files(),
+                    Pick::Folder => rfd::FileDialog::new()
+                        .set_title("sumi — pick a chapter folder")
+                        .pick_folders(),
+                    Pick::Output => rfd::FileDialog::new()
+                        .set_title("sumi — output folder")
+                        .set_directory(&out)
+                        .pick_folder()
+                        .map(|d| vec![d]),
+                    Pick::ModelsDir => rfd::FileDialog::new()
+                        .set_title("sumi — models folder")
+                        .pick_folder()
+                        .map(|d| vec![d]),
+                };
+                w.send(Msg::Picked(what, r));
+            })
+            .expect("spawn picker thread");
+    }
+
+    pub fn on_picked(&mut self, what: Pick, r: Option<Vec<PathBuf>>) {
+        self.picking = false;
+        let Some(v) = r else {
+            self.status = "nothing picked".into();
+            return;
+        };
+        match what {
+            Pick::Files | Pick::Folder => self.add_inputs(v),
+            Pick::Output => {
+                if let Some(d) = v.into_iter().next() {
+                    self.status = format!("output: {}", d.display());
+                    self.out_dir = d;
+                }
+            }
+            Pick::ModelsDir => {
+                if let Some(d) = v.into_iter().next() {
+                    self.set_models_dir(Some(d));
+                }
+            }
+        }
+    }
+
+    pub fn set_models_dir(&mut self, d: Option<PathBuf>) {
+        self.status = match sumi::config::save_models_dir(d.as_deref()) {
+            Ok(p) => format!(
+                "models folder: {} (saved to {})",
+                sumi::config::models_dir().display(),
+                p.display()
+            ),
+            Err(e) => format!("could not save models folder: {e:#}"),
+        };
+        self.refresh_models();
+    }
+
+    pub fn start(&mut self) -> Start {
+        if !self.running() && self.blocker().is_some() {
+            self.refresh_models();
+            if let Some(b) = self.blocker() {
+                self.status = b;
+                return Start::Blocked;
+            }
+        }
+        if !self.can_start() {
+            return Start::NotReady;
+        }
+        let pages = self.inputs.pages();
+        self.batch = Some(Batch {
+            pages: pages
+                .iter()
+                .map(|p| PageState {
+                    name: p
+                        .file_name()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    ..Default::default()
+                })
+                .collect(),
+            started: Instant::now(),
+            finished: false,
+        });
+        let pref: DevicePref = DEVICES[self.device].parse().unwrap_or(DevicePref::Auto);
+        self.status = "starting…".into();
+        let waker = self.waker.clone();
+        self.engine
+            .get_or_insert_with(|| EngineWorker::start(waker))
+            .run(pages, self.out_dir.clone(), self.opts.clone(), pref);
+        Start::Started
+    }
+
+    pub fn cancel(&mut self) -> bool {
+        match &self.engine {
+            Some(e) if self.running() => {
+                e.cancel();
+                self.status = "cancelling after current page…".into();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn on_engine(&mut self, ev: EngineEvent) {
+        fn page(b: &mut Option<Batch>, i: usize) -> Option<&mut PageState> {
+            b.as_mut().and_then(|b| b.pages.get_mut(i))
+        }
+        match ev {
+            EngineEvent::Loading => self.status = "loading models…".into(),
+            EngineEvent::Loaded { secs, devices } => {
+                self.status = format!("models loaded in {secs:.1}s");
+                self.loaded = Some(devices);
+            }
+            EngineEvent::Reused { devices } => {
+                self.status = "models already loaded".into();
+                self.loaded = Some(devices);
+            }
+            EngineEvent::PageStart { index } => {
+                if let Some(p) = page(&mut self.batch, index) {
+                    p.stage = Some("start");
+                }
+            }
+            EngineEvent::Stage { index, stage } => {
+                if let Some(p) = page(&mut self.batch, index) {
+                    p.stage = Some(stage);
+                }
+            }
+            EngineEvent::PageDone {
+                index,
+                secs,
+                blocks,
+            } => {
+                if let Some(p) = page(&mut self.batch, index) {
+                    p.done = Some(secs);
+                    p.blocks = blocks;
+                }
+            }
+            EngineEvent::PageFailed { index, error } => {
+                if let Some(p) = page(&mut self.batch, index) {
+                    p.error = Some(error);
+                }
+            }
+            EngineEvent::Finished {
+                ok,
+                failed,
+                secs,
+                cancelled,
+            } => {
+                if let Some(b) = &mut self.batch {
+                    b.finished = true;
+                }
+                self.status = format!(
+                    "{} {ok} ok, {failed} failed in {secs:.1}s",
+                    if cancelled {
+                        "cancelled —"
+                    } else {
+                        "done —"
+                    }
+                );
+            }
+            EngineEvent::Fatal(e) => {
+                if let Some(b) = &mut self.batch {
+                    b.finished = true;
+                }
+                self.loaded = None;
+                self.status = format!("error: {e}");
+            }
+        }
+    }
+
+    /// Download these models (re-exports without a URL are reported, not fetched).
+    pub fn download(&mut self, list: Vec<Model>) {
+        if self.dl.is_some() || self.running() {
+            return;
+        }
+        let (get, skip): (Vec<Model>, Vec<Model>) =
+            list.into_iter().partition(|m| !m.urls.is_empty());
+        if let Some(m) = skip.first() {
+            self.status = format!("{}: {}", m.id, models::export_hint(m));
+        }
+        if get.is_empty() {
+            return;
+        }
+        let ids: Vec<&str> = get.iter().map(|m| m.id.as_str()).collect();
+        self.status = format!("downloading {}…", ids.join(", "));
+        self.dl = Some(Download::spawn(get, self.waker.clone()));
+    }
+
+    /// Missing models that are needed for the current settings.
+    pub fn missing(&self, required_only: bool) -> Vec<Model> {
+        self.models
+            .iter()
+            .filter(|m| {
+                !m.present
+                    && if required_only {
+                        m.need == Need::Required
+                    } else {
+                        m.need != Need::Unused
+                    }
+            })
+            .map(|m| m.model.clone())
+            .collect()
+    }
+
+    pub fn on_download(&mut self, m: DlMsg) {
+        let Some(d) = &mut self.dl else { return };
+        match m {
+            DlMsg::Ev(DlEvent::File {
+                key,
+                path,
+                index,
+                count,
+                ..
+            }) => {
+                d.current = key;
+                d.file = format!("{path} ({}/{count})", index + 1);
+            }
+            DlMsg::Ev(DlEvent::Bytes { done, total, .. }) => {
+                d.done = done;
+                d.total = total;
+            }
+            DlMsg::Ev(DlEvent::Done { .. }) => {}
+            DlMsg::Failed(key, e) => d.failed.push(format!("{key}: {e}")),
+            DlMsg::Finished => {
+                let failed = std::mem::take(&mut d.failed);
+                let cancelled = d.cancel.load(Ordering::Relaxed);
+                self.dl = None;
+                self.refresh_models();
+                self.status = if cancelled {
+                    "download cancelled".into()
+                } else if !failed.is_empty() {
+                    format!("download failed: {}", failed.join("; "))
+                } else {
+                    self.blocker().unwrap_or_else(|| "models ready ✓".into())
+                };
+            }
+        }
+    }
+
+    pub fn cancel_download(&mut self) {
+        if let Some(d) = &self.dl {
+            d.cancel();
+            self.status = "cancelling download…".into();
+        }
+    }
+
+    pub fn toggle_server(&mut self) {
+        if let Some((mut child, _)) = self.server.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+            self.status = "server stopped".into();
+            return;
+        }
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        let mut cmd = Command::new(exe);
+        // protocol v1 server (D35); casing and SFX are per-job options in the protocol
+        cmd.args([
+            "serve",
+            "--port",
+            &self.serve_port.to_string(),
+            "--backend",
+            BACKENDS[self.backend()],
+            "--source-lang",
+            self.opts.lang.as_str(),
+        ]);
+        if DEVICES[self.device] == "cpu" {
+            cmd.arg("--no-gpu");
+        }
+        match cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(c) => {
+                // the server loads its own engine: free ours (it reloads on the next batch)
+                if !self.running()
+                    && let Some(e) = &self.engine
+                {
+                    e.unload();
+                    self.loaded = None;
+                }
+                let url = format!("http://127.0.0.1:{}", self.serve_port);
+                self.status = format!("server starting on {url}");
+                self.server = Some((c, url));
+            }
+            Err(e) => self.status = format!("failed to start server: {e}"),
+        }
+    }
+
+    /// Reap an exited server; true when something changed.
+    pub fn tick(&mut self) -> bool {
+        if let Some((child, _)) = &mut self.server
+            && let Ok(Some(st)) = child.try_wait()
+        {
+            self.status = format!("server exited ({st})");
+            self.server = None;
+            return true;
+        }
+        false
+    }
+
+    /// Read the system clipboard on a thread; the text arrives as [`Msg::Clipboard`].
+    pub fn request_clipboard(&self) {
+        let w = self.waker.clone();
+        std::thread::Builder::new()
+            .name("sumi-clipboard".into())
+            .spawn(move || w.send(Msg::Clipboard(read_clipboard())))
+            .expect("spawn clipboard thread");
+    }
+
+    pub fn shutdown(&mut self) {
+        if let Some(d) = &self.dl {
+            d.cancel();
+        }
+        if let Some((mut c, _)) = self.server.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        // joins the worker after the current page
+        drop(self.engine.take());
+    }
+}
+
+/// Clipboard text through the platform tool (no extra crate; stdio never reaches the TUI).
+fn read_clipboard() -> Option<String> {
+    #[cfg(windows)]
+    let cands: &[(&str, &[&str])] = &[(
+        "powershell",
+        &[
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Get-Clipboard -Raw",
+        ],
+    )];
+    #[cfg(target_os = "macos")]
+    let cands: &[(&str, &[&str])] = &[("pbpaste", &[])];
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let cands: &[(&str, &[&str])] = &[
+        ("wl-paste", &["--no-newline"]),
+        ("xclip", &["-selection", "clipboard", "-o"]),
+        ("xsel", &["--clipboard", "--output"]),
+    ];
+    cands.iter().find_map(|(cmd, args)| {
+        Command::new(cmd)
+            .args(*args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    })
+}
+
+/// GPU names via nvidia-smi (empty when unavailable).
+fn detect_gpus() -> Vec<String> {
+    Command::new("nvidia-smi")
+        .args([
+            "--query-gpu=index,name,memory.total",
+            "--format=csv,noheader",
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .map(|l| {
+                    // "0, NVIDIA GeForce RTX 5070 Ti Laptop GPU, 12227 MiB" -> "#0 RTX 5070 Ti Laptop GPU · 12 GB"
+                    let p: Vec<&str> = l.split(',').map(str::trim).collect();
+                    match p.as_slice() {
+                        [i, name, mem] => {
+                            let gb = mem
+                                .trim_end_matches(" MiB")
+                                .parse::<f64>()
+                                .map_or(String::new(), |m| format!(" · {:.0} GB", m / 1024.0));
+                            format!(
+                                "#{i} {}{gb}",
+                                name.trim_start_matches("NVIDIA ")
+                                    .trim_start_matches("GeForce ")
+                            )
+                        }
+                        _ => l.trim().to_string(),
+                    }
+                })
+                .filter(|l| !l.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn open_path(p: &std::path::Path) {
+    let _ = std::fs::create_dir_all(p);
+    #[cfg(windows)]
+    let prog = "explorer";
+    #[cfg(target_os = "macos")]
+    let prog = "open";
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let prog = "xdg-open";
+    let _ = Command::new(prog)
+        .arg(p)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}

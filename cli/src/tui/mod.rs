@@ -1,21 +1,26 @@
 //! `sumi` interactive TUI (mouse-first, keyboard-complete).
+//!
+//! Layout: `shell` (message loop, tab bar, overlay stack, routing), `views/` (tabs),
+//! `overlays/` (palette, models, choose models, settings), `widgets/` (hit map + focus ring,
+//! buttons, scroll, text input), `commands` (every binding), `state` (shared data and
+//! non-blocking actions), `engine` (the persistent engine worker).
 
-mod app;
-pub mod config_editor;
+mod commands;
+mod engine;
 mod inputs;
-mod models_dialog;
-mod select_dialog;
+mod overlays;
+mod shell;
+mod state;
 mod theme;
-mod ui;
-mod worker;
+mod views;
+mod widgets;
 
 use std::io::{IsTerminal, stdout};
-use std::path::PathBuf;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use crossterm::event::{
-    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -25,7 +30,6 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use sumi_log::capture::{Console, TerminalGuard};
 
-use sumi::config::Config;
 use sumi::engine::PipelineOptions;
 use sumi_runtime::runtime::DevicePref;
 
@@ -44,14 +48,14 @@ pub fn interactive() -> bool {
 /// The terminal while a TUI runs: it draws on the real console while the process's stdout and
 /// stderr (Rust prints and native libraries alike) are captured into the log. Dropping it, or a
 /// fatal panic, restores the terminal and the streams.
-pub struct Screen {
-    pub term: Terminal<CrosstermBackend<Console>>,
+struct Screen {
+    term: Terminal<CrosstermBackend<Console>>,
     // dropped after term (fields drop in order)
     _guard: TerminalGuard,
 }
 
 impl Screen {
-    pub fn open() -> Result<Self> {
+    fn open() -> Result<Self> {
         let (guard, mut console) =
             TerminalGuard::start(restore).context("taking over the terminal")?;
         enable_raw_mode()?;
@@ -82,35 +86,47 @@ fn restore() {
     }
 }
 
+fn session(
+    config: &Path,
+    opts: PipelineOptions,
+    pref: DevicePref,
+    out: Option<PathBuf>,
+    inputs: Vec<PathBuf>,
+    setup: impl FnOnce(&mut shell::Shell),
+) -> Result<()> {
+    let (waker, rx) = shell::channel_pair();
+    let mut st = state::State::new(opts, pref, out, inputs, waker);
+    let mut sh = shell::Shell::new(
+        vec![Box::new(views::translate::Translate::default())],
+        config.to_path_buf(),
+    );
+    setup(&mut sh);
+    let mut screen = Screen::open()?;
+    let res = shell::run(&mut screen.term, &mut sh, &mut st, rx);
+    st.shutdown();
+    drop(screen);
+    res
+}
+
+/// The interactive TUI. The Models overlay opens first when something needed is missing.
 pub fn run(
-    cfg: &Config,
+    config: &Path,
     opts: PipelineOptions,
     pref: DevicePref,
     out: Option<PathBuf>,
     inputs: Vec<PathBuf>,
 ) -> Result<()> {
-    let mut app = app::App::new(cfg, opts, pref, out, inputs);
-    let mut screen = Screen::open()?;
-    let term = &mut screen.term;
+    session(config, opts, pref, out, inputs, |_| {})
+}
 
-    let res = (|| -> Result<()> {
-        while !app.quit {
-            app.tick();
-            term.draw(|f| ui::draw(f, &mut app))?;
-            if event::poll(Duration::from_millis(66))? {
-                // drain bursts (mouse moves) before redrawing
-                loop {
-                    app.on_event(event::read()?);
-                    if !event::poll(Duration::ZERO)? {
-                        break;
-                    }
-                }
-            }
-        }
-        Ok(())
-    })();
-
-    app.shutdown();
-    drop(screen);
-    res
+/// `sumi config`: the Settings overlay alone; closing it quits.
+pub fn run_config(config: &Path) -> Result<()> {
+    session(
+        config,
+        PipelineOptions::default(),
+        DevicePref::Auto,
+        None,
+        Vec::new(),
+        |sh| sh.open_settings(true),
+    )
 }

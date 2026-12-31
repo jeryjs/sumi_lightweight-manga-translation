@@ -268,14 +268,17 @@ fn run() -> Result<()> {
         }
         Some(Command::Tui { inputs, out, pipe }) => {
             let (opts, pref) = pipe.resolve(cfg)?;
-            return tui::run(cfg, opts, pref, out, inputs);
+            return tui::run(
+                &config::config_path(cli.config.as_deref()),
+                opts,
+                pref,
+                out,
+                inputs,
+            );
         }
         Some(Command::Doctor) => return doctor(cfg),
         Some(Command::Config) => {
-            return tui::config_editor::run(
-                &config::config_path(cli.config.as_deref()),
-                cfg.clone(),
-            );
+            return tui::run_config(&config::config_path(cli.config.as_deref()));
         }
         None => {}
     }
@@ -283,7 +286,13 @@ fn run() -> Result<()> {
     if cli.inputs.is_empty() {
         if tui::interactive() {
             let (opts, pref) = cli.pipe.resolve(cfg)?;
-            return tui::run(cfg, opts, pref, cli.out, Vec::new());
+            return tui::run(
+                &config::config_path(cli.config.as_deref()),
+                opts,
+                pref,
+                cli.out,
+                Vec::new(),
+            );
         }
         use clap::CommandFactory;
         Cli::command().print_help()?;
