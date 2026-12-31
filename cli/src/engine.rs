@@ -72,7 +72,8 @@ pub struct Devices {
 }
 
 impl Devices {
-    fn from_engine(list: &[(&'static str, String)]) -> Self {
+    /// From the engine's (stage, device) list; a stage it did not load is "none".
+    pub fn from_engine(list: &[(&'static str, String)]) -> Self {
         let get = |name: &str| {
             list.iter()
                 .find(|(k, _)| *k == name)

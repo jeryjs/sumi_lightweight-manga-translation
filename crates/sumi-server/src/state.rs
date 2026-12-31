@@ -102,6 +102,8 @@ pub struct State {
     pub req_seq: AtomicU64,
     /// identity of models + backend + build that goes into every job id (crate::identity)
     pub engine_version: String,
+    /// (stage, device) each engine stage loaded on, e.g. ("detect", "cuda"); read-only after load
+    pub devices: Vec<(&'static str, String)>,
     pub hooks: TestHooks,
     hold: Option<Arc<Hold>>,
 }
@@ -154,12 +156,14 @@ impl State {
         let engine_cfg = cfg.engine;
         let capacity = cfg.settings.queue_max.saturating_add(64).max(16);
         let runner_hold = hold.clone();
+        let devices = Arc::new(Mutex::new(Vec::new()));
+        let d2 = devices.clone();
         let queue = Arc::new(GpuQueue::start(capacity, move || {
-            Ok(ServerRunner::new(
-                sumi_engine::Engine::load(&engine_cfg)?,
-                runner_hold,
-            ))
+            let engine = sumi_engine::Engine::load(&engine_cfg)?;
+            *d2.lock().expect("devices lock") = engine.devices.clone();
+            Ok(ServerRunner::new(engine, runner_hold))
         })?);
+        let devices = devices.lock().expect("devices lock").clone();
         let identity = identity
             .join()
             .map_err(|_| anyhow::anyhow!("identity thread panicked"))?;
@@ -178,6 +182,7 @@ impl State {
             submit_tx,
             req_seq: AtomicU64::new(1),
             engine_version: identity.version,
+            devices,
             hooks: cfg.hooks,
             hold,
         });

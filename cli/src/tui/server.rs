@@ -176,13 +176,8 @@ pub fn run_local_batch(
                 send(EngineEvent::Fatal("the server is stopping".into()));
                 return;
             };
-            let d = st.settings.device.clone();
-            let devices = Devices {
-                detect: d.clone(),
-                ocr: d.clone(),
-                inpaint: d.clone(),
-                translate: d,
-            };
+            // the devices each stage of the server's engine actually loaded on
+            let devices = Devices::from_engine(&st.devices);
             send(EngineEvent::Shared {
                 device: devices.detect.clone(),
             });
