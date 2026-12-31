@@ -132,6 +132,9 @@ pub const THEMES: &[&str] = &["system", "ai", "matcha", "sakura", "sumi"];
 pub struct Serve {
     pub host: Option<String>,
     pub port: Option<u16>,
+    /// show the bearer token in sumi serve's banner (default true); `sumi serve --token-hidden`
+    /// overrides. Hidden, no log line carries it.
+    pub show_token: Option<bool>,
 }
 
 impl Serve {
@@ -606,6 +609,13 @@ mod tests {
         assert!(Config::parse("[serve]\nhost = \"0.0.0.0:80\"").is_err());
         assert!(Config::parse("[serve]\nport = 70000").is_err());
         assert!(Config::parse("[serve]\nbind = \"x\"").is_err());
+        assert_eq!(
+            Config::parse("[serve]\nshow_token = false")
+                .unwrap()
+                .serve
+                .show_token,
+            Some(false)
+        );
         assert_eq!(
             Config::parse("").unwrap().serve.layer(),
             sumi_runtime::bind::Layer::default()
