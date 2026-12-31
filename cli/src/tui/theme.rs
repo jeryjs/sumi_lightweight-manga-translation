@@ -118,8 +118,9 @@ pub fn button(enabled: bool, hovered: bool, primary: bool) -> Style {
         (true, true, true) => block(c.warn, c.on_accent).add_modifier(BOLD),
         (true, false, true) => block(c.accent, c.on_accent).add_modifier(BOLD),
         (true, true, false) => block(c.accent, c.on_accent).add_modifier(BOLD),
-        // system: the terminal's fg as a block (light on dark, dark on light)
-        (true, false, false) if sys() => Style::default().add_modifier(REV),
+        // system: plain terminal fg, underlined; reverse video stays for hover / primary only, so
+        // idle buttons are not heavy slabs on light schemes
+        (true, false, false) if sys() => Style::default().add_modifier(Modifier::UNDERLINED),
         (true, false, false) => Style::default().fg(c.text).bg(c.faint),
     }
 }
@@ -224,6 +225,10 @@ mod tests {
             );
             assert!(s.bg.is_none() || s.bg == Some(Color::Reset), "{s:?}");
         }
+        // an idle button is not a reverse-video slab (light terminals); hover / primary are
+        assert!(!button(true, false, false).add_modifier.contains(REV));
+        assert!(button(true, true, false).add_modifier.contains(REV));
+        assert!(button(true, false, true).add_modifier.contains(REV));
         // muted and faint render differently
         assert_ne!(muted(), faint());
         set("ai");
