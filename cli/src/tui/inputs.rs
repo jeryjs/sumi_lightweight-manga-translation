@@ -129,6 +129,11 @@ impl InputSet {
         }
     }
 
+    /// Path of root `i` (a file or a folder as added).
+    pub fn root_path(&self, i: usize) -> Option<&Path> {
+        self.roots.get(i).map(|r| r.path.as_path())
+    }
+
     pub fn is_empty(&self) -> bool {
         self.roots.is_empty()
     }

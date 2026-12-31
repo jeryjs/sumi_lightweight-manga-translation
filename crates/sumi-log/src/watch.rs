@@ -7,29 +7,33 @@
 //! The thread never logs, so it cannot feed itself.
 
 use std::io;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crate::Ring;
 
-/// Longest the thread blocks before it re-checks for a stop.
-const POLL: Duration = Duration::from_millis(100);
+/// Longest single block; a stop wakes the thread at once, so this only bounds a lost wake-up.
+const IDLE: Duration = Duration::from_secs(3600);
 
 struct Shared {
     stop: AtomicBool,
     every_ms: AtomicU64,
+    /// the pause between two notifications waits here (a stop interrupts it)
+    pause: Mutex<()>,
+    resume: Condvar,
 }
 
 fn ms(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
-/// Calls a callback after new ring records, coalesced to one call per interval. Dropping it
-/// stops and joins the thread (within about 100 ms).
+/// Calls a callback after new ring records, coalesced to one call per interval. The thread blocks
+/// (no polling) until a record or a stop arrives. Dropping it stops and joins the thread at once.
 pub struct Watch {
     shared: Arc<Shared>,
+    ring: Arc<Ring>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -43,30 +47,37 @@ impl Watch {
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
             every_ms: AtomicU64::new(ms(every)),
+            pause: Mutex::new(()),
+            resume: Condvar::new(),
         });
-        let s = shared.clone();
+        let (s, r) = (shared.clone(), ring.clone());
         let thread = std::thread::Builder::new()
             .name("sumi-log-watch".into())
             .spawn(move || {
-                let mut seen = ring.seq();
-                while !s.stop.load(Ordering::Acquire) {
-                    let now = ring.wait(seen, POLL);
-                    if now <= seen || s.stop.load(Ordering::Acquire) {
+                let mut seen = r.seq();
+                loop {
+                    let now = r.wait_while(IDLE, |n| n <= seen && !s.stop.load(Ordering::Acquire));
+                    if s.stop.load(Ordering::Acquire) {
+                        return;
+                    }
+                    if now <= seen {
                         continue;
                     }
                     seen = now;
                     notify();
                     // records pushed meanwhile make the next wait return at once
-                    let mut left = s.every_ms.load(Ordering::Relaxed);
-                    while left > 0 && !s.stop.load(Ordering::Acquire) {
-                        let step = left.min(ms(POLL));
-                        std::thread::sleep(Duration::from_millis(step));
-                        left -= step;
+                    let every = Duration::from_millis(s.every_ms.load(Ordering::Relaxed));
+                    if !every.is_zero() {
+                        let g = s.pause.lock().unwrap_or_else(|e| e.into_inner());
+                        let _ = s
+                            .resume
+                            .wait_timeout_while(g, every, |_| !s.stop.load(Ordering::Acquire));
                     }
                 }
             })?;
         Ok(Self {
             shared,
+            ring,
             thread: Some(thread),
         })
     }
@@ -80,6 +91,11 @@ impl Watch {
 impl Drop for Watch {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Release);
+        {
+            let _g = self.shared.pause.lock().unwrap_or_else(|e| e.into_inner());
+            self.shared.resume.notify_all();
+        }
+        self.ring.wake();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }

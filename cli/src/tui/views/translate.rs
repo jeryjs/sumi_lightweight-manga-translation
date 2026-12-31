@@ -8,22 +8,77 @@ use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Gauge, Paragraph, Wrap};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, Gauge, Paragraph};
 
-use sumi::models::Need;
+use sumi::models::{ModelStatus, Need};
 
 use super::super::commands::{Cmd, Scope, labeled};
 use super::super::inputs::parse_dropped;
-use super::super::overlays::{models::Models, select::Select};
+use super::super::overlays::menu::{Do, Entry, Menu};
+use super::super::overlays::{select::Select, translator};
 use super::super::shell::{Effect, Layer};
 use super::super::state::{DEVICES, LANGS, Pick, Start, State, open_path};
 use super::super::theme as t;
 use super::super::widgets::{
-    Btn, Flow, Scroll, Ui, chip, chip_width, clip, line, pane, row_bg, scrollbar,
+    Btn, Flow, Scroll, Ui, chip, chip_width, clip, line, pane, row_bg, width,
 };
 
 const STAGES: &[&str] = &["detect", "ocr", "translate", "inpaint", "letter", "sfx"];
 const T: Scope = Scope::Translate;
+/// width of the configuration's label column
+const LABEL_W: u16 = 12;
+
+/// A configuration label in the label column.
+fn label(f: &mut Frame, r: Rect, text: &str, xv: u16) {
+    line(
+        f,
+        Rect::new(r.x, r.y, xv.saturating_sub(1), 1),
+        Line::styled(text.to_string(), t::muted()),
+    );
+}
+
+/// The detected GPU as one line and its colour.
+fn gpu_line(st: &State) -> (String, Style) {
+    match &st.gpus {
+        None => ("detecting GPU…".to_string(), t::faint()),
+        Some(g) if g.is_empty() => ("no CUDA GPU detected · CPU only".to_string(), t::muted()),
+        Some(g) if !st.cuda => (
+            format!("◆ {} · no CUDA runtime, CPU", g.join("  ◆ ")),
+            Style::default().fg(t::warn()),
+        ),
+        Some(g) => (
+            format!("◆ {}", g.join("  ◆ ")),
+            Style::default().fg(t::ok()),
+        ),
+    }
+}
+
+/// Word-wrap to at most `max` lines of `w` cells; the last line ends in `…` when cut.
+fn wrap(s: &str, w: usize, max: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for word in s.split(' ') {
+        let cand = if cur.is_empty() {
+            word.to_string()
+        } else {
+            format!("{cur} {word}")
+        };
+        if cur.is_empty() || usize::from(width(&cand)) <= w {
+            cur = cand;
+        } else {
+            out.push(std::mem::replace(&mut cur, word.to_string()));
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    if max > 0 && out.len() > max {
+        let rest = out[max - 1..].join(" ");
+        out.truncate(max - 1);
+        out.push(rest);
+    }
+    out.into_iter().map(|l| clip(&l, w)).collect()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Opt {
@@ -47,8 +102,11 @@ enum A {
     Lang(usize),
     Translator,
     Toggle(Opt),
-    Models,
     Choose,
+    /// a model line of the configuration (opens Choose models)
+    Stage(usize),
+    /// a read-only value with a tooltip (0 GPU, 1 translator routes)
+    Info(u8),
     Start,
     Cancel,
     Serve,
@@ -79,7 +137,7 @@ fn button_row(
             if !label.is_empty() {
                 line(
                     f,
-                    Rect::new(r.x, r.y, 10, 1),
+                    Rect::new(r.x, r.y, xv.saturating_sub(1), 1),
                     Line::styled(label.to_string(), t::muted()),
                 );
             }
@@ -163,7 +221,7 @@ impl Translate {
         let zone = Rect::new(r.x + 1, r.y, r.width.saturating_sub(2), r.height);
         let blk = Block::default()
             .borders(Borders::ALL)
-            .border_type(BorderType::Double)
+            .border_type(BorderType::Rounded)
             .border_style(if hot {
                 Style::default().fg(t::warn())
             } else {
@@ -260,7 +318,7 @@ impl Translate {
             }
         }
         fl.finish();
-        scrollbar(f, r, &self.tree);
+        self.ui.bar(f, r, &self.tree, A::Tree);
     }
 
     fn draw_output(&mut self, f: &mut Frame, r: Rect, st: &State) {
@@ -305,8 +363,9 @@ impl Translate {
                         | A::Lang(_)
                         | A::Translator
                         | A::Toggle(_)
-                        | A::Models
+                        | A::Stage(_)
                         | A::Choose
+                        | A::Info(_)
                 )
             }),
         );
@@ -316,95 +375,83 @@ impl Translate {
         if let Some(vy) = self.ui.focused_vy() {
             self.cfg.reveal(vy, 1);
         }
+        // label column | value column; the last column is the scrollbar's
         let body = Rect::new(
             inner.x + 1,
             inner.y,
-            inner.width.saturating_sub(2),
+            inner.width.saturating_sub(3),
             inner.height,
         );
-        let mut fl = Flow::new(body, &mut self.cfg);
-        let xv = 11u16;
-        let vw = body.width.saturating_sub(xv + 1);
+        let xv = LABEL_W;
+        let vw = body.width.saturating_sub(xv);
+        // plain-text values start where button labels do (buttons pad one cell)
+        let tw = vw.saturating_sub(1);
         let run = st.running();
-        // short panes drop the blank line between sections
-        let gap = u16::from(inner.height >= 24);
+        let mut fl = Flow::new(body, &mut self.cfg);
+        // short panes drop the blank line between groups
+        let gap = u16::from(inner.height >= 22);
 
+        // Device: a segmented choice, the detected GPU under it
         let dev: Vec<_> = DEVICES
             .iter()
             .enumerate()
             .map(|(i, d)| (d.to_string(), A::Device(i), !run, st.device == i))
             .collect();
-        button_row(f, &mut self.ui, &mut fl, "Runtime", xv, &dev);
-        if let Some(r) = fl.next(1) {
-            let (gpu, gst) = match &st.gpus {
-                None => ("detecting GPU…".to_string(), t::faint()),
-                Some(g) if g.is_empty() => {
-                    ("no CUDA GPU detected · CPU only".to_string(), t::muted())
-                }
-                Some(g) if !st.cuda => (
-                    format!("◆ {} · no CUDA runtime, CPU", g.join("  ◆ ")),
-                    Style::default().fg(t::warn()),
-                ),
-                Some(g) => (
-                    format!("◆ {}", g.join("  ◆ ")),
-                    Style::default().fg(t::ok()),
-                ),
-            };
-            line(
-                f,
-                Rect::new(r.x + xv, r.y, vw, 1),
-                Line::styled(clip(&gpu, vw as usize), gst),
-            );
+        button_row(f, &mut self.ui, &mut fl, "Device", xv, &dev);
+        let (gpu, gst) = gpu_line(st);
+        if let Some(rr) = fl.next(1) {
+            let vr = Rect::new(rr.x + xv + 1, rr.y, tw, 1);
+            line(f, vr, Line::styled(clip(&gpu, usize::from(tw)), gst));
+            self.ui.hit(vr, A::Info(0));
+            self.ui.tip(A::Info(0), gpu.clone());
         }
         fl.gap(gap);
 
+        // Language
         let langs: Vec<_> = ["Auto", "Japanese", "Chinese"]
             .iter()
             .enumerate()
             .map(|(i, n)| (n.to_string(), A::Lang(i), !run, st.opts.lang == LANGS[i]))
             .collect();
-        button_row(f, &mut self.ui, &mut fl, "Source", xv, &langs);
+        button_row(f, &mut self.ui, &mut fl, "Language", xv, &langs);
         fl.gap(gap);
 
-        // the translator in effect; the button opens the Translator overlay
-        let (desc, warn) = super::super::overlays::translator::summary(st);
+        // Translator: the button, then the routes in full (wrapped; the tooltip has all of it)
+        let (desc, warn) = translator::summary(st);
+        let lbl = labeled("Change…", T, Cmd::Translator);
         let vy = fl.vy();
+        let tb = Btn::new(&lbl, A::Translator)
+            .enabled(!run)
+            .vy(vy)
+            .tip("per-language routes, endpoint profiles and API keys");
         match fl.next(1) {
-            Some(r) => {
+            Some(rr) => {
+                label(f, rr, "Translator", xv);
+                tb.draw(f, &mut self.ui, rr.x + xv, rr.y);
+            }
+            None => tb.hidden(&mut self.ui),
+        }
+        let dst = if warn {
+            Style::default().fg(t::warn())
+        } else {
+            Style::default().fg(t::text())
+        };
+        let lines = wrap(&desc, usize::from(tw), 2);
+        if let Some(rr) = fl.next(lines.len() as u16) {
+            for (i, l) in lines.iter().enumerate() {
                 line(
                     f,
-                    Rect::new(r.x, r.y, 10, 1),
-                    Line::styled("Translate", t::muted()),
-                );
-                let lbl = labeled("Translator…", T, Cmd::Translator);
-                let w = Btn::new(&lbl, A::Translator).enabled(!run).vy(vy).draw(
-                    f,
-                    &mut self.ui,
-                    r.x + xv,
-                    r.y,
-                );
-                let x = r.x + xv + w + 1;
-                let room = r.right().saturating_sub(x);
-                line(
-                    f,
-                    Rect::new(x, r.y, room, 1),
-                    Line::styled(
-                        clip(&desc, room as usize),
-                        if warn {
-                            Style::default().fg(t::warn())
-                        } else {
-                            t::muted()
-                        },
-                    ),
+                    Rect::new(rr.x + xv + 1, rr.y + i as u16, tw, 1),
+                    Line::styled(l.clone(), dst),
                 );
             }
-            None => Btn::new("Translator…", A::Translator)
-                .vy(vy)
-                .hidden(&mut self.ui),
+            self.ui
+                .hit(Rect::new(rr.x + xv + 1, rr.y, tw, rr.height), A::Info(1));
         }
+        self.ui.tip(A::Info(1), desc.clone());
         fl.gap(gap);
 
-        // stage chips, wrapped greedily
+        // Stages: toggle chips, wrapped greedily
         let chips = [
             ("SFX", st.opts.sfx, Opt::Sfx),
             ("CAPS", st.opts.uppercase, Opt::Uppercase),
@@ -425,20 +472,16 @@ impl Translate {
         for (k, row) in rows.iter().enumerate() {
             let vy = fl.vy();
             match fl.next(1) {
-                Some(r) => {
+                Some(rr) => {
                     if k == 0 {
-                        line(
-                            f,
-                            Rect::new(r.x, r.y, 10, 1),
-                            Line::styled("Stages", t::muted()),
-                        );
+                        label(f, rr, "Stages", xv);
                     }
-                    let mut x = r.x + xv;
+                    let mut x = rr.x + xv;
                     for (name, on, o) in row {
                         x += chip(
                             f,
                             &mut self.ui,
-                            (x, r.y),
+                            (x, rr.y),
                             name,
                             *on,
                             A::Toggle(*o),
@@ -453,62 +496,120 @@ impl Translate {
                 }
             }
         }
+        for (o, tip) in [
+            (Opt::Sfx, "translate and letter sound effects too"),
+            (Opt::Uppercase, "letter the translation in capitals"),
+            (Opt::Debug, "write debug images next to each page"),
+            (Opt::Meta, "write a .json with blocks and timings per page"),
+        ] {
+            self.ui.tip(A::Toggle(o), tip);
+        }
         fl.gap(gap);
 
-        let mut spans: Vec<Span<'static>> = Vec::new();
-        let mut missing = 0usize;
-        for m in st.models.iter().filter(|m| m.need != Need::Unused) {
-            let (icon, s) = match (m.present, m.need) {
+        // Models: one line per stage (stage · model · installed or not)
+        let mut used: Vec<&ModelStatus> = st
+            .models
+            .iter()
+            .filter(|m| m.need != Need::Unused)
+            .collect();
+        used.sort_by_key(|m| m.model.stage);
+        let missing = used
+            .iter()
+            .filter(|m| !m.present && m.need == Need::Required)
+            .count();
+        for (k, m) in used.iter().enumerate() {
+            let a = A::Stage(k);
+            let Some(rr) = fl.next(1) else { continue };
+            if k == 0 {
+                label(f, rr, "Models", xv);
+            }
+            let (mark, ms) = match (m.present, m.need) {
                 (true, _) => ("✓", Style::default().fg(t::ok())),
-                (false, Need::Required) => {
-                    missing += 1;
-                    ("✕", t::accent())
-                }
-                _ => ("○", Style::default().fg(t::warn())),
+                (false, Need::Required) => ("✕ missing", t::accent()),
+                _ => ("○ optional", Style::default().fg(t::warn())),
             };
-            spans.push(Span::styled(format!("{icon} {}  ", m.model.id), s));
-        }
-        if let Some(r) = fl.next(2) {
+            let vr = Rect::new(rr.x + xv + 1, rr.y, tw, 1);
+            let idw = usize::from(tw).saturating_sub(12 + usize::from(width(mark)));
             line(
                 f,
-                Rect::new(r.x, r.y, 10, 1),
-                Line::styled("Models", t::muted()),
+                vr,
+                Line::from(vec![
+                    Span::styled(format!("{:<10} ", m.model.stage.as_str()), t::muted()),
+                    Span::styled(
+                        format!("{:<idw$} ", clip(&m.model.id, idw)),
+                        if self.ui.hovered(a) {
+                            t::accent()
+                        } else {
+                            t::title()
+                        },
+                    ),
+                    Span::styled(mark, ms),
+                ]),
             );
-            let mr = Rect::new(r.x + xv, r.y, vw, 2);
-            f.render_widget(
-                Paragraph::new(Line::from(spans)).wrap(Wrap { trim: true }),
-                mr,
+            self.ui.hit(vr, a);
+            self.ui.tip(
+                a,
+                format!(
+                    "{} · {} · click: Choose models",
+                    m.model.id, m.model.description
+                ),
             );
-            self.ui.hit(mr, A::Models);
         }
-        let alert = missing > 0 || st.ort.is_none();
-        let mtxt = if st.ort.is_none() {
-            labeled("⚠ Runtime missing · details", T, Cmd::Models)
-        } else if missing > 0 {
-            labeled(&format!("⇩ Get {missing} missing model(s)"), T, Cmd::Models)
+        if st.ort.is_none()
+            && let Some(rr) = fl.next(1)
+        {
+            let vr = Rect::new(rr.x + xv + 1, rr.y, tw, 1);
+            line(
+                f,
+                vr,
+                Line::styled(
+                    clip(
+                        "⚠ ONNX Runtime missing · click for details",
+                        usize::from(vw),
+                    ),
+                    t::accent(),
+                ),
+            );
+            self.ui.hit(vr, A::Stage(usize::MAX));
+            self.ui.tip(
+                A::Stage(usize::MAX),
+                "put onnxruntime.dll next to sumi.exe or in runtime/ort/",
+            );
+        }
+        fl.gap(u16::from(inner.height >= 16));
+        let choose = if missing > 0 {
+            labeled(
+                &format!("⇩ Choose models · {missing} missing"),
+                T,
+                Cmd::ChooseModels,
+            )
         } else {
-            labeled("Manage models", T, Cmd::Models)
+            labeled("Choose models", T, Cmd::ChooseModels)
         };
-        let choose = labeled("Choose models", T, Cmd::ChooseModels);
-        button_row(
-            f,
-            &mut self.ui,
-            &mut fl,
-            "",
-            xv,
-            &[
-                (format!("{mtxt} "), A::Models, true, alert),
-                (choose, A::Choose, !run && st.dl.is_none(), false),
-            ],
-        );
+        let vy = fl.vy();
+        let cb = Btn::new(&choose, A::Choose)
+            .primary(true)
+            .enabled(!run)
+            .vy(vy)
+            .tip("a model per stage · its Manage tab (m) downloads and shows what is installed");
+        match fl.next(1) {
+            Some(rr) => {
+                cb.draw(f, &mut self.ui, rr.x + xv, rr.y);
+            }
+            None => cb.hidden(&mut self.ui),
+        }
         if let Some(d) = &st.loaded {
             fl.gap(1);
-            if let Some(r) = fl.next(1) {
-                line(f, r, Line::styled(clip(d, r.width as usize), t::faint()));
+            if let Some(rr) = fl.next(1) {
+                line(
+                    f,
+                    Rect::new(rr.x + xv + 1, rr.y, tw, 1),
+                    Line::styled(clip(d, usize::from(tw)), t::faint()),
+                );
             }
         }
         fl.finish();
-        scrollbar(f, inner, &self.cfg);
+        self.ui.bar(f, inner, &self.cfg, A::Config);
     }
 
     fn draw_footer(&mut self, f: &mut Frame, r: Rect, st: &State) {
@@ -544,9 +645,11 @@ impl Translate {
             labeled("", Scope::Global, Cmd::Palette).trim()
         );
         let sw = qx.saturating_sub(x + 1);
-        let (msg, ms) = match st.blocker() {
-            Some(b) if !st.running() && st.dl.is_none() => (b, t::accent()),
-            _ => (st.status.clone(), t::muted()),
+        // the hovered control's tooltip, else what blocks translation
+        let (msg, ms) = match (self.ui.hover_tip(), st.blocker()) {
+            (Some(tip), _) => (tip, t::muted()),
+            (None, Some(b)) if !st.running() && st.dl.is_none() => (b, t::accent()),
+            _ => (String::new(), t::muted()),
         };
         if x < qx {
             line(
@@ -598,7 +701,17 @@ impl Translate {
                 *v = !*v;
                 st.refresh_models();
             }
-            A::Models => return self.command(Cmd::Models, st),
+            A::Stage(_) => {
+                let manage = st.ort.is_none() || !st.missing(true).is_empty();
+                return self.command(
+                    if manage {
+                        Cmd::Models
+                    } else {
+                        Cmd::ChooseModels
+                    },
+                    st,
+                );
+            }
             A::Choose => return self.command(Cmd::ChooseModels, st),
             A::Start => return self.command(Cmd::Translate, st),
             A::Cancel => {
@@ -626,7 +739,7 @@ fn draw_progress(f: &mut Frame, st: &State, r: Rect) {
         Gauge::default()
             .ratio(done as f64 / total as f64)
             .label(format!("{done}/{total} · {elapsed:.0}s"))
-            .gauge_style(Style::default().fg(t::accent_c()).bg(t::faint_c())),
+            .gauge_style(t::gauge()),
         Rect::new(gauge.x + 1, gauge.y + 1, gauge.width.saturating_sub(2), 1),
     );
     let lines: Vec<Line> = b
@@ -708,7 +821,7 @@ impl Layer for Translate {
         let busy = st.running() || st.picking;
         match c {
             Cmd::Translate => match st.start() {
-                Start::Blocked => Some(Effect::Open(Box::new(Models::open(st)))),
+                Start::Blocked => Some(Effect::Open(Box::new(Select::manage(st)))),
                 _ => Some(Effect::Redraw),
             },
             Cmd::CancelBatch => st.cancel().then_some(Effect::Redraw),
@@ -719,9 +832,13 @@ impl Layer for Translate {
             Cmd::OutputDir if !busy => self.act(A::PickOutput, st),
             Cmd::OpenOutput => self.act(A::OpenOutput, st),
             Cmd::Serve => self.act(A::Serve, st),
-            Cmd::Models => Some(Effect::Open(Box::new(Models::open(st)))),
-            Cmd::ChooseModels if !st.running() && st.dl.is_none() => {
-                Some(Effect::Open(Box::new(Select::open(st))))
+            Cmd::Models => Some(Effect::Open(Box::new(Select::manage(st)))),
+            Cmd::ChooseModels if !st.running() => {
+                Some(Effect::Open(Box::new(if st.dl.is_some() {
+                    Select::manage(st)
+                } else {
+                    Select::open(st)
+                })))
             }
             Cmd::Translator if !st.running() => Some(Effect::Open(Box::new(
                 super::super::overlays::translator::Translator::open(st),
@@ -742,30 +859,82 @@ impl Layer for Translate {
     }
 
     fn mouse(&mut self, m: MouseEvent, st: &mut State) -> Option<Effect> {
+        if let Some(op) = self.ui.scroll_op(&m) {
+            let s = match op.target() {
+                Some(A::Tree) => &mut self.tree,
+                Some(A::Config) => &mut self.cfg,
+                _ => return None,
+            };
+            let moved = op.apply(s, 2);
+            return moved.then_some(Effect::Redraw);
+        }
         match m.kind {
             MouseEventKind::Moved => self.ui.hover_at(m.column, m.row).then_some(Effect::Redraw),
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
-                let d = if m.kind == MouseEventKind::ScrollUp {
-                    -2
-                } else {
-                    2
-                };
-                let changed = match self.ui.scroll_at(m.column, m.row) {
-                    Some(A::Tree) => self.tree.by(d),
-                    Some(A::Config) => self.cfg.by(d),
-                    _ => false,
-                };
-                changed.then_some(Effect::Redraw)
-            }
             MouseEventKind::Down(MouseButton::Left) => {
                 let a = self.ui.at(m.column, m.row)?;
-                if !matches!(a, A::TreeRow(_) | A::RemoveRoot(_) | A::Models) {
+                if !matches!(
+                    a,
+                    A::TreeRow(_) | A::RemoveRoot(_) | A::Stage(_) | A::Info(_)
+                ) {
                     self.ui.focus = Some(a);
+                }
+                // double-click a page root: open its folder (the first click toggled it)
+                if let A::TreeRow(i) = a
+                    && self.ui.click(a)
+                {
+                    st.inputs.toggle(i);
+                    if let Some(p) = st.inputs.root_path(i) {
+                        open_path(if p.is_dir() {
+                            p
+                        } else {
+                            p.parent().unwrap_or(p)
+                        });
+                    }
+                    return Some(Effect::Redraw);
                 }
                 self.act(a, st)
             }
+            MouseEventKind::Down(MouseButton::Right) => {
+                let a = self.ui.at(m.column, m.row)?;
+                let (title, path, root) = match a {
+                    A::TreeRow(i) | A::RemoveRoot(i) => (
+                        format!("page root {}", i + 1),
+                        st.inputs.root_path(i)?.to_path_buf(),
+                        Some(i),
+                    ),
+                    A::PickOutput | A::OpenOutput => {
+                        ("output folder".to_string(), st.out_dir.clone(), None)
+                    }
+                    _ => return None,
+                };
+                let dir = if path.is_dir() {
+                    path.clone()
+                } else {
+                    path.parent()
+                        .map_or_else(|| path.clone(), |p| p.to_path_buf())
+                };
+                let mut items = vec![
+                    Entry::new("Copy path", Do::Copy(path.display().to_string())),
+                    Entry::new("Open folder", Do::Open(dir)),
+                ];
+                if let Some(i) = root {
+                    items.push(Entry::new("Remove from list", Do::Local(i)).enabled(!st.running()));
+                }
+                Some(Effect::Open(Box::new(Menu::new(
+                    (m.column, m.row),
+                    title,
+                    items,
+                ))))
+            }
             _ => None,
         }
+    }
+
+    fn on_menu(&mut self, k: usize, st: &mut State) -> Option<Effect> {
+        (!st.running()).then(|| {
+            st.inputs.remove_root(k);
+            Effect::Redraw
+        })
     }
 
     fn paste(&mut self, text: &str, st: &mut State) -> Option<Effect> {
@@ -781,5 +950,62 @@ impl Layer for Translate {
     fn activate(&mut self, st: &mut State) -> Option<Effect> {
         let a = self.ui.focus?;
         self.act(a, st)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use sumi::engine::PipelineOptions;
+    use sumi_runtime::runtime::DevicePref;
+
+    /// Hit rect == drawn rect: every control has exactly one click target, on screen, one row
+    /// high (the wrapped translator summary excepted), covering drawn text: an empty row next to
+    /// a button never hovers it.
+    #[test]
+    fn hit_rects_match_what_is_drawn() {
+        let (w, _rx) = super::super::super::shell::channel_pair();
+        let st = State::new(
+            PipelineOptions::default(),
+            DevicePref::Auto,
+            None,
+            Vec::new(),
+            w,
+        );
+        for (cw, ch) in [(80u16, 24u16), (150, 30), (150, 42), (220, 60)] {
+            let mut term = Terminal::new(TestBackend::new(cw, ch)).expect("terminal");
+            let mut v = Translate::default();
+            term.draw(|f| v.draw(f, f.area(), &st)).expect("draw");
+            let buf = term.backend().buffer();
+            let hits = v.ui.hits();
+            assert!(!hits.is_empty());
+            for (i, (r, a)) in hits.iter().enumerate() {
+                if matches!(a, A::Tree | A::Config | A::DropZone) {
+                    continue;
+                }
+                assert!(
+                    r.right() <= cw && r.bottom() <= ch,
+                    "{a:?} {r:?} off screen at {cw}x{ch}"
+                );
+                assert!(
+                    hits.iter().enumerate().all(|(j, (_, b))| j == i || b != a),
+                    "{a:?} has two click targets at {cw}x{ch}"
+                );
+                if !matches!(a, A::Info(1)) {
+                    assert_eq!(r.height, 1, "{a:?} {r:?} at {cw}x{ch}");
+                }
+                let drawn = (r.x..r.right())
+                    .any(|x| (r.y..r.bottom()).any(|y| !buf[(x, y)].symbol().trim().is_empty()));
+                assert!(drawn, "{a:?} {r:?} covers only blank cells at {cw}x{ch}");
+            }
+        }
+    }
+
+    #[test]
+    fn wrap_keeps_words_and_marks_a_cut() {
+        assert_eq!(wrap("aa bb cc", 5, 2), ["aa bb", "cc"]);
+        assert_eq!(wrap("aa bb cc dd ee", 5, 2), ["aa bb", "cc d…"]);
     }
 }

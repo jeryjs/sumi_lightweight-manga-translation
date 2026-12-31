@@ -18,7 +18,7 @@ use super::super::shell::{Effect, Layer, centered, overlay_box};
 use super::super::state::State;
 use super::super::theme as t;
 use super::super::widgets::text_input::{Edit, TextInput};
-use super::super::widgets::{Btn, Flow, Scroll, Ui, clip, line, row_bg, scrollbar, width};
+use super::super::widgets::{Btn, Flow, Scroll, ScrollOp, Ui, clip, line, row_bg, width};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Field {
@@ -368,7 +368,7 @@ impl Layer for Settings {
         }
         fl.finish();
         self.scroll = scroll;
-        scrollbar(f, body, &self.scroll);
+        self.ui.bar(f, body, &self.scroll, A::Body);
 
         let mut x = x0;
         let s = labeled("✓ Save", Scope::Settings, Cmd::Save);
@@ -461,6 +461,14 @@ impl Layer for Settings {
     }
 
     fn mouse(&mut self, m: MouseEvent, _st: &mut State) -> Option<Effect> {
+        // scrollbar press / drag / release (the wheel scrolls the body anywhere, below)
+        if let Some(op) = self
+            .ui
+            .scroll_op(&m)
+            .filter(|o| !matches!(o, ScrollOp::Wheel(..)))
+        {
+            return op.apply(&mut self.scroll, 2).then_some(Effect::Redraw);
+        }
         match m.kind {
             MouseEventKind::Moved => self.ui.hover_at(m.column, m.row).then_some(Effect::Redraw),
             MouseEventKind::ScrollUp => self.scroll.by(-2).then_some(Effect::Redraw),

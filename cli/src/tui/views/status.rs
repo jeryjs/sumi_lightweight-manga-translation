@@ -17,14 +17,14 @@ use ratatui::widgets::Paragraph;
 use sumi::models::{self, ModelStatus, Need};
 
 use super::super::commands::{Cmd, Scope, labeled};
-use super::super::overlays::{models::Models, select::Select};
+use super::super::overlays::select::Select;
 use super::super::server::Row;
 use super::super::shell::{Effect, Layer, Waker};
 use super::super::state::{DEVICES, State};
 use super::super::sysinfo::{History, Sampler};
 use super::super::theme as t;
 use super::super::widgets::{
-    Btn, Flow, Scroll, Ui, chip, chip_width, clip, line, pane, row_bg, scrollbar, width,
+    Btn, Flow, Scroll, Ui, chip, chip_width, clip, line, pane, row_bg, width,
 };
 
 const S: Scope = Scope::Status;
@@ -124,13 +124,8 @@ fn human(b: u64) -> String {
     }
 }
 
-fn ms(v: f64) -> String {
-    if v >= 1000.0 {
-        format!("{:.1}s", v / 1000.0)
-    } else {
-        format!("{v:.0}ms")
-    }
-}
+// durations read like `sumi serve`'s console
+use sumi_server::console::dur as ms;
 
 /// Gauge colour by fill.
 fn level(frac: f64) -> Color {
@@ -673,7 +668,7 @@ impl Status {
             }
         }
         fl.finish();
-        scrollbar(f, list, &self.hist);
+        self.ui.bar(f, list, &self.hist, A::History);
         if let Some(i) = sel
             && detail.height > 0
         {
@@ -704,7 +699,7 @@ impl Status {
         }
     }
 
-    fn draw_foot(&mut self, f: &mut Frame, foot: Rect, st: &State) {
+    fn draw_foot(&mut self, f: &mut Frame, foot: Rect) {
         let live = self.sampler.as_ref().is_some_and(Sampler::live);
         let label = labeled(if live { "live" } else { "paused" }, S, Cmd::StatusLive);
         let cw = if self.sampler.is_some() {
@@ -715,8 +710,11 @@ impl Status {
         let [msg, ch] =
             Layout::horizontal([Constraint::Min(0), Constraint::Length(cw)]).areas(foot);
         f.render_widget(
-            Paragraph::new(clip(&format!(" {}", st.status), usize::from(msg.width)))
-                .style(t::muted()),
+            Paragraph::new(clip(
+                &format!(" {}", self.ui.hover_tip().unwrap_or_default()),
+                usize::from(msg.width),
+            ))
+            .style(t::muted()),
             msg,
         );
         if cw > 0 {
@@ -728,14 +726,14 @@ impl Status {
         match a {
             A::Live => {
                 let live = self.sampler.as_ref()?.toggle();
-                st.status = if live {
+                st.say(if live {
                     "live gauges on".into()
                 } else {
                     "live gauges paused".into()
-                };
+                });
                 Some(Effect::Redraw)
             }
-            A::Models => Some(Effect::Open(Box::new(Models::open(st)))),
+            A::Models => Some(Effect::Open(Box::new(Select::manage(st)))),
             A::Choose => Some(Effect::Open(Box::new(Select::open(st)))),
             A::Serve => {
                 st.toggle_server();
@@ -819,7 +817,7 @@ impl Layer for Status {
         if rest.height >= 3 {
             self.draw_history(f, rest, st, now);
         }
-        self.draw_foot(f, foot, st);
+        self.draw_foot(f, foot);
         self.ui.end();
     }
 
@@ -866,17 +864,16 @@ impl Layer for Status {
     }
 
     fn mouse(&mut self, m: MouseEvent, st: &mut State) -> Option<Effect> {
+        if let Some(op) = self.ui.scroll_op(&m) {
+            let s = match op.target() {
+                Some(A::History) => &mut self.hist,
+                _ => return None,
+            };
+            let moved = op.apply(s, 2);
+            return moved.then_some(Effect::Redraw);
+        }
         match m.kind {
             MouseEventKind::Moved => self.ui.hover_at(m.column, m.row).then_some(Effect::Redraw),
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
-                let d = if m.kind == MouseEventKind::ScrollUp {
-                    -2
-                } else {
-                    2
-                };
-                (self.ui.scroll_at(m.column, m.row) == Some(A::History) && self.hist.by(d))
-                    .then_some(Effect::Redraw)
-            }
             MouseEventKind::Down(MouseButton::Left) => {
                 let a = self.ui.at(m.column, m.row)?;
                 if !matches!(a, A::Panel(_)) {

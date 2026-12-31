@@ -17,6 +17,7 @@ use super::engine::{EngineEvent, EngineWorker};
 use super::inputs::InputSet;
 use super::server::{self as srv, Requests, ServerMsg, ServerUi, Tab};
 use super::shell::{Msg, Waker};
+use super::toast::{Kind, Toasts};
 
 pub const DEVICES: &[&str] = &["auto", "cuda", "cpu"];
 pub const LANGS: &[&str] = &["auto", "ja", "zh"];
@@ -130,7 +131,8 @@ pub struct State {
     pub requests: Requests,
     /// cancel flag of a batch running on the server's queue
     local_cancel: Option<Arc<AtomicBool>>,
-    pub status: String,
+    /// transient messages (bottom-right toasts)
+    pub toasts: Toasts,
     /// a native picker is open
     pub picking: bool,
     pub waker: Waker,
@@ -161,7 +163,7 @@ impl State {
                 .iter()
                 .position(|d| *d == pref.as_str())
                 .unwrap_or(0),
-            status: "ready — drop pages to begin".into(),
+            toasts: Toasts::default(),
             opts,
             gpus: None,
             models: Vec::new(),
@@ -181,10 +183,30 @@ impl State {
             tested: Default::default(),
         };
         st.refresh_models();
-        if let Some(b) = st.blocker() {
-            st.status = b;
-        }
         st
+    }
+
+    /// A transient message (toast); its kind follows the wording.
+    pub fn say(&mut self, text: String) {
+        self.toasts.push(Kind::guess(&text), text);
+    }
+
+    /// A transient message of a given kind.
+    pub fn toast(&mut self, kind: Kind, text: String) {
+        self.toasts.push(kind, text);
+    }
+
+    /// Cancel a job of the in-process server (Requests context menu).
+    pub fn cancel_job(&mut self, id: &str) {
+        let Some(s) = self.server.as_ref().and_then(|s| s.state().cloned()) else {
+            return;
+        };
+        let short = id.get(..12).unwrap_or(id).to_string();
+        if sumi_server::cancel_now(&s, id) {
+            self.toast(Kind::Ok, format!("cancelled job {short}"));
+        } else {
+            self.toast(Kind::Warn, format!("job {short} already ended"));
+        }
     }
 
     pub fn running(&self) -> bool {
@@ -225,11 +247,11 @@ impl State {
             return;
         }
         let n = self.inputs.add(paths);
-        self.status = if n == 0 {
+        self.say(if n == 0 {
             "no new images found in drop".into()
         } else {
             format!("+{n} page(s)")
-        };
+        });
     }
 
     /// Open a native picker on its own thread; the answer arrives as [`Msg::Picked`].
@@ -238,7 +260,7 @@ impl State {
             return;
         }
         self.picking = true;
-        self.status = "waiting for the file dialog…".into();
+        self.say("waiting for the file dialog…".into());
         let w = self.waker.clone();
         let out = self.out_dir.clone();
         std::thread::Builder::new()
@@ -270,14 +292,14 @@ impl State {
     pub fn on_picked(&mut self, what: Pick, r: Option<Vec<PathBuf>>) {
         self.picking = false;
         let Some(v) = r else {
-            self.status = "nothing picked".into();
+            self.say("nothing picked".into());
             return;
         };
         match what {
             Pick::Files | Pick::Folder => self.add_inputs(v),
             Pick::Output => {
                 if let Some(d) = v.into_iter().next() {
-                    self.status = format!("output: {}", d.display());
+                    self.say(format!("output: {}", d.display()));
                     self.out_dir = d;
                 }
             }
@@ -290,14 +312,14 @@ impl State {
     }
 
     pub fn set_models_dir(&mut self, d: Option<PathBuf>) {
-        self.status = match sumi::config::save_models_dir(d.as_deref()) {
+        self.say(match sumi::config::save_models_dir(d.as_deref()) {
             Ok(p) => format!(
                 "models folder: {} (saved to {})",
                 sumi::config::models_dir().display(),
                 p.display()
             ),
             Err(e) => format!("could not save models folder: {e:#}"),
-        };
+        });
         self.refresh_models();
     }
 
@@ -305,7 +327,7 @@ impl State {
         if !self.running() && self.blocker().is_some() {
             self.refresh_models();
             if let Some(b) = self.blocker() {
-                self.status = b;
+                self.say(b);
                 return Start::Blocked;
             }
         }
@@ -328,7 +350,7 @@ impl State {
             finished: false,
         });
         let pref: DevicePref = DEVICES[self.device].parse().unwrap_or(DevicePref::Auto);
-        self.status = "starting…".into();
+        self.say("starting…".into());
         // one engine owner: while the API server runs, pages go to its queue after API jobs
         if let Some(s) = self.server.as_ref().and_then(|s| s.state().cloned()) {
             let c = Arc::new(AtomicBool::new(false));
@@ -356,13 +378,13 @@ impl State {
             && self.running()
         {
             c.store(true, Ordering::Relaxed);
-            self.status = "cancelling after current page…".into();
+            self.say("cancelling after current page…".into());
             return true;
         }
         match &self.engine {
             Some(e) if self.running() => {
                 e.cancel();
-                self.status = "cancelling after current page…".into();
+                self.say("cancelling after current page…".into());
                 true
             }
             _ => false,
@@ -374,17 +396,19 @@ impl State {
             b.as_mut().and_then(|b| b.pages.get_mut(i))
         }
         match ev {
-            EngineEvent::Loading => self.status = "loading models…".into(),
+            EngineEvent::Loading => self.say("loading models…".into()),
             EngineEvent::Loaded { secs, devices } => {
-                self.status = format!("models loaded in {secs:.1}s");
+                self.say(format!("models loaded in {secs:.1}s"));
                 self.loaded = Some(devices);
             }
             EngineEvent::Reused { devices } => {
-                self.status = "models already loaded".into();
+                self.say("models already loaded".into());
                 self.loaded = Some(devices);
             }
             EngineEvent::Shared { device } => {
-                self.status = format!("on the API server's engine ({device}), after API jobs");
+                self.say(format!(
+                    "on the API server's engine ({device}), after API jobs"
+                ));
             }
             EngineEvent::PageStart { index } => {
                 if let Some(p) = page(&mut self.batch, index) {
@@ -420,21 +444,21 @@ impl State {
                 if let Some(b) = &mut self.batch {
                     b.finished = true;
                 }
-                self.status = format!(
+                self.say(format!(
                     "{} {ok} ok, {failed} failed in {secs:.1}s",
                     if cancelled {
                         "cancelled —"
                     } else {
                         "done —"
                     }
-                );
+                ));
             }
             EngineEvent::Fatal(e) => {
                 if let Some(b) = &mut self.batch {
                     b.finished = true;
                 }
                 self.loaded = None;
-                self.status = format!("error: {e}");
+                self.say(format!("error: {e}"));
             }
         }
     }
@@ -447,13 +471,13 @@ impl State {
         let (get, skip): (Vec<Model>, Vec<Model>) =
             list.into_iter().partition(|m| !m.urls.is_empty());
         if let Some(m) = skip.first() {
-            self.status = format!("{}: {}", m.id, models::export_hint(m));
+            self.say(format!("{}: {}", m.id, models::export_hint(m)));
         }
         if get.is_empty() {
             return;
         }
         let ids: Vec<&str> = get.iter().map(|m| m.id.as_str()).collect();
-        self.status = format!("downloading {}…", ids.join(", "));
+        self.say(format!("downloading {}…", ids.join(", ")));
         self.dl = Some(Download::spawn(get, self.waker.clone()));
     }
 
@@ -497,13 +521,13 @@ impl State {
                 let cancelled = d.cancel.load(Ordering::Relaxed);
                 self.dl = None;
                 self.refresh_models();
-                self.status = if cancelled {
+                self.say(if cancelled {
                     "download cancelled".into()
                 } else if !failed.is_empty() {
                     format!("download failed: {}", failed.join("; "))
                 } else {
                     self.blocker().unwrap_or_else(|| "models ready ✓".into())
-                };
+                });
             }
         }
     }
@@ -511,7 +535,7 @@ impl State {
     pub fn cancel_download(&mut self) {
         if let Some(d) = &self.dl {
             d.cancel();
-            self.status = "cancelling download…".into();
+            self.say("cancelling download…".into());
         }
     }
 
@@ -522,16 +546,16 @@ impl State {
         match &mut self.server {
             Some(s) if s.running() => {
                 if local_batch {
-                    self.status = "a batch is using the server's engine: cancel it first".into();
+                    self.say("a batch is using the server's engine: cancel it first".into());
                     return;
                 }
                 srv::stop(s, &self.waker);
-                self.status = "stopping the server…".into();
+                self.say("stopping the server…".into());
             }
             Some(_) => {}
             None => {
                 if batch {
-                    self.status = "wait for the batch to finish before serving".into();
+                    self.say("wait for the batch to finish before serving".into());
                     return;
                 }
                 // protocol v1 server (D35); casing and SFX are per-job options in the protocol
@@ -554,7 +578,7 @@ impl State {
                     self.loaded = None;
                 }
                 self.requests = Requests::default();
-                self.status = format!("starting the server on port {}…", self.serve_port);
+                self.say(format!("starting the server on port {}…", self.serve_port));
                 self.server = Some(srv::start(args, self.waker.clone()));
             }
         }
@@ -566,20 +590,21 @@ impl State {
             ServerMsg::Started(Ok(h)) => {
                 let s = self.server.as_mut()?;
                 srv::on_started(s, h);
-                self.status = format!("serving {} ({})", s.url, s.device);
+                let msg = format!("serving {} ({})", s.url, s.device);
+                self.toast(Kind::Ok, msg);
                 Some(Tab::Show)
             }
             ServerMsg::Started(Err(e)) => {
                 self.server = None;
-                self.status = format!("failed to start server: {e}");
+                self.say(format!("failed to start server: {e}"));
                 None
             }
             ServerMsg::Stopped(r) => {
                 self.server = None;
-                self.status = match r {
+                self.say(match r {
                     Ok(()) => "server stopped".into(),
                     Err(e) => format!("server stopped with an error: {e}"),
-                };
+                });
                 Some(Tab::Hide)
             }
             ServerMsg::Sync(v) => {

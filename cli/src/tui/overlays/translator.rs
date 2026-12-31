@@ -26,7 +26,7 @@ use super::super::shell::{Effect, Layer, Msg, centered, overlay_box};
 use super::super::state::State;
 use super::super::theme as t;
 use super::super::widgets::text_input::{Edit, TextInput};
-use super::super::widgets::{Btn, Flow, Scroll, Ui, clip, line, row_bg, scrollbar};
+use super::super::widgets::{Btn, Flow, Scroll, ScrollOp, Ui, clip, line, row_bg};
 
 /// Route rows: (config key, label).
 const LANGS: [(&str, &str); 3] = [("ja", "Japanese"), ("zh", "Chinese"), ("default", "Other")];
@@ -115,7 +115,7 @@ pub fn record(st: &mut State, m: &ProbeMsg) {
         }
         ProbeMsg::Saved(Ok(msg)) => {
             st.refresh_models();
-            st.status = msg.clone();
+            st.say(msg.clone());
         }
         _ => {}
     }
@@ -1318,7 +1318,7 @@ impl Layer for Translator {
                 _ => break,
             }
         }
-        scrollbar(f, body, &self.scroll);
+        self.ui.bar(f, body, &self.scroll, A::Body);
         if !self.status.is_empty() {
             line(
                 f,
@@ -1392,6 +1392,14 @@ impl Layer for Translator {
     }
 
     fn mouse(&mut self, m: MouseEvent, st: &mut State) -> Option<Effect> {
+        // scrollbar press / drag / release (the wheel scrolls the body anywhere, below)
+        if let Some(op) = self
+            .ui
+            .scroll_op(&m)
+            .filter(|o| !matches!(o, ScrollOp::Wheel(..)))
+        {
+            return op.apply(&mut self.scroll, 2).then_some(Effect::Redraw);
+        }
         match m.kind {
             MouseEventKind::Moved => self.ui.hover_at(m.column, m.row).then_some(Effect::Redraw),
             MouseEventKind::ScrollUp => self.scroll.by(-2).then_some(Effect::Redraw),

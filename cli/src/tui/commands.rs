@@ -72,6 +72,7 @@ pub enum Scope {
     Translator,
     Settings,
     Palette,
+    Menu,
     Logs,
     Requests,
     Status,
@@ -87,6 +88,7 @@ impl Scope {
             Scope::Translator => "translator",
             Scope::Settings => "settings",
             Scope::Palette => "palette",
+            Scope::Menu => "menu",
             Scope::Logs => "logs",
             Scope::Requests => "requests",
             Scope::Status => "status",
@@ -185,7 +187,7 @@ const fn b(scope: Scope, cmd: Cmd, title: &'static str, keys: &'static [Key]) ->
 }
 
 use Scope::{
-    Global as G, Logs as L, Models as Mo, Palette as P, Requests as Rq, Select as Se,
+    Global as G, Logs as L, Menu as Me, Models as Mo, Palette as P, Requests as Rq, Select as Se,
     Settings as St, Status as Ss, Translate as T, Translator as Tr,
 };
 
@@ -251,14 +253,14 @@ pub const BINDINGS: &[Binding] = &[
         &[ch('T')],
     ),
     // models overlay
+    b(Mo, Cmd::Close, "Close", &[key(KeyCode::Esc), ch('q')]),
+    b(Mo, Cmd::GetMissing, "Download missing models", &[ch('a')]),
     b(
         Mo,
-        Cmd::Close,
-        "Close",
-        &[key(KeyCode::Esc), ch('m'), ch('q')],
+        Cmd::ChooseModels,
+        "Choose tab (a model per stage)",
+        &[ch('M')],
     ),
-    b(Mo, Cmd::GetMissing, "Download missing models", &[ch('a')]),
-    b(Mo, Cmd::ChooseModels, "Choose models", &[ch('M')]),
     b(Mo, Cmd::Rescan, "Rescan the models folder", &[ch('r')]),
     b(Mo, Cmd::ModelsDir, "Change the models folder…", &[ch('p')]),
     b(Mo, Cmd::CancelDownload, "Cancel the download", &[ch('x')]),
@@ -269,6 +271,12 @@ pub const BINDINGS: &[Binding] = &[
         Cmd::Confirm,
         "Save the selection",
         &[ch('s'), ctrl('s')],
+    ),
+    b(
+        Se,
+        Cmd::Models,
+        "Manage tab (downloads, status)",
+        &[ch('m')],
     ),
     b(Se, Cmd::RefreshList, "Refresh the model list", &[ch('r')]),
     b(
@@ -299,6 +307,7 @@ pub const BINDINGS: &[Binding] = &[
     b(St, Cmd::Close, "Close", &[key(KeyCode::Esc), ch('q')]),
     // palette
     b(P, Cmd::Close, "Close", &[key(KeyCode::Esc)]),
+    b(Me, Cmd::Close, "Close", &[key(KeyCode::Esc)]),
     // logs view
     b(L, Cmd::LogFollow, "Follow new records", &[ch('f')]),
     b(L, Cmd::LogCopy, "Copy the selected record", &[ch('y')]),

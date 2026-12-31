@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Layout, Position, Rect};
+use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
@@ -23,13 +23,12 @@ use tracing::Level;
 
 use super::super::clipboard;
 use super::super::commands::{Cmd, Scope, labeled};
+use super::super::overlays::menu::{Do, Entry, Menu};
 use super::super::shell::{Effect, Layer, Msg, Waker};
 use super::super::state::State;
 use super::super::theme as t;
 use super::super::widgets::text_input::{Edit, TextInput};
-use super::super::widgets::{
-    Btn, Scroll, Ui, chip, chip_width, clip, line, pane, row_bg, scrollbar, width,
-};
+use super::super::widgets::{Btn, Scroll, Ui, chip, chip_width, clip, line, pane, row_bg, width};
 
 const L: Scope = Scope::Logs;
 const LEVELS: [LevelFilter; 5] = [
@@ -85,8 +84,6 @@ pub struct Logs {
     detail: Scroll,
     ui: Ui<A>,
     visible: bool,
-    drag: bool,
-    bar: Rect,
 }
 
 /// 19:20:44.123 (UTC, like the log file)
@@ -138,10 +135,7 @@ fn highlight(text: &str, q: &str, base: Style) -> Vec<Span<'static>> {
     if q.is_empty() || lower.len() != text.len() {
         return vec![Span::styled(text.to_string(), base)];
     }
-    let hl = Style::default()
-        .fg(t::p().on_accent)
-        .bg(t::warn())
-        .add_modifier(Modifier::BOLD);
+    let hl = t::mark().add_modifier(Modifier::BOLD);
     let (mut out, mut at) = (Vec::new(), 0);
     for (i, _) in lower.match_indices(q) {
         let end = i + q.len();
@@ -206,8 +200,6 @@ impl Logs {
             detail: Scroll::default(),
             ui: Ui::default(),
             visible: false,
-            drag: false,
-            bar: Rect::default(),
         };
         me.pull();
         me
@@ -330,11 +322,11 @@ impl Logs {
                 .and_then(|i| jobs.get(i + 1))
                 .cloned(),
         };
-        st.status = match &self.job {
+        st.say(match &self.job {
             Some(j) => format!("showing job {j} ({} jobs in memory; j cycles)", jobs.len()),
             None if jobs.is_empty() => "no job has logged yet".into(),
             None => "showing every job".into(),
-        };
+        });
         self.refilter();
     }
 
@@ -346,13 +338,13 @@ impl Logs {
         }
         self.level = l;
         if let Some(spec) = sumi_log::level() {
-            st.status = match sumi_log::set_level(spec.with_base(l)) {
+            st.say(match sumi_log::set_level(spec.with_base(l)) {
                 Ok(()) => format!(
                     "log level {} for this session (Settings → log.level keeps it)",
                     NAMES[i.min(4)]
                 ),
                 Err(e) => format!("log level not changed: {e:#}"),
-            };
+            });
         }
         self.refilter();
         Some(Effect::Redraw)
@@ -366,9 +358,9 @@ impl Logs {
         match self.sel.and_then(|s| self.rec(s)) {
             Some(r) => {
                 clipboard::copy(full_text(r), &st.waker);
-                st.status = format!("copying record #{}…", r.seq);
+                st.say(format!("copying record #{}…", r.seq));
             }
-            None => st.status = "click a record to select it; y copies it".into(),
+            None => st.say("click a record to select it; y copies it".into()),
         }
     }
 
@@ -402,14 +394,6 @@ impl Logs {
         self.follow = false;
         self.list.reveal(i.min(usize::from(u16::MAX)) as u16, 1);
         Some(Effect::Redraw)
-    }
-
-    fn scroll_to_y(&mut self, y: u16) {
-        let h = self.bar.height.max(2);
-        let rel = y.saturating_sub(self.bar.y).min(h - 1);
-        let off = u32::from(rel) * u32::from(self.list.max()) / u32::from(h - 1);
-        self.list.off = off as u16;
-        self.follow = self.list.off >= self.list.max();
     }
 
     // ------------------------------------------------------------------ drawing
@@ -509,7 +493,6 @@ impl Logs {
         } else {
             self.list.off.min(self.list.max())
         };
-        self.bar = Rect::new(inner.right().saturating_sub(1), inner.y, 1, h);
         if n == 0 {
             let msg = if self.ring.is_none() {
                 "logging is not initialised"
@@ -606,10 +589,7 @@ impl Logs {
             spans.extend(highlight(&text, &self.q, base));
             line(f, row, Line::from(spans));
         }
-        scrollbar(f, inner, &self.list);
-        if self.list.content > self.list.view {
-            self.ui.hit(self.bar, A::List);
-        }
+        self.ui.bar(f, inner, &self.list, A::List);
     }
 
     fn draw_detail(&mut self, f: &mut Frame, r: Rect, rec: &LogRecord) {
@@ -644,10 +624,10 @@ impl Logs {
                 inner.height,
             ),
         );
-        scrollbar(f, inner, &self.detail);
+        self.ui.bar(f, inner, &self.detail, A::Detail);
     }
 
-    fn draw_status(&mut self, f: &mut Frame, r: Rect, st: &State) {
+    fn draw_status(&mut self, f: &mut Frame, r: Rect) {
         let newer = usize::from(self.list.content)
             .saturating_sub(usize::from(self.list.off) + usize::from(self.list.view));
         let (lead, lst) = if self.follow {
@@ -675,7 +655,8 @@ impl Logs {
         );
         let mid_x = lr.right() + 2;
         // narrow terminals: the status message (copy results, level changes) beats the summary
-        let need = width(&st.status) + 2;
+        let msg = self.ui.hover_tip().unwrap_or_default();
+        let need = width(&msg) + 2;
         let rw = if r.right().saturating_sub(mid_x) >= need + width(&right) {
             width(&right)
         } else {
@@ -686,7 +667,7 @@ impl Logs {
             line(
                 f,
                 Rect::new(mid_x, r.y, mid_w, 1),
-                Line::styled(clip(&st.status, usize::from(mid_w)), t::muted()),
+                Line::styled(clip(&msg, usize::from(mid_w)), t::muted()),
             );
         }
         if rw > 0 && r.width > rw + lw + 4 {
@@ -734,13 +715,13 @@ impl Logs {
             A::TargetOf(s) => {
                 let tg = self.rec(s)?.target.clone();
                 self.target.set(&tg);
-                st.status = format!("showing target {tg} · x clears");
+                st.say(format!("showing target {tg} · x clears"));
                 self.queries_changed();
                 Some(Effect::Redraw)
             }
             A::JobOf(s) => {
                 let j = self.rec(s)?.job.clone()?;
-                st.status = format!("showing job {j} · x clears");
+                st.say(format!("showing job {j} · x clears"));
                 self.job = Some(j);
                 self.refilter();
                 Some(Effect::Redraw)
@@ -759,7 +740,7 @@ impl Layer for Logs {
         "Logs"
     }
 
-    fn draw(&mut self, f: &mut Frame, area: Rect, st: &State) {
+    fn draw(&mut self, f: &mut Frame, area: Rect, _st: &State) {
         self.ui.begin();
         let sel = self.sel.and_then(|s| self.rec(s)).cloned();
         let dh = if sel.is_some() {
@@ -779,7 +760,7 @@ impl Layer for Logs {
         if let Some(r) = &sel {
             self.draw_detail(f, detail, r);
         }
-        self.draw_status(f, status, st);
+        self.draw_status(f, status);
         self.ui.end();
     }
 
@@ -840,34 +821,20 @@ impl Layer for Logs {
     }
 
     fn mouse(&mut self, m: MouseEvent, st: &mut State) -> Option<Effect> {
-        let p = Position {
-            x: m.column,
-            y: m.row,
-        };
+        if let Some(op) = self.ui.scroll_op(&m) {
+            return match op.target() {
+                Some(A::List) => {
+                    let moved = op.apply(&mut self.list, 3);
+                    self.follow = self.list.off >= self.list.max();
+                    moved.then_some(Effect::Redraw)
+                }
+                Some(A::Detail) => op.apply(&mut self.detail, 3).then_some(Effect::Redraw),
+                _ => None,
+            };
+        }
         match m.kind {
             MouseEventKind::Moved => self.ui.hover_at(m.column, m.row).then_some(Effect::Redraw),
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
-                let d = if m.kind == MouseEventKind::ScrollUp {
-                    -3
-                } else {
-                    3
-                };
-                match self.ui.scroll_at(m.column, m.row)? {
-                    A::List => {
-                        let changed = self.list.by(d);
-                        self.follow = self.list.off >= self.list.max();
-                        changed.then_some(Effect::Redraw)
-                    }
-                    A::Detail => self.detail.by(d).then_some(Effect::Redraw),
-                    _ => None,
-                }
-            }
             MouseEventKind::Down(MouseButton::Left) => {
-                if self.list.content > self.list.view && self.bar.contains(p) {
-                    self.drag = true;
-                    self.scroll_to_y(m.row);
-                    return Some(Effect::Redraw);
-                }
                 let a = self.ui.at(m.column, m.row);
                 if let Some(f) = self.field()
                     && a != Some(f)
@@ -883,29 +850,47 @@ impl Layer for Logs {
                 }
                 self.act(a, st).or(Some(Effect::Redraw))
             }
-            MouseEventKind::Down(MouseButton::Right) => match self.ui.at(m.column, m.row)? {
-                A::Row(s) | A::TargetOf(s) | A::JobOf(s) => {
-                    self.sel = Some(s);
-                    self.follow = false;
-                    self.copy(st);
-                    Some(Effect::Redraw)
-                }
-                A::Detail => {
-                    self.copy(st);
-                    Some(Effect::Redraw)
-                }
-                _ => None,
-            },
-            MouseEventKind::Drag(MouseButton::Left) if self.drag => {
-                self.scroll_to_y(m.row);
-                Some(Effect::Redraw)
-            }
-            MouseEventKind::Up(MouseButton::Left) if self.drag => {
-                self.drag = false;
-                Some(Effect::Redraw)
+            MouseEventKind::Down(MouseButton::Right) => {
+                let seq = match self.ui.at(m.column, m.row)? {
+                    A::Row(s) | A::TargetOf(s) | A::JobOf(s) => s,
+                    A::Detail => self.sel?,
+                    _ => return None,
+                };
+                let r = self.rec(seq)?.clone();
+                self.sel = Some(seq);
+                self.follow = false;
+                // local entries: seq * 2 + (0 = only this job, 1 = only this target)
+                let job = r.job.as_ref().map(|j| format!("{j}"));
+                let k = usize::try_from(seq).unwrap_or(usize::MAX / 2) * 2;
+                let items = vec![
+                    Entry::new("Copy log line", Do::Copy(full_text(&r))),
+                    Entry::new("Copy message", Do::Copy(r.message.clone())),
+                    Entry::new("Copy target", Do::Copy(r.target.clone())),
+                    Entry::new("Copy job id", Do::Copy(job.clone().unwrap_or_default()))
+                        .enabled(job.is_some()),
+                    Entry::new("Show only this job", Do::Local(k)).enabled(job.is_some()),
+                    Entry::new("Show only this target", Do::Local(k + 1)),
+                ];
+                Some(Effect::Open(Box::new(Menu::new(
+                    (m.column, m.row),
+                    format!("record #{seq}"),
+                    items,
+                ))))
             }
             _ => None,
         }
+    }
+
+    fn on_menu(&mut self, k: usize, st: &mut State) -> Option<Effect> {
+        let seq = (k / 2) as u64;
+        self.act(
+            if k % 2 == 0 {
+                A::JobOf(seq)
+            } else {
+                A::TargetOf(seq)
+            },
+            st,
+        )
     }
 
     fn paste(&mut self, text: &str, _st: &mut State) -> Option<Effect> {
@@ -977,8 +962,6 @@ mod tests {
             detail: Scroll::default(),
             ui: Ui::default(),
             visible: true,
-            drag: false,
-            bar: Rect::default(),
         };
         v.refilter();
         v

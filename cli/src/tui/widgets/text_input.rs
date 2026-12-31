@@ -5,7 +5,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
@@ -243,11 +243,7 @@ impl TextInput {
         if r.width == 0 {
             return;
         }
-        let base = if focused {
-            Style::default().fg(t::text()).bg(t::faint_c())
-        } else {
-            Style::default().fg(t::secondary())
-        };
+        let base = t::field(focused);
         f.render_widget(Paragraph::new("").style(base), r);
         if self.secret && !self.reveal {
             // fixed width: never reveals the key length
@@ -285,7 +281,7 @@ impl TextInput {
         for (i, c) in shown.iter().enumerate().take(end).skip(self.scroll) {
             let mut st = base;
             if sel.is_some_and(|(a, b)| i >= a && i < b) {
-                st = Style::default().fg(t::panel_bg()).bg(t::accent_c());
+                st = t::selection();
             }
             if focused && i == self.cursor {
                 st = st.add_modifier(Modifier::REVERSED);

@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use crossterm::event::{
@@ -72,10 +72,10 @@ pub enum Effect {
     Redraw,
     Close,
     Open(Box<dyn Layer>),
-    /// close this overlay and open another
-    Replace(Box<dyn Layer>),
     /// close the palette and run a command on the layer below
     Run(Cmd),
+    /// close a context menu and hand entry k back to the layer below ([`Layer::on_menu`])
+    Pick(usize),
     Quit,
 }
 
@@ -112,6 +112,10 @@ pub trait Layer {
     fn on_catalog(&mut self, _r: &Result<String, String>, _st: &mut State) {}
     /// A Translator overlay result; the overlay that asked handles it.
     fn on_probe(&mut self, _m: super::overlays::translator::ProbeMsg, _st: &mut State) {}
+    /// A context-menu entry this layer put there ([`super::overlays::menu::Do::Local`]).
+    fn on_menu(&mut self, _k: usize, _st: &mut State) -> Option<Effect> {
+        None
+    }
     /// The view became the active tab (true) or stopped being it (false).
     fn shown(&mut self, _on: bool) {}
     /// New log records arrived ([`Msg::Log`]); true when the view must be redrawn.
@@ -123,6 +127,7 @@ pub trait Layer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Bar {
     Tab(usize),
+    Server,
     Palette,
     Settings,
 }
@@ -136,6 +141,8 @@ pub struct Shell {
     bar: Ui<Bar>,
     /// `sumi config`: closing the last overlay quits
     exit_with_overlays: bool,
+    /// the whole screen at the last draw (toasts live in its corner)
+    area: Rect,
 }
 
 impl Shell {
@@ -147,6 +154,7 @@ impl Shell {
             overlays: Vec::new(),
             bar: Ui::default(),
             exit_with_overlays: false,
+            area: Rect::default(),
         }
     }
 
@@ -215,6 +223,17 @@ impl Shell {
         for o in &mut self.overlays {
             o.draw(f, area, st);
         }
+        self.area = area;
+        // tab-bar tooltip (server indicator) under the bar, right-aligned
+        if self.overlays.is_empty()
+            && let Some(tip) = self.bar.hover_tip()
+        {
+            let w = (width(&tip) + 2).min(area.width);
+            let tr = Rect::new(area.right().saturating_sub(w), area.y + 1, w, 1);
+            f.render_widget(Clear, tr);
+            f.render_widget(Paragraph::new(format!(" {tip} ")).style(t::badge()), tr);
+        }
+        st.toasts.draw(f, area);
     }
 
     fn draw_bar(&mut self, f: &mut Frame, r: Rect, st: &State) {
@@ -249,28 +268,68 @@ impl Shell {
         // right: server state, palette, settings
         let pal = commands::labeled("⌘ Commands", Scope::Global, Cmd::Palette);
         let set = commands::labeled("⚙ Settings", Scope::Global, Cmd::Settings);
-        let (srv, srv_st) = match st.server.as_ref() {
-            Some(s) if s.running() => (
-                format!("● serving {} ", s.url),
-                Style::default().fg(t::ok()),
+        // under 100 columns the indicator shrinks to the port; the tooltip has the rest
+        let compact = r.width < 100;
+        let (srv, srv_st, tip) = match st.server.as_ref() {
+            Some(s) if s.running() => {
+                let port = s.url.trim_end_matches('/').rsplit(':').next().unwrap_or("");
+                (
+                    if compact {
+                        format!("● :{port} ")
+                    } else {
+                        format!("● serving {} ", s.url)
+                    },
+                    Style::default().fg(t::ok()),
+                    format!("API server {} on {} · click: Requests tab", s.url, s.device),
+                )
+            }
+            Some(_) => (
+                if compact {
+                    "◌ … "
+                } else {
+                    "◌ server … "
+                }
+                .to_string(),
+                t::muted(),
+                "API server starting / stopping".to_string(),
             ),
-            Some(_) => ("◌ server … ".to_string(), t::muted()),
-            None => ("○ server off ".to_string(), t::faint()),
+            None => (
+                if compact {
+                    "○ off "
+                } else {
+                    "○ server off "
+                }
+                .to_string(),
+                t::faint(),
+                "API server off · s (Translate / Status) starts it".to_string(),
+            ),
         };
         let pw = Btn::new(&pal, Bar::Palette).width();
         let sw = Btn::new(&set, Bar::Settings).width();
-        let need = width(&srv) + pw + sw + 2;
-        let mut rx = r.right().saturating_sub(need);
-        if rx > x {
-            f.render_widget(
-                Paragraph::new(Span::styled(srv.clone(), srv_st)),
-                Rect::new(rx, r.y, width(&srv), 1),
-            );
-            rx += width(&srv);
-            rx += Btn::new(&pal, Bar::Palette).draw(f, ui, rx, r.y) + 1;
-            Btn::new(&set, Bar::Settings).draw(f, ui, rx, r.y);
-        } else if r.right() > x + pw {
-            Btn::new(&pal, Bar::Palette).draw(f, ui, r.right() - pw, r.y);
+        // right side by priority: server indicator, then Commands, then Settings
+        let sv = width(&srv);
+        let room = r.right().saturating_sub(x + 1);
+        let (show_p, show_s) = if room >= sv + pw + sw + 2 {
+            (true, true)
+        } else if room > sv + pw {
+            (true, false)
+        } else {
+            (false, false)
+        };
+        if room >= sv {
+            let mut rx =
+                r.right() - sv - if show_p { pw + 1 } else { 0 } - if show_s { sw + 1 } else { 0 };
+            let sr = Rect::new(rx, r.y, sv, 1);
+            f.render_widget(Paragraph::new(Span::styled(srv.clone(), srv_st)), sr);
+            ui.hit(sr, Bar::Server);
+            ui.tip(Bar::Server, tip);
+            rx += sv + 1;
+            if show_p {
+                rx += Btn::new(&pal, Bar::Palette).draw(f, ui, rx, r.y) + 1;
+            }
+            if show_s {
+                Btn::new(&set, Bar::Settings).draw(f, ui, rx, r.y);
+            }
         }
         // the bar is not in any focus ring: keyboard reaches it through 1-5 / Ctrl+K / ,
         ui.focus = None;
@@ -305,7 +364,7 @@ impl Shell {
                 true
             }
             Msg::Clipboard(None) => {
-                st.status = "clipboard is empty or unavailable".into();
+                st.say("clipboard is empty or unavailable".into());
                 true
             }
             Msg::Catalog(r) => {
@@ -315,10 +374,10 @@ impl Shell {
                 true
             }
             Msg::Copied(r) => {
-                st.status = match r {
+                st.say(match r {
                     Ok(n) => format!("copied {n} chars to the clipboard"),
                     Err(e) => format!("copy failed: {e}"),
-                };
+                });
                 true
             }
             Msg::Log => self.views.iter_mut().fold(false, |d, v| v.on_log() | d),
@@ -389,6 +448,11 @@ impl Shell {
     }
 
     fn on_mouse(&mut self, m: MouseEvent, st: &mut State) -> bool {
+        if matches!(m.kind, MouseEventKind::Down(MouseButton::Left))
+            && st.toasts.dismiss_at(self.area, m.column, m.row)
+        {
+            return true;
+        }
         if let Some(o) = self.overlays.last_mut() {
             let inside = o.bounds().is_none_or(|b| {
                 b.contains(ratatui::layout::Position {
@@ -421,6 +485,15 @@ impl Shell {
                 Some(Bar::Tab(i)) => {
                     self.switch(i);
                     true
+                }
+                Some(Bar::Server) => {
+                    match self.views.iter().position(|v| v.scope() == Scope::Requests) {
+                        Some(i) => {
+                            self.switch(i);
+                            true
+                        }
+                        None => false,
+                    }
                 }
                 Some(Bar::Palette) => self.global(Cmd::Palette, st),
                 Some(Bar::Settings) => self.global(Cmd::Settings, st),
@@ -466,12 +539,10 @@ impl Shell {
                     self.open_settings(false);
                 }
             }
-            Cmd::Theme => {
-                st.status = format!(
-                    "theme: {}  (Settings → ui.theme keeps it)",
-                    super::theme::cycle()
-                )
-            }
+            Cmd::Theme => st.say(format!(
+                "theme: {}  (Settings → ui.theme keeps it)",
+                super::theme::cycle()
+            )),
             Cmd::FocusNext | Cmd::FocusPrev => {
                 self.top().focus(c == Cmd::FocusPrev);
             }
@@ -496,10 +567,6 @@ impl Shell {
                 }
             }
             Effect::Open(l) => self.overlays.push(l),
-            Effect::Replace(l) => {
-                self.overlays.pop();
-                self.overlays.push(l);
-            }
             Effect::Run(c) => {
                 self.overlays.pop();
                 match self.top().command(c, st) {
@@ -509,9 +576,73 @@ impl Shell {
                     }
                 }
             }
+            Effect::Pick(k) => {
+                self.overlays.pop();
+                if let Some(e) = self.top().on_menu(k, st) {
+                    self.apply(e, st);
+                }
+            }
             Effect::Quit => st.quit = true,
         }
     }
+}
+
+/// Keys of one paste arrive within this gap of each other.
+const PASTE_GAP_MS: u64 = 6;
+/// This many typed keys in one burst are a paste, not commands.
+const PASTE_MIN: usize = 3;
+
+/// A printable key without Ctrl / Alt (what a paste is made of).
+fn typed(m: &Msg) -> bool {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    matches!(m, Msg::Term(CEvent::Key(k))
+        if matches!(k.code, KeyCode::Char(_)) && (k.modifiers - KeyModifiers::SHIFT).is_empty())
+}
+
+/// Runs of at least [`PASTE_MIN`] typed keys (Enter inside a run is a newline) become one
+/// [`CEvent::Paste`]: a paste with no focused field must not run single-letter commands.
+fn coalesce_paste(batch: Vec<Msg>) -> Vec<Msg> {
+    use crossterm::event::KeyCode;
+    let mut out = Vec::with_capacity(batch.len());
+    let mut run: Vec<Msg> = Vec::new();
+    let mut text = String::new();
+    let flush = |run: &mut Vec<Msg>, text: &mut String, out: &mut Vec<Msg>| {
+        if text.chars().count() >= PASTE_MIN {
+            out.push(Msg::Term(CEvent::Paste(std::mem::take(text))));
+            run.clear();
+        } else {
+            out.append(run);
+            text.clear();
+        }
+    };
+    for m in batch {
+        let key = match &m {
+            Msg::Term(CEvent::Key(k)) => Some(*k),
+            _ => None,
+        };
+        match key {
+            Some(k) if typed(&m) => {
+                if k.kind != KeyEventKind::Release
+                    && let KeyCode::Char(c) = k.code
+                {
+                    text.push(c);
+                }
+                run.push(m);
+            }
+            Some(k) if k.code == KeyCode::Enter && !text.is_empty() => {
+                if k.kind != KeyEventKind::Release {
+                    text.push('\n');
+                }
+                run.push(m);
+            }
+            _ => {
+                flush(&mut run, &mut text, &mut out);
+                out.push(m);
+            }
+        }
+    }
+    flush(&mut run, &mut text, &mut out);
+    out
 }
 
 /// Centered box of at most `w` x `h` inside `area` (1-cell margin).
@@ -559,15 +690,13 @@ pub fn run(
         std::thread::Builder::new()
             .name("sumi-input".into())
             .spawn(move || {
-                while !stop.load(Ordering::Relaxed) {
-                    match event::poll(Duration::from_millis(100)) {
-                        Ok(true) => match event::read() {
-                            Ok(ev) => w.send(Msg::Term(ev)),
-                            Err(_) => break,
-                        },
-                        Ok(false) => {}
-                        Err(_) => break,
+                // blocks in read (no polling); after quit nothing is forwarded and the thread
+                // ends with the process
+                while let Ok(ev) = event::read() {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
                     }
+                    w.send(Msg::Term(ev));
                 }
             })?
     };
@@ -582,22 +711,74 @@ pub fn run(
             if st.quit {
                 return Ok(());
             }
-            // slow tick: clocks and gauges while busy, server reaping otherwise
-            let tick = if st.animating() { 250 } else { 1000 };
-            match rx.recv_timeout(Duration::from_millis(tick)) {
+            // idle blocks until a message: a tick only while something on screen moves (clocks,
+            // gauges, live request timers) or a toast is due to expire
+            let tick = if st.animating() {
+                Some(250)
+            } else if !st.toasts.is_empty() || st.server.is_some() {
+                Some(500)
+            } else {
+                None
+            };
+            let got = match tick {
+                Some(ms) => rx.recv_timeout(Duration::from_millis(ms)),
+                None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            match got {
                 Ok(m) => {
-                    dirty |= shell.handle(m, st);
-                    // drain bursts (mouse moves, progress) before the next draw
-                    while let Ok(m) = rx.try_recv() {
+                    // a typed key may be the start of a paste (ConPTY sends pastes as keys): wait a
+                    // few ms for the rest before acting on it
+                    let mut batch = vec![m];
+                    if batch.iter().any(typed) {
+                        while let Ok(m) = rx.recv_timeout(Duration::from_millis(PASTE_GAP_MS)) {
+                            batch.push(m);
+                        }
+                    }
+                    // drain bursts (mouse moves, progress): one frame for all of them
+                    batch.extend(rx.try_iter());
+                    for m in coalesce_paste(batch) {
                         dirty |= shell.handle(m, st);
                     }
+                    dirty |= st.toasts.expire(Instant::now());
                 }
-                Err(RecvTimeoutError::Timeout) => dirty |= st.tick() || st.animating(),
+                Err(RecvTimeoutError::Timeout) => {
+                    dirty |= st.tick() || st.animating() || st.toasts.expire(Instant::now())
+                }
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
         }
     })();
     stop.store(true, Ordering::Relaxed);
-    let _ = input.join();
+    drop(input);
     res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    fn k(c: KeyCode) -> Msg {
+        Msg::Term(CEvent::Key(KeyEvent::new(c, KeyModifiers::NONE)))
+    }
+
+    #[test]
+    fn a_burst_of_typed_keys_is_a_paste_and_short_input_stays_keys() {
+        let v = coalesce_paste(vec![
+            k(KeyCode::Char('s')),
+            k(KeyCode::Char('u')),
+            k(KeyCode::Char('m')),
+            k(KeyCode::Enter),
+            k(KeyCode::Char('i')),
+        ]);
+        assert!(matches!(&v[..], [Msg::Term(CEvent::Paste(t))] if t == "sum\ni"));
+        let v = coalesce_paste(vec![k(KeyCode::Char('q')), k(KeyCode::Tab)]);
+        assert_eq!(v.len(), 2);
+        assert!(matches!(&v[0], Msg::Term(CEvent::Key(_))));
+        // a lone Enter is a key, not a paste
+        assert!(matches!(
+            &coalesce_paste(vec![k(KeyCode::Enter)])[..],
+            [Msg::Term(CEvent::Key(_))]
+        ));
+    }
 }

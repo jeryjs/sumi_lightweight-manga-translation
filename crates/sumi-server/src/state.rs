@@ -1614,6 +1614,36 @@ pub fn cancel_job(st: &Arc<State>, id: &str, request_id: &str) -> Result<Value, 
 
 // ---------------------------------------------------------------- engine bridge
 
+/// Cancel a job for the host (the TUI's Requests tab) whatever its client refs; false when the id
+/// is unknown or the job already ended.
+pub fn cancel_now(st: &Arc<State>, id: &str) -> bool {
+    let mut db = st.db.lock().expect("state lock");
+    let Some(rid) = resolve_id(&db, id) else {
+        return false;
+    };
+    if terminal(db.jobs[&rid].state) {
+        return false;
+    }
+    if let Some(j) = db.jobs.get_mut(&rid) {
+        j.refs = 0;
+    }
+    let stage = db.jobs[&rid].stage.clone();
+    fail_job_code(
+        st,
+        &mut db,
+        &rid,
+        "cancelled",
+        "cancelled by the host",
+        stage,
+        "cancelled",
+        None,
+    );
+    requeue(&mut db);
+    drop(db);
+    st.notify();
+    true
+}
+
 fn bridge(st: Arc<State>, id: String, token: u64, rx: std::sync::mpsc::Receiver<EngEvent>) {
     let mut blocks_seen = 0usize;
     while let Ok(ev) = rx.recv() {

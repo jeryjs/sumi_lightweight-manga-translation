@@ -1,4 +1,4 @@
-//! Models overlay (`m`): status of every model for the current settings, downloads with
+//! Manage tab of the Choose models dialog (`m`): status of every model for the current settings, downloads with
 //! progress, the models folder (persisted to sumi.toml) and ONNX Runtime / CUDA status.
 //! Content scrolls; the action bar stays pinned at the bottom.
 
@@ -12,11 +12,10 @@ use ratatui::widgets::Gauge;
 use sumi::models::{self, Need};
 
 use super::super::commands::{Cmd, Scope, labeled};
-use super::super::shell::{Effect, Layer, centered, overlay_box};
+use super::super::shell::Effect;
 use super::super::state::{Pick, State, open_path};
 use super::super::theme as t;
-use super::super::widgets::{Btn, Flow, Scroll, Ui, line, row_bg, scrollbar, tail};
-use super::select::Select;
+use super::super::widgets::{Btn, Flow, Scroll, ScrollOp, Ui, line, row_bg, tail};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum A {
@@ -32,24 +31,14 @@ enum A {
     Body,
 }
 
+#[derive(Default)]
 pub struct Models {
     sel: usize,
     scroll: Scroll,
     ui: Ui<A>,
-    area: Rect,
 }
 
 impl Models {
-    pub fn open(st: &mut State) -> Self {
-        st.refresh_models();
-        Self {
-            sel: 0,
-            scroll: Scroll::default(),
-            ui: Ui::default(),
-            area: Rect::default(),
-        }
-    }
-
     fn idle(st: &State) -> bool {
         st.dl.is_none() && !st.running() && !st.picking
     }
@@ -62,7 +51,7 @@ impl Models {
             A::OpenDir => open_path(&sumi::config::models_dir()),
             A::Rescan => {
                 st.refresh_models();
-                st.status = "models rescanned".into();
+                st.say("models rescanned".into());
             }
             A::Row(i) => self.sel = i,
             A::Get(i) => {
@@ -88,23 +77,9 @@ impl Models {
     }
 }
 
-impl Layer for Models {
-    fn scope(&self) -> Scope {
-        Scope::Models
-    }
-
-    fn bounds(&self) -> Option<Rect> {
-        Some(self.area)
-    }
-
-    fn draw(&mut self, f: &mut Frame, area: Rect, st: &State) {
-        self.area = centered(area, 112, st.models.len() as u16 + 17);
-        let inner = overlay_box(
-            f,
-            self.area,
-            "Models",
-            "Esc close · Tab move · wheel scroll",
-        );
+impl Models {
+    /// Draw into the dialog's content area.
+    pub fn draw(&mut self, f: &mut Frame, inner: Rect, st: &State) {
         self.ui.begin();
         let x0 = inner.x + 1;
         let iw = inner.width.saturating_sub(2);
@@ -320,7 +295,7 @@ impl Layer for Models {
         }
         fl.finish();
         self.scroll = scroll;
-        scrollbar(f, body, &self.scroll);
+        self.ui.bar(f, body, &self.scroll, A::Body);
 
         // pinned: progress + actions
         if let Some(d) = &st.dl {
@@ -339,7 +314,7 @@ impl Layer for Models {
                         models::human(d.done),
                         models::human(d.total)
                     ))
-                    .gauge_style(Style::default().fg(t::accent_c()).bg(t::faint_c())),
+                    .gauge_style(t::gauge()),
                 Rect::new(x0, by.saturating_sub(1), iw, 1),
             );
         }
@@ -375,21 +350,19 @@ impl Layer for Models {
         self.ui.end();
     }
 
-    fn command(&mut self, c: Cmd, st: &mut State) -> Option<Effect> {
+    pub fn command(&mut self, c: Cmd, st: &mut State) -> Option<Effect> {
         match c {
             Cmd::Close => Some(Effect::Close),
             Cmd::GetMissing => self.act(A::GetAll, st),
             Cmd::Rescan => self.act(A::Rescan, st),
             Cmd::ModelsDir => self.act(A::PickDir, st),
             Cmd::CancelDownload => self.act(A::Cancel, st),
-            Cmd::ChooseModels if !st.running() && st.dl.is_none() => {
-                Some(Effect::Replace(Box::new(Select::open(st))))
-            }
+
             _ => None,
         }
     }
 
-    fn key(&mut self, k: KeyEvent, st: &mut State) -> Option<Effect> {
+    pub fn key(&mut self, k: KeyEvent, st: &mut State) -> Option<Effect> {
         let n = st.models.len();
         match k.code {
             KeyCode::Up => self.sel = self.sel.saturating_sub(1),
@@ -407,7 +380,15 @@ impl Layer for Models {
         Some(Effect::Redraw)
     }
 
-    fn mouse(&mut self, m: MouseEvent, st: &mut State) -> Option<Effect> {
+    pub fn mouse(&mut self, m: MouseEvent, st: &mut State) -> Option<Effect> {
+        // scrollbar press / drag / release (the wheel scrolls the body anywhere, below)
+        if let Some(op) = self
+            .ui
+            .scroll_op(&m)
+            .filter(|o| !matches!(o, ScrollOp::Wheel(..)))
+        {
+            return op.apply(&mut self.scroll, 2).then_some(Effect::Redraw);
+        }
         match m.kind {
             MouseEventKind::Moved => self.ui.hover_at(m.column, m.row).then_some(Effect::Redraw),
             MouseEventKind::ScrollUp => self.scroll.by(-2).then_some(Effect::Redraw),
@@ -417,17 +398,23 @@ impl Layer for Models {
                 if !matches!(a, A::Row(_)) {
                     self.ui.focus = Some(a);
                 }
+                // double-click a missing model: download it
+                if let A::Row(i) = a
+                    && self.ui.click(a)
+                {
+                    return self.act(A::Get(i), st);
+                }
                 self.act(a, st)
             }
             _ => None,
         }
     }
 
-    fn focus(&mut self, back: bool) -> bool {
+    pub fn focus(&mut self, back: bool) -> bool {
         self.ui.cycle(back)
     }
 
-    fn activate(&mut self, st: &mut State) -> Option<Effect> {
+    pub fn activate(&mut self, st: &mut State) -> Option<Effect> {
         match self.ui.focus {
             Some(a) => self.act(a, st),
             None => self.act(A::Get(self.sel), st),

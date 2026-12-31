@@ -28,7 +28,7 @@ pub use hooks::TestHooks;
 pub use http::router;
 pub use identity::{BUILD, Identity};
 pub use launch::{Prepared, ServerHandle};
-pub use state::State;
+pub use state::{State, cancel_now};
 
 /// Bind and serve until SIGINT / SIGTERM (Windows: Ctrl-C, Ctrl-Break, console close, shutdown),
 /// then shut down gracefully. Prints `LISTENING http://host:port` as the first stdout line (the

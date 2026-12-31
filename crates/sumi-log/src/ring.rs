@@ -115,6 +115,23 @@ impl Ring {
         self.lock().jobs.keys().cloned().collect()
     }
 
+    /// Block while `keep(newest seq)` is true, at most timeout (a [Ring::wake] re-checks it);
+    /// returns [Ring::seq].
+    pub fn wait_while(&self, timeout: Duration, mut keep: impl FnMut(u64) -> bool) -> u64 {
+        let g = self.lock();
+        let (g, _) = self
+            .changed
+            .wait_timeout_while(g, timeout, |i| keep(i.next - 1))
+            .unwrap_or_else(|e| e.into_inner());
+        g.next - 1
+    }
+
+    /// Wake every waiter so it re-checks its condition (a reader stopping).
+    pub fn wake(&self) {
+        let _g = self.lock();
+        self.changed.notify_all();
+    }
+
     /// Block until a record newer than after exists or timeout passes; returns [Ring::seq].
     pub fn wait(&self, after: u64, timeout: Duration) -> u64 {
         let g = self.lock();

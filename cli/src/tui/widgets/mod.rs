@@ -4,6 +4,9 @@
 
 pub mod text_input;
 
+use std::time::{Duration, Instant};
+
+use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
@@ -19,8 +22,55 @@ pub struct Ui<A> {
     scrolls: Vec<(Rect, A)>,
     /// focus ring in registration order, with the virtual row of targets inside a [`Flow`]
     ring: Vec<(A, Option<u16>)>,
+    /// tooltip per target (status bar while hovered)
+    tips: Vec<(A, String)>,
+    /// scrollbar columns and the scroll they move
+    bars: Vec<(Rect, A)>,
+    /// a scrollbar thumb being dragged
+    drag: Option<(A, Rect)>,
+    /// last left click, for double-click
+    last_click: Option<(A, Instant)>,
     pub hover: Option<A>,
     pub focus: Option<A>,
+}
+
+/// Two clicks on the same target within this time are a double-click.
+pub const DOUBLE_CLICK: Duration = Duration::from_millis(450);
+
+/// What a mouse event does to a scroll area (see [`Ui::scroll_op`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ScrollOp<A> {
+    /// wheel: -1 up, +1 down
+    Wheel(A, i32),
+    /// pointer on (or dragging) the scrollbar `bar` at row y
+    Jump(A, Rect, u16),
+    /// the drag ended
+    Release,
+}
+
+impl<A: Copy> ScrollOp<A> {
+    pub fn target(&self) -> Option<A> {
+        match self {
+            ScrollOp::Wheel(a, _) | ScrollOp::Jump(a, _, _) => Some(*a),
+            ScrollOp::Release => None,
+        }
+    }
+
+    /// Apply to `s` (wheel moves `step` rows); true when the offset changed.
+    pub fn apply(&self, s: &mut Scroll, step: u16) -> bool {
+        match *self {
+            ScrollOp::Wheel(_, d) => s.by(d * i32::from(step)),
+            ScrollOp::Jump(_, bar, y) => {
+                let h = bar.height.max(2);
+                let rel = y.saturating_sub(bar.y).min(h - 1);
+                let off = (u32::from(rel) * u32::from(s.max())).div_ceil(u32::from(h - 1)) as u16;
+                let old = s.off;
+                s.off = off.min(s.max());
+                old != s.off
+            }
+            ScrollOp::Release => false,
+        }
+    }
 }
 
 impl<A> Default for Ui<A> {
@@ -29,6 +79,10 @@ impl<A> Default for Ui<A> {
             hits: Vec::new(),
             scrolls: Vec::new(),
             ring: Vec::new(),
+            tips: Vec::new(),
+            bars: Vec::new(),
+            drag: None,
+            last_click: None,
             hover: None,
             focus: None,
         }
@@ -41,6 +95,8 @@ impl<A: Copy + PartialEq> Ui<A> {
         self.hits.clear();
         self.scrolls.clear();
         self.ring.clear();
+        self.tips.clear();
+        self.bars.clear();
     }
 
     /// End a frame: drop focus on a target that is gone (closed, disabled).
@@ -67,6 +123,78 @@ impl<A: Copy + PartialEq> Ui<A> {
         if !self.ring.iter().any(|(x, _)| *x == a) {
             self.ring.push((a, vy));
         }
+    }
+
+    /// Tooltip of `a`, shown in the status bar while it is hovered.
+    pub fn tip(&mut self, a: A, text: impl Into<String>) {
+        self.tips.push((a, text.into()));
+    }
+
+    /// Tooltip of the hovered target.
+    pub fn hover_tip(&self) -> Option<String> {
+        let h = self.hover?;
+        self.tips
+            .iter()
+            .rev()
+            .find(|(a, _)| *a == h)
+            .map(|(_, t)| t.clone())
+    }
+
+    /// Draw the scrollbar of `s` in the last column of `area` and make it draggable (moves `a`).
+    pub fn bar(&mut self, f: &mut Frame, area: Rect, s: &Scroll, a: A) {
+        scrollbar(f, area, s);
+        if s.content > s.view && area.width > 0 && area.height > 0 {
+            self.bars
+                .push((Rect::new(area.right() - 1, area.y, 1, area.height), a));
+        }
+    }
+
+    /// Wheel over a scroll region, a press / drag on a scrollbar, or the release of a drag.
+    pub fn scroll_op(&mut self, m: &MouseEvent) -> Option<ScrollOp<A>> {
+        let p = Position {
+            x: m.column,
+            y: m.row,
+        };
+        match m.kind {
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                let a = self.scroll_at(m.column, m.row)?;
+                Some(ScrollOp::Wheel(
+                    a,
+                    if m.kind == MouseEventKind::ScrollUp {
+                        -1
+                    } else {
+                        1
+                    },
+                ))
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                let (r, a) = *self.bars.iter().rev().find(|(r, _)| r.contains(p))?;
+                self.drag = Some((a, r));
+                Some(ScrollOp::Jump(a, r, m.row))
+            }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                let (a, r) = self.drag?;
+                Some(ScrollOp::Jump(a, r, m.row))
+            }
+            MouseEventKind::Up(MouseButton::Left) => self.drag.take().map(|_| ScrollOp::Release),
+            _ => None,
+        }
+    }
+
+    /// Record a left click on `a`; true when it completes a double-click.
+    pub fn click(&mut self, a: A) -> bool {
+        let now = Instant::now();
+        let double = self
+            .last_click
+            .is_some_and(|(x, t)| x == a && now.duration_since(t) <= DOUBLE_CLICK);
+        self.last_click = if double { None } else { Some((a, now)) };
+        double
+    }
+
+    /// Every click target of the last frame (tests: hit rect == drawn rect).
+    #[cfg(test)]
+    pub fn hits(&self) -> &[(Rect, A)] {
+        &self.hits
     }
 
     /// The wheel over `r` scrolls `a`.
@@ -199,10 +327,7 @@ pub fn pane(title: &str, active: bool) -> Block<'_> {
 /// Row background: selected or hovered rows are highlighted.
 pub fn row_bg(f: &mut Frame, r: Rect, hot: bool) {
     if hot {
-        f.render_widget(
-            Paragraph::new("").style(Style::default().bg(t::faint_c())),
-            r,
-        );
+        f.render_widget(Paragraph::new("").style(t::hot_row()), r);
     }
 }
 
@@ -219,6 +344,7 @@ pub struct Btn<'a, A> {
     enabled: bool,
     primary: bool,
     vy: Option<u16>,
+    tip: Option<&'a str>,
 }
 
 impl<'a, A: Copy + PartialEq> Btn<'a, A> {
@@ -229,6 +355,7 @@ impl<'a, A: Copy + PartialEq> Btn<'a, A> {
             enabled: true,
             primary: false,
             vy: None,
+            tip: None,
         }
     }
 
@@ -239,6 +366,12 @@ impl<'a, A: Copy + PartialEq> Btn<'a, A> {
 
     pub fn primary(mut self, on: bool) -> Self {
         self.primary = on;
+        self
+    }
+
+    /// Status-bar tooltip while hovered.
+    pub fn tip(mut self, t: &'a str) -> Self {
+        self.tip = Some(t);
         self
     }
 
@@ -269,6 +402,9 @@ impl<'a, A: Copy + PartialEq> Btn<'a, A> {
         f.render_widget(Paragraph::new(text).style(st), r);
         if self.enabled {
             ui.focusable(Some(r), self.act, self.vy);
+        }
+        if let Some(tp) = self.tip {
+            ui.tip(self.act, tp);
         }
         w
     }
@@ -461,6 +597,48 @@ mod tests {
         assert_eq!(s.off, 3);
         assert!(s.reveal(0, 1));
         assert_eq!(s.off, 0);
+    }
+
+    #[test]
+    fn scrollbar_drag_and_double_click() {
+        let mut ui: Ui<u8> = Ui::default();
+        ui.begin();
+        let mut s = Scroll {
+            off: 0,
+            content: 100,
+            view: 10,
+        };
+        let bar = Rect::new(9, 0, 1, 10);
+        ui.bars.push((bar, 7));
+        let ev = |kind, row| MouseEvent {
+            kind,
+            column: 9,
+            row,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        let op = ui
+            .scroll_op(&ev(MouseEventKind::Down(MouseButton::Left), 9))
+            .unwrap();
+        assert_eq!(op.target(), Some(7));
+        assert!(op.apply(&mut s, 2));
+        assert_eq!(s.off, s.max());
+        let op = ui
+            .scroll_op(&ev(MouseEventKind::Drag(MouseButton::Left), 0))
+            .unwrap();
+        op.apply(&mut s, 2);
+        assert_eq!(s.off, 0);
+        assert_eq!(
+            ui.scroll_op(&ev(MouseEventKind::Up(MouseButton::Left), 0)),
+            Some(ScrollOp::Release)
+        );
+        assert_eq!(
+            ui.scroll_op(&ev(MouseEventKind::Drag(MouseButton::Left), 5)),
+            None
+        );
+        assert!(!ui.click(1));
+        assert!(ui.click(1));
+        assert!(!ui.click(1));
+        assert!(!ui.click(2));
     }
 
     #[test]

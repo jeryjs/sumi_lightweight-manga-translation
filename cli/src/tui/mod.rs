@@ -16,6 +16,7 @@ mod shell;
 mod state;
 mod sysinfo;
 mod theme;
+mod toast;
 mod views;
 mod widgets;
 

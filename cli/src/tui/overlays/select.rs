@@ -14,7 +14,7 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
-use sumi::models::{self, PRESETS};
+use sumi::models::{self, Need, PRESETS};
 use sumi_engine::Tier;
 use sumi_engine::catalog::{self, Catalog, Model, Overrides, Resolved, Stage};
 
@@ -22,7 +22,7 @@ use super::super::commands::{Cmd, Scope, labeled};
 use super::super::shell::{Effect, Layer, Msg, centered, overlay_box};
 use super::super::state::State;
 use super::super::theme as t;
-use super::super::widgets::{Btn, Flow, Scroll, Ui, clip, line, row_bg, scrollbar, tail};
+use super::super::widgets::{Btn, Flow, Scroll, ScrollOp, Ui, clip, line, row_bg, tail};
 use super::models::Models;
 use super::translator::{self, Translator};
 
@@ -30,6 +30,8 @@ pub const STAGES: [Stage; 4] = [Stage::Detect, Stage::Ocr, Stage::Inpaint, Stage
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum A {
+    /// 0 Choose, 1 Manage (downloads and status)
+    Tab(usize),
     Preset(usize),
     Row(usize),
     Translator,
@@ -49,6 +51,9 @@ pub struct Select {
     lang: String,
     status: String,
     refreshing: bool,
+    /// 0 Choose, 1 Manage
+    tab: usize,
+    manage: Models,
     scroll: Scroll,
     /// virtual row of each model row (last draw), to keep the cursor visible
     row_vy: Vec<u16>,
@@ -68,12 +73,22 @@ impl Select {
             lang: st.opts.lang.clone(),
             status: String::new(),
             refreshing: false,
+            tab: 0,
+            manage: Models::default(),
             scroll: Scroll::default(),
             row_vy: Vec::new(),
             ui: Ui::default(),
             area: Rect::default(),
         };
         s.reset(&sumi::config::models_settings().overrides());
+        s
+    }
+
+    /// Open on the Manage tab (downloads, status, models folder).
+    pub fn manage(st: &mut State) -> Self {
+        st.refresh_models();
+        let mut s = Self::open(st);
+        s.tab = 1;
         s
     }
 
@@ -268,14 +283,14 @@ impl Select {
             Ok(p) => {
                 st.opts.tier = PRESETS[self.preset].to_string();
                 st.refresh_models();
-                st.status = format!("model selection saved to {}", p.display());
+                st.say(format!("model selection saved to {}", p.display()));
                 let missing = st.missing(true);
                 if missing.is_empty() {
                     Some(Effect::Close)
                 } else {
-                    let m = Models::open(st);
                     st.download(missing);
-                    Some(Effect::Replace(Box::new(m)))
+                    self.tab = 1;
+                    Some(Effect::Redraw)
                 }
             }
             Err(e) => {
@@ -293,6 +308,12 @@ impl Select {
             A::Refresh => self.refresh(st),
             A::Confirm => return self.confirm(st),
             A::Close => return Some(Effect::Close),
+            A::Tab(i) => {
+                if i == 1 {
+                    st.refresh_models();
+                }
+                self.tab = i;
+            }
             A::Body => return None,
         }
         Some(Effect::Redraw)
@@ -309,7 +330,12 @@ fn mib(v: u64) -> String {
 
 impl Layer for Select {
     fn scope(&self) -> Scope {
-        Scope::Select
+        // the Manage tab has its own bindings (a, r, p, x)
+        if self.tab == 1 {
+            Scope::Models
+        } else {
+            Scope::Select
+        }
     }
 
     fn bounds(&self) -> Option<Rect> {
@@ -332,6 +358,42 @@ impl Layer for Select {
             &format!("list: {}", tail(&self.src, 48)),
         );
         self.ui.begin();
+        // tabs: Choose | Manage
+        let miss = st
+            .models
+            .iter()
+            .filter(|m| !m.present && m.need != Need::Unused)
+            .count();
+        let tabs = [
+            labeled("Choose", Scope::Models, Cmd::ChooseModels),
+            if miss > 0 {
+                labeled(
+                    &format!("Manage · {miss} missing"),
+                    Scope::Select,
+                    Cmd::Models,
+                )
+            } else {
+                labeled("Manage · downloads", Scope::Select, Cmd::Models)
+            },
+        ];
+        let mut tx = inner.x + 1;
+        for (i, l) in tabs.iter().enumerate() {
+            tx += Btn::new(l, A::Tab(i))
+                .primary(self.tab == i)
+                .draw(f, &mut self.ui, tx, inner.y)
+                + 1;
+        }
+        let inner = Rect::new(
+            inner.x,
+            inner.y + 2,
+            inner.width,
+            inner.height.saturating_sub(2),
+        );
+        if self.tab == 1 {
+            self.manage.draw(f, inner, st);
+            self.ui.end();
+            return;
+        }
         let x0 = inner.x + 1;
         let iw = inner.width.saturating_sub(2);
         let mdir = sumi::config::models_dir();
@@ -518,7 +580,7 @@ impl Layer for Select {
         }
         fl.finish();
         self.scroll = scroll;
-        scrollbar(f, body, &self.scroll);
+        self.ui.bar(f, body, &self.scroll, A::Body);
 
         // pinned: status + actions
         if !self.status.is_empty() {
@@ -554,8 +616,16 @@ impl Layer for Select {
     }
 
     fn command(&mut self, c: Cmd, st: &mut State) -> Option<Effect> {
+        if self.tab == 1 {
+            return match c {
+                Cmd::Close => Some(Effect::Close),
+                Cmd::ChooseModels => self.act(A::Tab(0), st),
+                c => self.manage.command(c, st),
+            };
+        }
         match c {
             Cmd::Close => Some(Effect::Close),
+            Cmd::Models => self.act(A::Tab(1), st),
             Cmd::Confirm => self.confirm(st),
             Cmd::RefreshList => self.act(A::Refresh, st),
             Cmd::PrevPreset => {
@@ -571,7 +641,10 @@ impl Layer for Select {
         }
     }
 
-    fn key(&mut self, k: KeyEvent, _st: &mut State) -> Option<Effect> {
+    fn key(&mut self, k: KeyEvent, st: &mut State) -> Option<Effect> {
+        if self.tab == 1 {
+            return self.manage.key(k, st);
+        }
         let n = self.rows().len();
         match k.code {
             KeyCode::Up => self.cur = self.cur.saturating_sub(1),
@@ -594,6 +667,23 @@ impl Layer for Select {
     }
 
     fn mouse(&mut self, m: MouseEvent, st: &mut State) -> Option<Effect> {
+        if m.kind == MouseEventKind::Down(MouseButton::Left)
+            && let Some(a @ A::Tab(_)) = self.ui.at(m.column, m.row)
+        {
+            return self.act(a, st);
+        }
+        if self.tab == 1 {
+            let hov = m.kind == MouseEventKind::Moved && self.ui.hover_at(m.column, m.row);
+            return self.manage.mouse(m, st).or(hov.then_some(Effect::Redraw));
+        }
+        // scrollbar press / drag / release (the wheel scrolls the body anywhere, below)
+        if let Some(op) = self
+            .ui
+            .scroll_op(&m)
+            .filter(|o| !matches!(o, ScrollOp::Wheel(..)))
+        {
+            return op.apply(&mut self.scroll, 2).then_some(Effect::Redraw);
+        }
         match m.kind {
             MouseEventKind::Moved => self.ui.hover_at(m.column, m.row).then_some(Effect::Redraw),
             MouseEventKind::ScrollUp => self.scroll.by(-2).then_some(Effect::Redraw),
@@ -603,6 +693,11 @@ impl Layer for Select {
                 match a {
                     A::Row(_) => {
                         self.ui.focus = None;
+                        // double-click: pick and confirm
+                        if self.ui.click(a) {
+                            self.act(a, st);
+                            return self.confirm(st);
+                        }
                         self.act(a, st)
                     }
                     _ => {
@@ -616,14 +711,20 @@ impl Layer for Select {
     }
 
     fn focus(&mut self, back: bool) -> bool {
+        if self.tab == 1 {
+            return self.manage.focus(back);
+        }
         self.ui.cycle(back)
     }
 
     fn activate(&mut self, st: &mut State) -> Option<Effect> {
+        if self.tab == 1 {
+            return self.manage.activate(st);
+        }
         match self.ui.focus {
-            Some(a @ (A::Preset(_) | A::Translator | A::Confirm | A::Refresh | A::Close)) => {
-                self.act(a, st)
-            }
+            Some(
+                a @ (A::Tab(_) | A::Preset(_) | A::Translator | A::Confirm | A::Refresh | A::Close),
+            ) => self.act(a, st),
             _ => {
                 let c = self.cur;
                 self.pick(c);

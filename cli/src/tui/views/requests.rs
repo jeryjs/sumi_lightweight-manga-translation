@@ -14,11 +14,12 @@ use ratatui::widgets::Paragraph;
 
 use super::super::clipboard;
 use super::super::commands::{Cmd, Scope, labeled};
+use super::super::overlays::menu::{Do, Entry, Menu};
 use super::super::server::Row;
 use super::super::shell::{Effect, Layer};
 use super::super::state::State;
 use super::super::theme as t;
-use super::super::widgets::{Btn, Flow, Scroll, Ui, clip, line, pane, row_bg, scrollbar};
+use super::super::widgets::{Btn, Flow, Scroll, Ui, clip, line, pane, row_bg};
 
 const R: Scope = Scope::Requests;
 /// log lines shown per expanded job (newest)
@@ -55,29 +56,12 @@ fn state_style(r: &Row) -> Style {
     }
 }
 
-fn ms(v: f64) -> String {
-    if v >= 1000.0 {
-        format!("{:.1}s", v / 1000.0)
-    } else {
-        format!("{v:.0}ms")
-    }
-}
+// durations and stage timings read exactly like `sumi serve`'s console lines
+use sumi_server::console::{dur as ms, stage_times};
 
 /// "detect 210ms · ocr 95ms · …" from the engine's timings (in stage order).
 fn timings(r: &Row) -> String {
-    [
-        "prepare",
-        "detect",
-        "ocr",
-        "translate",
-        "inpaint",
-        "letter",
-        "sfx",
-    ]
-    .iter()
-    .filter_map(|k| r.timings_ms.get(*k).map(|v| format!("{k} {}", ms(*v))))
-    .collect::<Vec<_>>()
-    .join(" · ")
+    stage_times(&r.timings_ms)
 }
 
 /// The row's one-line status: queued #n / ▶ stage / ✓ total / ✗ error.
@@ -246,7 +230,7 @@ impl Requests {
             }
         }
         fl.finish();
-        scrollbar(f, inner, &self.list);
+        self.ui.bar(f, inner, &self.list, A::List);
     }
 }
 
@@ -335,7 +319,16 @@ impl Layer for Requests {
         self.draw_header(f, head, st);
         self.draw_list(f, list, st);
         f.render_widget(
-            Paragraph::new(clip(&format!(" {}", st.status), foot.width as usize)).style(t::muted()),
+            Paragraph::new(clip(
+                &format!(
+                    " {}",
+                    self.ui.hover_tip().unwrap_or_else(|| {
+                        "click a row to expand · right-click for actions".into()
+                    })
+                ),
+                foot.width as usize,
+            ))
+            .style(t::muted()),
             foot,
         );
         self.ui.end();
@@ -376,21 +369,43 @@ impl Layer for Requests {
     }
 
     fn mouse(&mut self, m: MouseEvent, st: &mut State) -> Option<Effect> {
+        if let Some(op) = self.ui.scroll_op(&m) {
+            let s = match op.target() {
+                Some(A::List) => &mut self.list,
+                _ => return None,
+            };
+            let moved = op.apply(s, 2);
+            return moved.then_some(Effect::Redraw);
+        }
         match m.kind {
             MouseEventKind::Moved => self.ui.hover_at(m.column, m.row).then_some(Effect::Redraw),
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
-                let d = if m.kind == MouseEventKind::ScrollUp {
-                    -2
-                } else {
-                    2
-                };
-                (self.ui.scroll_at(m.column, m.row) == Some(A::List) && self.list.by(d))
-                    .then_some(Effect::Redraw)
-            }
             MouseEventKind::Down(MouseButton::Left) => {
                 let a = self.ui.at(m.column, m.row)?;
                 self.ui.focus = Some(a);
                 self.act(a, st)
+            }
+            MouseEventKind::Down(MouseButton::Right) => {
+                let A::Row(i) = self.ui.at(m.column, m.row)? else {
+                    return None;
+                };
+                let r = st.requests.rows.get(i)?;
+                self.sel = Some(i);
+                let live = !matches!(r.state, "done" | "failed" | "cancelled");
+                let mut items = vec![
+                    Entry::new("Copy job id", Do::Copy(r.id.clone())),
+                    Entry::new("Copy request id", Do::Copy(r.request_id.clone()))
+                        .enabled(!r.request_id.is_empty()),
+                    Entry::new("Copy source", Do::Copy(r.source.clone())),
+                ];
+                if let Some(e) = &r.error {
+                    items.push(Entry::new("Copy error", Do::Copy(e.clone())));
+                }
+                items.push(Entry::new("Cancel job", Do::CancelJob(r.id.clone())).enabled(live));
+                Some(Effect::Open(Box::new(Menu::new(
+                    (m.column, m.row),
+                    format!("job {}", r.log_key()),
+                    items,
+                ))))
             }
             _ => None,
         }
