@@ -673,8 +673,14 @@ impl Logs {
             self.recs.len(),
             RING_CAPACITY
         );
-        let rw = width(&right);
         let mid_x = lr.right() + 2;
+        // narrow terminals: the status message (copy results, level changes) beats the summary
+        let need = width(&st.status) + 2;
+        let rw = if r.right().saturating_sub(mid_x) >= need + width(&right) {
+            width(&right)
+        } else {
+            0
+        };
         let mid_w = r.right().saturating_sub(rw + 1).saturating_sub(mid_x);
         if mid_w > 4 {
             line(
@@ -683,7 +689,7 @@ impl Logs {
                 Line::styled(clip(&st.status, usize::from(mid_w)), t::muted()),
             );
         }
-        if r.width > rw + lw + 4 {
+        if rw > 0 && r.width > rw + lw + 4 {
             line(
                 f,
                 Rect::new(r.right() - rw, r.y, rw, 1),
