@@ -31,6 +31,10 @@ A rewrite: sumi now runs on its own engine built around Koharu's models, and add
 - The lighter layout models for phones and CPU-only machines download directly from Hugging Face.
 - Small inpaint model (hayai-inpaint-nano) for phones and low-RAM machines.
 - SFX lexicon: えー -> EHH.
+- Redesigned TUI: tab bar, command palette (`Ctrl+K` or `:`) listing every action and its keys, Tab / Shift+Tab focus,
+  dialogs that scroll and close on Esc or a click outside, and the mouse wheel scrolls whatever is under the pointer.
+- Real text fields (cursor, selection, paste, `Ctrl+V`); API keys show as `•••••••• set`, `Ctrl+R` reveals them.
+- Settings screen inside the TUI (`,` or the gear button); `sumi config` opens the same screen.
 - Log levels: `[log] level` in `sumi.toml` (error, warn, info, debug, trace, or per module), `-q` / `-v` / `-vv`, and
   `SUMI_LOG` / `RUST_LOG`. Logs always go to `data/logs/sumi.log` (rotated, 2 x 10 MB).
 
@@ -53,6 +57,10 @@ A rewrite: sumi now runs on its own engine built around Koharu's models, and add
 - Model choice moved from `[runtime].tier` to `[models]` (preset plus per-stage overrides).
 - `[runtime] verbose` is replaced by `[log] level` (old files still load, with a warning).
 - `sumi serve --quiet` now means errors only.
+- Models stay loaded between TUI batches: the second batch starts in about 3 s instead of reloading.
+- File and folder pickers no longer freeze the TUI, and the TUI sits idle when nothing changes.
+- Narrow terminals (under 100 columns) get a stacked layout.
+- Esc no longer quits from the main screen; use `q` or `Ctrl+C`.
 - `--lang` / `[translate].source` default to `auto` instead of Japanese.
 - Downloads use the system TLS on Windows and macOS and rustls elsewhere; no OpenSSL needed. sumi's engine and
   server now build for Android.
