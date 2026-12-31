@@ -274,3 +274,20 @@
 - P11 run (claude-auto): pairing QR (serve/TUI + PNG), Tachi scan, quick guide, Advanced switch, plain wording.
 - AG1 (research): agent-use audit of every command, install-by-prompt design, task split.
 - Open: switch the guide link to the github.io site when it exists. C2 A/B approved (owner, 2026-12-31): run after C1 lands, on the real page-image option; design in .references/reports/cr.md Q6 (current page only, 1024 px; Gemma/Pepe for volume, flash-lite lightly).
+
+## Agent use (AG1 follow-up, owner 2026-12-31; audit: .references/reports/ag1.md)
+- Queued after C1 lands, one claude-auto run (P0):
+  - P0a: no-TTY guard for `sumi tui`/`sumi config` (exit 2, no hang); `sumi help serve` shows the real flags;
+    `serve --version`; serve bad args exit 2; reject top-level --json/--tier where a subcommand would ignore them.
+  - P0b: `doctor --json` (hardware, VRAM/RAM, auto tier + reason, paths, translators, models); doctor and
+    download-models honour [models] preset / --tier (bug: they always auto-pick).
+  - P0c: download-models --json/--tier/--preset/--all/--dry-run; `sumi models status --json`; progress only on a TTY.
+  - P0d: `sumi config get/set/unset/validate/paths --json`; secrets via keyring or env ref, never echoed.
+  - JSON error objects + one exit-code table (G6/G7/G16).
+- Docs TODO (owner: only after the project is complete, not before):
+  - INSTALL.md for agents + the paste-in prompt; skills/sumi/SKILL.md (Agent Skills format); llms.txt.
+  - Root README: quick start, "self-hosted / local" wording (D42), agent section, CLI-first identity.
+  - Refresh cli/sumi.toml.example (route/profiles, api_key_env, no plaintext keys).
+  - PROTOCOL.md / TACHI-CONNECTOR.md: instructions, vision, capabilities, pairing flow; docs/README "Agent use" row.
+- Later: Linux/macOS releases, checksums, install script, GPU runtime fetch (G8); `serve --check --json`, QR fields in
+  machine output (G13/G14); MCP wrapper only if someone needs it (G10).
