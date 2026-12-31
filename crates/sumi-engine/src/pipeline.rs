@@ -190,6 +190,10 @@ pub struct PageOptions {
     pub uppercase: bool,
     /// previous page's source lines (depth 1, source only; D19/P1g)
     pub previous_source: Vec<String>,
+    /// custom instructions for prompt-taking translators (D43; local translators ignore them)
+    pub instructions: String,
+    /// send the current page image to a translator that accepts images (D44)
+    pub vision: bool,
 }
 
 impl Default for PageOptions {
@@ -199,8 +203,35 @@ impl Default for PageOptions {
             source_lang: "auto".into(),
             uppercase: true,
             previous_source: Vec::new(),
+            instructions: String::new(),
+            vision: false,
         }
     }
+}
+
+/// Long side of the page image sent to a vision translator (D44).
+pub const PAGE_IMAGE_SIDE: u32 = 1024;
+
+/// The current page for a vision translator: long side at most [`PAGE_IMAGE_SIDE`], JPEG q85,
+/// as a `data:` URI. Encoded once per page.
+pub fn page_image(page: &RgbImage) -> Result<String> {
+    let (w, h) = page.dimensions();
+    let long = w.max(h);
+    let small;
+    let img = if long > PAGE_IMAGE_SIDE {
+        let s = PAGE_IMAGE_SIDE as f64 / long as f64;
+        let (nw, nh) = (
+            ((w as f64 * s).round() as u32).max(1),
+            ((h as f64 * s).round() as u32).max(1),
+        );
+        small = image::imageops::resize(page, nw, nh, image::imageops::FilterType::Triangle);
+        &small
+    } else {
+        page
+    };
+    let mut buf = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 85).encode_image(img)?;
+    Ok(sumi_translate::data_uri("image/jpeg", &buf))
 }
 
 impl PageOptions {
@@ -257,7 +288,12 @@ pub trait Translate {
         lang: &str,
         lines: &[String],
         previous: &[String],
+        extras: &sumi_translate::PageExtras,
     ) -> Result<Vec<Option<String>>>;
+    /// The translator for `lang` would use a page image (so it is encoded only then).
+    fn accepts_image(&mut self, _lang: &str) -> bool {
+        false
+    }
     /// SFX lines; None = backend has no SFX path (the lexicon is used instead).
     fn sfx(&mut self, lang: &str, lines: &[String]) -> Option<Result<Vec<Option<String>>>>;
 }
@@ -558,12 +594,14 @@ pub fn group_bubbles(blocks: Vec<Block>, bubbles: &[Vec<usize>]) -> Vec<Block> {
 
 /// Dialogue + SFX translations as (block index, text, romaji fallback), and the number of
 /// dialogue lines left untranslated by a failed reply; runs on the translate thread.
+#[allow(clippy::too_many_arguments)]
 fn translate_blocks(
     tr: &mut (dyn Translate + Send),
     lang: &str,
     lines: &[String],
     dialogue: &[usize],
     previous: &[String],
+    extras: &sumi_translate::PageExtras,
     sfx: &[usize],
     sfx_lines: &[String],
 ) -> (Vec<(usize, String, bool)>, usize) {
@@ -571,7 +609,7 @@ fn translate_blocks(
     let mut untranslated = 0;
     if !dialogue.is_empty() {
         // a failed reply leaves the dialogue untranslated (original pixels); the page completes
-        match tr.page(lang, lines, previous) {
+        match tr.page(lang, lines, previous, extras) {
             Ok(r) => {
                 for (&i, e) in dialogue.iter().zip(r) {
                     match e {
@@ -785,11 +823,30 @@ impl Engine {
             // the translate thread logs under the current job span too
             let span = tracing::Span::current();
             let lang = lang_code(page_lang);
+            let image = if opts.vision && !dl.is_empty() && tr.accepts_image(lang) {
+                let t = Instant::now();
+                let img = page_image(page);
+                timings.insert("page_image", ms(t));
+                match img {
+                    Ok(u) => Some(u),
+                    Err(e) => {
+                        tracing::warn!(error = %format!("{e:#}"), "page image not encoded, translating without it");
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            let extras = sumi_translate::PageExtras {
+                instructions: opts.instructions.clone(),
+                image,
+            };
+            let extras = &extras;
             let (tres, ires) = std::thread::scope(|s| {
                 let h = s.spawn(move || {
                     let _job = span.enter();
                     let t = Instant::now();
-                    let r = translate_blocks(tr, lang, lines, dl, previous, si, sl);
+                    let r = translate_blocks(tr, lang, lines, dl, previous, extras, si, sl);
                     (r, ms(t))
                 });
                 let ires = do_inp.then(|| {

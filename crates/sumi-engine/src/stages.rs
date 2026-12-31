@@ -122,8 +122,14 @@ impl Translate for SumiTranslator {
         lang: &str,
         lines: &[String],
         previous: &[String],
+        extras: &sumi_translate::PageExtras,
     ) -> Result<Vec<Option<String>>> {
-        self.0.get(lang)?.translate_page_ctx(lines, previous)
+        self.0
+            .get(lang)?
+            .translate_page_ctx(lines, previous, extras)
+    }
+    fn accepts_image(&mut self, lang: &str) -> bool {
+        self.0.get(lang).is_ok_and(|t| t.accepts_image())
     }
     fn sfx(&mut self, lang: &str, lines: &[String]) -> Option<Result<Vec<Option<String>>>> {
         match self.0.get(lang) {
@@ -520,7 +526,12 @@ impl Engine {
             .read(&image::imageops::crop_imm(&page, 480, 380, 100, 160).to_image())?;
         self.inpaint.warm(&page)?;
         if let Some(t) = self.translate.as_mut() {
-            t.page("", &["テスト".to_string()], &[])?;
+            t.page(
+                "",
+                &["テスト".to_string()],
+                &[],
+                &sumi_translate::PageExtras::default(),
+            )?;
         }
         Ok(())
     }

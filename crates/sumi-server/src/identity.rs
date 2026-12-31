@@ -180,14 +180,17 @@ fn sources(cfg: &EngineConfig) -> BTreeMap<String, Src> {
                         m.insert(k, Src::Dir(models.join("opus-zh-en")));
                     }
                     sumi_translate::Slot::Profile(p) => {
-                        // remote model: endpoint + model name are the identity (never the key)
+                        // remote model: endpoint, model name, reasoning mode and whether page
+                        // images are accepted are the identity (never the key; D43)
                         let o = t.settings.profiles.get(&p);
                         m.insert(
                             k,
                             Src::Text(format!(
-                                "endpoint {} model={}",
+                                "endpoint {} model={} reasoning={} images={}",
                                 o.map_or("<undefined>", |o| o.base_url.trim_end_matches('/')),
-                                o.and_then(|o| o.model.as_deref()).unwrap_or("<default>")
+                                o.and_then(|o| o.model.as_deref()).unwrap_or("<default>"),
+                                o.map_or(String::new(), |o| o.reasoning_mode()),
+                                o.is_some_and(|o| o.accepts_image()),
                             )),
                         );
                     }
@@ -505,6 +508,34 @@ mod tests {
             .profiles
             .insert("ep".into(), p);
         assert_eq!(compute(&b, None).version, va, "the key is not identity");
+        // reasoning mode and image acceptance (D43)
+        let mut b = a.clone();
+        let mut p = ep(&mut b);
+        p.caps.reasoning.supported = sumi_translate::Known::yes(sumi_translate::CapSource::Preset);
+        b.translate
+            .as_mut()
+            .unwrap()
+            .settings
+            .profiles
+            .insert("ep".into(), p.clone());
+        let vr = compute(&b, None).version;
+        assert_ne!(vr, va, "reasoning control known");
+        p.reasoning = sumi_translate::ReasoningPref::Provider;
+        b.translate
+            .as_mut()
+            .unwrap()
+            .settings
+            .profiles
+            .insert("ep".into(), p.clone());
+        assert_ne!(compute(&b, None).version, vr, "reasoning setting");
+        p.caps.vision = sumi_translate::Known::yes(sumi_translate::CapSource::Override);
+        b.translate
+            .as_mut()
+            .unwrap()
+            .settings
+            .profiles
+            .insert("ep".into(), p);
+        assert_ne!(compute(&b, None).version, va, "images accepted");
         // auto reaches zh too: routing zh elsewhere changes the identity
         let mut c = cfg.clone();
         c.translate.as_mut().unwrap().lang = "auto".into();

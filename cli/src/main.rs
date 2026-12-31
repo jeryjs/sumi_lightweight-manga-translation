@@ -164,6 +164,8 @@ impl PipelineArgs {
                 .tier
                 .clone()
                 .unwrap_or_else(|| cfg.models.preset.clone()),
+            instructions: config::translate_cfg().instructions,
+            vision: config::translate_cfg().vision,
         };
         Ok((opts, pref))
     }

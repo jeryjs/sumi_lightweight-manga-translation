@@ -2193,6 +2193,7 @@ dependencies = [
  "sumi-text",
  "sumi-translate",
  "toml",
+ "toml_edit",
  "tracing",
 ]
 
@@ -3914,7 +3915,9 @@ name = "sumi-translate"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64",
  "ort",
+ "serde",
  "serde_json",
  "sumi-runtime",
  "sumi-text",
@@ -4209,6 +4212,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

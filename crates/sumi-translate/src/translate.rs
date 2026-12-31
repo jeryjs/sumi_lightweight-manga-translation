@@ -7,16 +7,46 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value, json};
 
+use crate::caps::{self, Negotiated, ReasoningPref, TranslatorCaps, VisionPref};
 use crate::fume::FumeTranslator;
 use crate::opus::OpusTranslator;
 use sumi_runtime::runtime::{DevicePref, oe};
-use sumi_text::prompt::{self, Shape, Task};
+use sumi_text::prompt::{self, PromptOptions, Shape, Task};
+
+/// Receives every change of a profile's negotiated call shape; the host persists it so a
+/// rejected shape is never sent again (D43).
+#[derive(Clone)]
+pub struct NegotiationSink(pub Arc<dyn Fn(&Negotiated) + Send + Sync>);
+
+impl std::fmt::Debug for NegotiationSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NegotiationSink")
+    }
+}
+
+/// `data:` URI of encoded image bytes (the page image part).
+pub fn data_uri(mime: &str, bytes: &[u8]) -> String {
+    use base64::Engine as _;
+    format!(
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )
+}
+
+/// Per-page extras for prompt-taking translators (Fume/Opus ignore them).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PageExtras {
+    /// custom instructions (trimmed by the prompt; empty = none)
+    pub instructions: String,
+    /// the current page as a `data:` URI, when the job asked for it and the translator accepts it
+    pub image: Option<String>,
+}
 
 /// Where the local models live, the named endpoint profiles (keys resolved) and the
 /// per-language routing (D40/U6).
@@ -66,7 +96,45 @@ pub struct OpenAiSettings {
     pub api_key: Option<String>,
     pub model: Option<String>,
     pub timeout: Duration,
+    /// resolved capabilities (profile override already applied)
+    pub caps: TranslatorCaps,
+    pub reasoning: ReasoningPref,
+    /// the profile's vision setting (for display; `caps.vision` carries its effect)
+    pub vision: VisionPref,
+    /// call shapes negotiated earlier (persisted); ignored when base_url or model differ
+    pub negotiated: Negotiated,
+    pub sink: Option<NegotiationSink>,
 }
+
+impl OpenAiSettings {
+    /// The model actually requested (the built-in default when unset).
+    pub fn model_name(&self) -> &str {
+        self.model
+            .as_deref()
+            .filter(|m| !m.is_empty())
+            .unwrap_or(DEFAULT_MODEL)
+    }
+    /// Effective reasoning mode, part of the engine identity (D43).
+    pub fn reasoning_mode(&self) -> String {
+        let n = self
+            .negotiated
+            .for_endpoint(&self.base_url, self.model_name());
+        if n.no_reasoning {
+            return "provider default (reasoning_effort rejected)".into();
+        }
+        caps::effort_desc(self.reasoning, &self.caps.reasoning)
+    }
+    /// Page images are sent (accepted and not rejected before).
+    pub fn accepts_image(&self) -> bool {
+        self.caps.vision.is_yes()
+            && !self
+                .negotiated
+                .for_endpoint(&self.base_url, self.model_name())
+                .no_vision
+    }
+}
+
+const DEFAULT_MODEL: &str = "gemini-3.5-flash-lite";
 
 impl Default for OpenAiSettings {
     /// Gemini's OpenAI-compatible endpoint, no key, default model, 120 s timeout.
@@ -76,6 +144,11 @@ impl Default for OpenAiSettings {
             api_key: None,
             model: None,
             timeout: Duration::from_secs(120),
+            caps: TranslatorCaps::default(),
+            reasoning: ReasoningPref::default(),
+            vision: VisionPref::default(),
+            negotiated: Negotiated::default(),
+            sink: None,
         }
     }
 }
@@ -83,7 +156,7 @@ impl Default for OpenAiSettings {
 pub enum Translator {
     Local(Box<FumeTranslator>),
     Opus(Box<OpusTranslator>),
-    OpenAi(OpenAiCompat),
+    OpenAi(Box<OpenAiCompat>),
 }
 
 impl Translator {
@@ -96,17 +169,24 @@ impl Translator {
     }
 
     /// Page translation with the previous page's source lines as context (D19). Opus-MT has
-    /// no context input and ignores it. `None` = that line got no usable translation.
+    /// no context input and ignores it; local translators ignore `extras`. `None` = that line
+    /// got no usable translation.
     pub fn translate_page_ctx(
         &mut self,
         lines: &[String],
         context: &[String],
+        extras: &PageExtras,
     ) -> Result<Vec<Option<String>>> {
         match self {
             Translator::Local(f) => Ok(some(f.translate_page_ctx(lines, context)?)),
             Translator::Opus(o) => Ok(some(o.translate_page(lines)?)),
-            Translator::OpenAi(o) => o.translate_page_ctx(lines, context),
+            Translator::OpenAi(o) => o.translate_page_ctx(lines, context, extras),
         }
+    }
+
+    /// This translator would use a page image (so the engine encodes one only then).
+    pub fn accepts_image(&self) -> bool {
+        matches!(self, Translator::OpenAi(o) if o.accepts_image())
     }
 
     /// LLM SFX translation is only offered by the OpenAI-compatible backend (the local
@@ -200,7 +280,7 @@ impl Router {
                 Slot::Opus => Translator::Opus(Box::new(OpusTranslator::new(models, self.pref)?)),
                 Slot::Fume => Translator::Local(Box::new(FumeTranslator::new(models, self.pref)?)),
                 Slot::Profile(p) => match self.settings.profiles.get(p) {
-                    Some(s) => Translator::OpenAi(OpenAiCompat::from_settings(s)),
+                    Some(s) => Translator::OpenAi(Box::new(OpenAiCompat::from_settings(s))),
                     None => bail!("translator profile {p:?} is routed but not defined"),
                 },
             };
@@ -223,10 +303,11 @@ pub struct OpenAiCompat {
     api_key: String,
     model: String,
     agent: ureq::Agent,
-    /// strictest reply format the endpoint accepted so far (see [`response_format`])
-    format: AtomicU8,
-    /// the endpoint rejected `max_tokens` once; it is not sent again
-    no_max_tokens: AtomicBool,
+    caps: TranslatorCaps,
+    reasoning: ReasoningPref,
+    /// call shapes the endpoint rejected so far (format level, max_tokens, reasoning, image)
+    neg: Mutex<Negotiated>,
+    sink: Option<NegotiationSink>,
 }
 
 /// Lines of one request, in order; `None` = no usable reply for that line after every fallback.
@@ -444,12 +525,17 @@ fn parse_reply(content: &str, ids: &[String]) -> BTreeMap<usize, String> {
 impl OpenAiCompat {
     /// Build from explicit settings.
     pub fn from_settings(s: &OpenAiSettings) -> Self {
-        Self::new(
+        let mut c = Self::new(
             Some(s.base_url.clone()),
             s.api_key.clone(),
-            s.model.clone(),
+            s.model.clone().filter(|m| !m.is_empty()),
             s.timeout,
-        )
+        );
+        c.caps = s.caps.clone();
+        c.reasoning = s.reasoning;
+        c.neg = Mutex::new(s.negotiated.for_endpoint(&c.base_url, &c.model));
+        c.sink = s.sink.clone();
+        c
     }
 
     pub fn new(
@@ -465,19 +551,55 @@ impl OpenAiCompat {
             .trim_end_matches('/')
             .to_string();
         let agent = sumi_runtime::http::agent(Some(timeout), None, None);
+        let model = model.unwrap_or_else(|| DEFAULT_MODEL.to_string());
         Self {
+            neg: Mutex::new(Negotiated::new(&base_url, &model)),
             base_url,
             api_key: api_key.unwrap_or_default(),
-            model: model.unwrap_or_else(|| "gemini-3.5-flash-lite".to_string()),
+            model,
             agent,
-            format: AtomicU8::new(0),
-            no_max_tokens: AtomicBool::new(false),
+            caps: TranslatorCaps::default(),
+            reasoning: ReasoningPref::default(),
+            sink: None,
         }
+    }
+
+    /// The negotiated state so far.
+    pub fn negotiated(&self) -> Negotiated {
+        self.neg.lock().map(|n| n.clone()).unwrap_or_default()
+    }
+
+    /// Record a step-down; the host persists it.
+    fn step_down(&self, change: impl FnOnce(&mut Negotiated)) {
+        let snapshot = match self.neg.lock() {
+            Ok(mut n) => {
+                let before = n.clone();
+                change(&mut n);
+                (*n != before).then(|| n.clone())
+            }
+            Err(_) => None,
+        };
+        if let (Some(n), Some(s)) = (snapshot, &self.sink) {
+            (s.0)(&n);
+        }
+    }
+
+    pub fn accepts_image(&self) -> bool {
+        self.caps.vision.is_yes() && !self.negotiated().no_vision
+    }
+
+    /// Effective reasoning mode right now.
+    pub fn reasoning_mode(&self) -> String {
+        if self.negotiated().no_reasoning {
+            return "provider default (reasoning_effort rejected)".into();
+        }
+        caps::effort_desc(self.reasoning, &self.caps.reasoning)
     }
 
     /// POST one chat request for the blocks `ids` -> `lines` at the strictest format the endpoint
     /// accepts; a 400/422 rejection steps the format down for this and later requests. Returns
     /// the message content.
+    #[allow(clippy::too_many_arguments)]
     fn request(
         &self,
         task: Task,
@@ -485,25 +607,51 @@ impl OpenAiCompat {
         lines: &[String],
         context: &[String],
         strict: bool,
+        extras: &PageExtras,
     ) -> Result<String> {
         let url = format!("{}/chat/completions", self.base_url);
         loop {
-            let level = self.format.load(Ordering::Relaxed);
+            let neg = self.negotiated();
+            let level = neg.format;
             let shape = if level >= PLAIN {
                 Shape::Numbered
             } else {
                 Shape::Json
             };
-            let prompt = prompt::build(task, shape, ids, lines, context, strict)?;
+            let image = extras
+                .image
+                .as_deref()
+                .filter(|_| self.caps.vision.is_yes() && !neg.no_vision);
+            let effort = if neg.no_reasoning {
+                None
+            } else {
+                caps::effort(self.reasoning, &self.caps.reasoning)
+            };
+            let opts = PromptOptions {
+                instructions: &extras.instructions,
+                image: image.is_some(),
+            };
+            let prompt = prompt::build(task, shape, ids, lines, context, strict, opts)?;
+            // the image part goes before the text JSON (cr.md Q2)
+            let user = match image {
+                Some(uri) => json!([
+                    {"type": "image_url", "image_url": {"url": uri}},
+                    {"type": "text", "text": prompt.user},
+                ]),
+                None => json!(prompt.user),
+            };
             let mut payload = json!({
                 "model": self.model,
                 "messages": [
                     {"role": "system", "content": prompt.system},
-                    {"role": "user", "content": prompt.user},
+                    {"role": "user", "content": user},
                 ],
                 "temperature": 0.2,
             });
-            let send_max = !self.no_max_tokens.load(Ordering::Relaxed);
+            if let Some(e) = &effort {
+                payload["reasoning_effort"] = json!(e);
+            }
+            let send_max = !neg.no_max_tokens;
             if send_max {
                 // ~4 chars a token: room for every capped answer plus the JSON around it
                 let chars: usize = lines.iter().map(|l| cap(l) + 16).sum();
@@ -537,7 +685,15 @@ impl OpenAiCompat {
                 }
                 400 | 422 if send_max && body.contains("max_tokens") => {
                     tracing::warn!(url = %url, status, "endpoint rejected max_tokens, not sending it");
-                    self.no_max_tokens.store(true, Ordering::Relaxed);
+                    self.step_down(|n| n.no_max_tokens = true);
+                }
+                s if effort.is_some() && caps::rejects_reasoning(s, &body) => {
+                    tracing::warn!(url = %url, status, reply = %snip(&body), "endpoint rejected reasoning_effort, not sending it");
+                    self.step_down(|n| n.no_reasoning = true);
+                }
+                s if image.is_some() && caps::rejects_image(s, &body) => {
+                    tracing::warn!(url = %url, status, reply = %snip(&body), "endpoint rejected the page image, not sending it");
+                    self.step_down(|n| n.no_vision = true);
                 }
                 400 | 422 if level < PLAIN => {
                     tracing::warn!(
@@ -547,7 +703,7 @@ impl OpenAiCompat {
                         reply = %snip(&body),
                         "endpoint rejected response_format, trying the next"
                     );
-                    self.format.fetch_max(level + 1, Ordering::Relaxed);
+                    self.step_down(|n| n.format = n.format.max(level + 1));
                 }
                 _ => bail!("POST {url}: HTTP {status}: {}", snip(&body)),
             }
@@ -565,6 +721,7 @@ impl OpenAiCompat {
         group: &[usize],
         context: &[String],
         strict: bool,
+        extras: &PageExtras,
         out: &mut Outcome,
     ) -> Result<()> {
         out.calls += 1;
@@ -583,7 +740,7 @@ impl OpenAiCompat {
                 )
                 .collect()
         };
-        let content = self.request(task, &gi, &gl, &ctx, strict)?;
+        let content = self.request(task, &gi, &gl, &ctx, strict, extras)?;
         let got = parse_reply(&content, &gi);
         if got.len() < gi.len() {
             tracing::debug!(
@@ -602,7 +759,13 @@ impl OpenAiCompat {
     /// Translate `lines` by id. A reply missing some ids is completed by: the missing lines again
     /// with a stricter prompt, then halves of what is still missing, then single lines. Only the
     /// first request's error fails the call; a failing fallback keeps what was answered.
-    pub fn translate(&self, task: Task, lines: &[String], context: &[String]) -> Result<Outcome> {
+    pub fn translate(
+        &self,
+        task: Task,
+        lines: &[String],
+        context: &[String],
+        extras: &PageExtras,
+    ) -> Result<Outcome> {
         let n = lines.len();
         let mut out = Outcome {
             lines: vec![None; n],
@@ -613,7 +776,7 @@ impl OpenAiCompat {
         }
         let ids = prompt::ids(n);
         let all: Vec<usize> = (0..n).collect();
-        self.attempt(task, lines, &ids, &all, context, false, &mut out)?;
+        self.attempt(task, lines, &ids, &all, context, false, extras, &mut out)?;
         out.first = n - out.missing();
         if out.first < n {
             tracing::warn!(
@@ -638,7 +801,8 @@ impl OpenAiCompat {
                 _ => m.into_iter().map(|i| vec![i]).collect(),
             };
             for g in groups {
-                if let Err(e) = self.attempt(task, lines, &ids, &g, context, true, &mut out) {
+                if let Err(e) = self.attempt(task, lines, &ids, &g, context, true, extras, &mut out)
+                {
                     tracing::warn!(error = %format!("{e:#}"), "translator fallback request failed");
                     return Ok(out);
                 }
@@ -649,24 +813,23 @@ impl OpenAiCompat {
 
     /// The `response_format` level negotiated so far.
     pub fn mode(&self) -> &'static str {
-        match self.format.load(Ordering::Relaxed) {
-            0 => "json_schema",
-            1 => "json_schema (no length caps)",
-            2 => "json_object",
-            _ => "numbered lines",
-        }
+        self.negotiated().format_name()
     }
 
     pub fn translate_page_ctx(
         &self,
         lines: &[String],
         context: &[String],
+        extras: &PageExtras,
     ) -> Result<Vec<Option<String>>> {
-        Ok(self.translate(Task::Page, lines, context)?.lines)
+        Ok(self.translate(Task::Page, lines, context, extras)?.lines)
     }
 
+    /// SFX get neither instructions nor the image (style rules for dialogue do not apply).
     pub fn translate_sfx(&self, lines: &[String]) -> Result<Vec<Option<String>>> {
-        Ok(self.translate(Task::Sfx, lines, &[])?.lines)
+        Ok(self
+            .translate(Task::Sfx, lines, &[], &PageExtras::default())?
+            .lines)
     }
 }
 

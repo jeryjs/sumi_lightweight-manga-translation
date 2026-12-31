@@ -1,7 +1,7 @@
 """Stdlib-only JSON Schema (2020-12 subset) validator for protocol/schema/v1.json.
 
 Supports exactly the keywords the schema uses: $ref (local '#/...'), type, enum, const,
-pattern, minLength, minimum, maximum, minItems, maxItems, items, uniqueItems, required,
+pattern, minLength, maxLength, minimum, maximum, minItems, maxItems, items, uniqueItems, required,
 properties, additionalProperties, anyOf, oneOf, allOf, if/then. Anything else raises,
 so a schema edit that needs a new keyword fails loudly instead of being ignored.
 
@@ -20,7 +20,7 @@ SCHEMA_PATH = Path(__file__).resolve().parent / "v1.json"
 
 KNOWN = {
     "$schema", "$id", "$ref", "$defs", "$comment", "title", "description",
-    "type", "enum", "const", "pattern", "minLength", "minimum", "maximum",
+    "type", "enum", "const", "pattern", "minLength", "maxLength", "minimum", "maximum",
     "minItems", "maxItems", "items", "uniqueItems", "required", "properties",
     "additionalProperties", "anyOf", "oneOf", "allOf", "if", "then",
 }
@@ -119,6 +119,8 @@ class Validator:
                 out.append(f"{path}: {value!r} !~ /{schema['pattern']}/")
             if "minLength" in schema and len(value) < schema["minLength"]:
                 out.append(f"{path}: shorter than {schema['minLength']}")
+            if "maxLength" in schema and len(value) > schema["maxLength"]:
+                out.append(f"{path}: longer than {schema['maxLength']}")
         if _TYPES["number"](value):
             if "minimum" in schema and value < schema["minimum"]:
                 out.append(f"{path}: {value} < {schema['minimum']}")

@@ -210,6 +210,14 @@ pub struct Translate {
     pub route: Route,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub profiles: BTreeMap<String, Profile>,
+    /// custom instructions for endpoint translators, max 2000 chars (D43); the server default for
+    /// options.instructions
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub instructions: String,
+    /// send the current page image to endpoint translators that accept images (D44; not
+    /// recommended); the server default for options.vision
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub vision: bool,
     // pre-U6 flat endpoint keys: read from old files, never written back (see [`Config::parse`])
     #[serde(skip_serializing)]
     backend: Option<String>,
@@ -227,6 +235,8 @@ impl Default for Translate {
             source: "auto".to_string(),
             route: Route::default(),
             profiles: BTreeMap::new(),
+            instructions: String::new(),
+            vision: false,
             backend: None,
             base_url: None,
             api_key: None,
@@ -264,6 +274,15 @@ pub struct Profile {
     /// plaintext key: only by explicit choice (the TUI warns)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
+    /// lowest (default) | off | provider (D43)
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub reasoning: String,
+    /// auto (default) | yes | no: does the model accept page images (D43)
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub vision: String,
+    /// call shapes the endpoint rejected (written by sumi, D43); reset when base_url/model change
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub negotiated: Option<sumi_translate::Negotiated>,
 }
 
 /// Where a profile's key lives.
@@ -440,6 +459,25 @@ pub fn check_translate(t: &Translate) -> Result<()> {
         if n_src > 1 {
             bail!("translate.profiles.{n}: set only one of api_key_ref, api_key_env, api_key");
         }
+        if sumi_translate::ReasoningPref::parse(&p.reasoning).is_none() {
+            bail!(
+                "translate.profiles.{n}.reasoning must be lowest, off or provider (got {:?})",
+                p.reasoning
+            );
+        }
+        if sumi_translate::VisionPref::parse(&p.vision).is_none() {
+            bail!(
+                "translate.profiles.{n}.vision must be auto, yes or no (got {:?})",
+                p.vision
+            );
+        }
+    }
+    let n = t.instructions.trim().chars().count();
+    if n > sumi_translate::MAX_INSTRUCTIONS {
+        bail!(
+            "translate.instructions has {n} characters, at most {} are allowed",
+            sumi_translate::MAX_INSTRUCTIONS
+        );
     }
     Ok(())
 }
@@ -692,14 +730,118 @@ pub fn resolve_key(p: &Profile) -> Result<Option<String>> {
     })
 }
 
-/// Endpoint settings of a profile with its key resolved.
-pub fn profile_settings(p: &Profile) -> Result<sumi_translate::OpenAiSettings> {
+/// Endpoint settings of profile `name` with its key resolved. Negotiated call shapes come from
+/// the config and every new step-down is written back ([`save_negotiated`]).
+pub fn profile_settings(name: &str, p: &Profile) -> Result<sumi_translate::OpenAiSettings> {
+    let owned = name.to_string();
     Ok(sumi_translate::OpenAiSettings {
         base_url: p.base_url.clone(),
         api_key: resolve_key(p)?,
         model: Some(p.model.clone()).filter(|s| !s.is_empty()),
         timeout: std::time::Duration::from_secs(120),
+        caps: Default::default(),
+        reasoning: sumi_translate::ReasoningPref::parse(&p.reasoning).unwrap_or_default(),
+        vision: sumi_translate::VisionPref::parse(&p.vision).unwrap_or_default(),
+        negotiated: p.negotiated.clone().unwrap_or_default(),
+        sink: Some(sumi_translate::NegotiationSink(std::sync::Arc::new(
+            move |n| {
+                if let Err(e) = save_negotiated(&owned, n) {
+                    tracing::warn!(profile = %owned, error = %format!("{e:#}"), "negotiated call shape not saved");
+                }
+            },
+        ))),
     })
+}
+
+/// In-process writers of the config file (TUI, `sumi run`, `sumi serve` threads).
+static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Persist `[translate.profiles.<name>.negotiated]` with toml_edit: only that sub-table changes,
+/// the rest of the file keeps its formatting and comments. Serialised in-process by a mutex and
+/// across processes by an exclusive lock on `<config>.lock`; the file is re-read under the lock
+/// and replaced atomically. A profile missing from the file is skipped.
+pub fn save_negotiated(name: &str, n: &sumi_translate::Negotiated) -> Result<()> {
+    let path = CONFIG_FILE
+        .get()
+        .cloned()
+        .unwrap_or_else(default_config_path);
+    let _g = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let lock_path = path.with_extension("toml.lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .with_context(|| format!("opening {}", lock_path.display()))?;
+    lock.lock().context("locking the config")?;
+    let r = write_negotiated(&path, name, n);
+    let _ = lock.unlock();
+    if r.as_ref().is_ok_and(|w| *w) {
+        select(|s| {
+            if let Some(p) = s.1.profiles.get_mut(name) {
+                p.negotiated = Some(n.clone());
+            }
+        });
+    }
+    r.map(|_| ())
+}
+
+/// Ok(true) = written.
+fn write_negotiated(path: &Path, name: &str, n: &sumi_translate::Negotiated) -> Result<bool> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Ok(false);
+    };
+    let mut doc: toml_edit::DocumentMut = text
+        .parse()
+        .with_context(|| format!("parsing {}", path.display()))?;
+    let Some(prof) = doc
+        .get_mut("translate")
+        .and_then(|t| t.get_mut("profiles"))
+        .and_then(|p| p.get_mut(name))
+        .and_then(|p| p.as_table_like_mut())
+    else {
+        return Ok(false);
+    };
+    // nothing negotiated down and nothing probed: no table at all (and a stale one goes)
+    if n.is_fresh() && n.probed_vision.is_none() {
+        if prof.remove("negotiated").is_none() {
+            return Ok(false);
+        }
+        let out = doc.to_string();
+        Config::parse(&out).context("negotiated state would make the config invalid")?;
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::write(&tmp, &out).with_context(|| format!("writing {}", tmp.display()))?;
+        std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
+        return Ok(true);
+    }
+    let mut t = toml_edit::Table::new();
+    t.insert("base_url", toml_edit::value(n.base_url.as_str()));
+    t.insert("model", toml_edit::value(n.model.as_str()));
+    if n.format != 0 {
+        t.insert("format", toml_edit::value(n.format as i64));
+    }
+    for (k, v) in [
+        ("no_max_tokens", n.no_max_tokens),
+        ("no_reasoning", n.no_reasoning),
+        ("no_vision", n.no_vision),
+    ] {
+        if v {
+            t.insert(k, toml_edit::value(true));
+        }
+    }
+    if let Some(v) = n.probed_vision {
+        t.insert("probed_vision", toml_edit::value(v));
+    }
+    prof.insert("negotiated", toml_edit::Item::Table(t));
+    let out = doc.to_string();
+    if out == text {
+        return Ok(false);
+    }
+    Config::parse(&out).context("negotiated state would make the config invalid")?;
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, &out).with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
+    Ok(true)
 }
 
 /// Translator settings from `[translate]` + the models folder: every routed profile with its
@@ -719,7 +861,8 @@ pub fn translate_settings_of(t: &Translate) -> Result<sumi_translate::TranslateS
                 .with_context(|| format!("translate route to unknown profile {name:?}"))?;
             profiles.insert(
                 name.clone(),
-                profile_settings(p).with_context(|| format!("translator profile {name:?}"))?,
+                profile_settings(name, p)
+                    .with_context(|| format!("translator profile {name:?}"))?,
             );
         }
     }
@@ -842,6 +985,43 @@ mod tests {
         );
         assert!(Config::parse("[translate.profiles.a]\npreset = \"deepl\"").is_err());
         assert!(Config::parse("[translate.profiles.local]\n").is_err());
+    }
+
+    #[test]
+    fn negotiated_write_keeps_the_rest_of_the_file() {
+        let dir = std::env::temp_dir().join(format!("sumi-neg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("sumi.toml");
+        let text = "# owner comment\n[translate.route]\nja = \"ls\" # inline\n\n[translate.profiles.ls]\npreset = \"custom\"\nbase_url = \"http://h/v1\"\nmodel = \"m\"\nreasoning = \"off\"\n";
+        std::fs::write(&p, text).unwrap();
+        let mut n = sumi_translate::Negotiated::new("http://h/v1", "m");
+        n.no_reasoning = true;
+        n.format = 2;
+        assert!(write_negotiated(&p, "ls", &n).unwrap());
+        let out = std::fs::read_to_string(&p).unwrap();
+        assert!(out.starts_with(text), "{out}");
+        let c = Config::parse(&out).unwrap();
+        assert_eq!(c.translate.profiles["ls"].negotiated.as_ref(), Some(&n));
+        assert!(
+            !write_negotiated(&p, "ls", &n).unwrap(),
+            "unchanged = no write"
+        );
+        assert!(!write_negotiated(&p, "nope", &n).unwrap());
+        // a fresh state removes the table and restores the original text
+        let fresh = sumi_translate::Negotiated::new("http://h/v1", "m");
+        assert!(write_negotiated(&p, "ls", &fresh).unwrap());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), text);
+        assert!(!write_negotiated(&p, "ls", &fresh).unwrap());
+        assert!(Config::parse("[translate.profiles.a]\nreasoning = \"max\"").is_err());
+        assert!(Config::parse("[translate.profiles.a]\nvision = \"maybe\"").is_err());
+        assert!(
+            Config::parse(&format!(
+                "[translate]\ninstructions = \"{}\"",
+                "a".repeat(2001)
+            ))
+            .is_err()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

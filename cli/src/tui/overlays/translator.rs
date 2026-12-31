@@ -32,6 +32,8 @@ use super::super::widgets::{Btn, Flow, Scroll, ScrollOp, Ui, clip, line, row_bg}
 /// Route rows: (config key, label).
 const LANGS: [(&str, &str); 3] = [("ja", "Japanese"), ("zh", "Chinese"), ("default", "Other")];
 const SOURCES: [&str; 4] = ["OS keyring", "Env var", "Plaintext", "No key"];
+const REASONING: [&str; 3] = ["lowest", "off", "provider"];
+const VISION: [&str; 3] = ["auto", "yes", "no"];
 /// Label column width.
 const XV: u16 = 13;
 /// Fetched model rows shown at once (type to narrow).
@@ -44,6 +46,8 @@ enum F {
     Model,
     Key,
     Env,
+    /// global custom instructions (on the Translator, not a profile)
+    Instructions,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -59,6 +63,12 @@ enum A {
     Pick(usize),
     Src(usize),
     Reveal,
+    /// per profile: index into REASONING
+    Reasoning(usize),
+    /// per profile: index into VISION
+    PVision(usize),
+    /// global: send the page image
+    SendImage(bool),
     Test,
     Delete,
     Save,
@@ -73,7 +83,7 @@ pub enum ProbeMsg {
         uid: u64,
         name: String,
         print: u64,
-        r: Result<prof::Probe, String>,
+        r: Result<Box<prof::Probe>, String>,
     },
     Models {
         uid: u64,
@@ -196,8 +206,11 @@ struct PEdit {
     stored: Option<Result<bool, String>>,
     fetched: Option<Result<Vec<String>, String>>,
     fetching: bool,
-    test: Option<Result<prof::Probe, String>>,
+    test: Option<Result<Box<prof::Probe>, String>>,
     testing: bool,
+    /// index into REASONING / VISION
+    reasoning: usize,
+    vision: usize,
 }
 
 impl PEdit {
@@ -226,6 +239,11 @@ impl PEdit {
             fetching: false,
             test: None,
             testing: false,
+            reasoning: REASONING
+                .iter()
+                .position(|r| *r == p.reasoning)
+                .unwrap_or(0),
+            vision: VISION.iter().position(|v| *v == p.vision).unwrap_or(0),
         }
     }
 
@@ -249,6 +267,19 @@ impl PEdit {
             api_key_ref: (self.src == 0).then(|| secrets::reference(&name)),
             api_key_env: (self.src == 1).then(|| self.env.value().trim().to_string()),
             api_key: (self.src == 2).then(|| self.key.value()),
+            // defaults stay out of the file
+            reasoning: if self.reasoning == 0 {
+                String::new()
+            } else {
+                REASONING[self.reasoning].into()
+            },
+            vision: if self.vision == 0 {
+                String::new()
+            } else {
+                VISION[self.vision].into()
+            },
+            // sumi's own record of rejected call shapes is kept (it resets itself on url/model change)
+            negotiated: self.orig.as_ref().and_then(|(_, p)| p.negotiated.clone()),
         }
     }
 
@@ -264,6 +295,7 @@ impl PEdit {
             F::Model => &mut self.model,
             F::Key => &mut self.key,
             F::Env => &mut self.env,
+            F::Instructions => unreachable!("instructions are not a profile field"),
         }
     }
 }
@@ -292,6 +324,9 @@ enum KeyOp {
 
 pub struct Translator {
     tab: usize,
+    /// global `[translate] instructions` / `vision` (server defaults, `sumi run`)
+    instructions: TextInput,
+    send_image: bool,
     /// per route row: None = local, else the uid of a profile
     route: [Option<u64>; 3],
     profs: Vec<PEdit>,
@@ -321,6 +356,8 @@ impl Translator {
         let cfg = sumi::config::translate_cfg();
         let mut s = Self {
             tab: 0,
+            instructions: TextInput::new(&cfg.instructions),
+            send_image: cfg.vision,
             route: [None; 3],
             profs: Vec::new(),
             sel: 0,
@@ -520,13 +557,19 @@ impl Translator {
                     !pr.model.is_empty(),
                     "set a model (or Fetch models and pick one)"
                 );
-                let s = sumi_translate::OpenAiSettings {
-                    base_url: pr.base_url.clone(),
-                    api_key: key_for(&pr, &typed, old)?,
-                    model: Some(pr.model.clone()),
-                    timeout: Duration::from_secs(60),
-                };
-                prof::probe(&s)
+                // the real settings (reasoning, vision, persisted negotiation) with the typed key
+                let mut s = sumi::config::profile_settings(
+                    &name,
+                    &Profile {
+                        api_key_ref: None,
+                        api_key_env: None,
+                        api_key: None,
+                        ..pr.clone()
+                    },
+                )?;
+                s.api_key = key_for(&pr, &typed, old)?;
+                s.timeout = Duration::from_secs(60);
+                prof::probe(&s).map(Box::new)
             })()
             .map_err(|e| format!("{e:#}"));
             w.send(Msg::Probe(ProbeMsg::Test {
@@ -552,6 +595,8 @@ impl Translator {
             return;
         }
         let mut t: Translate = sumi::config::translate_cfg();
+        t.instructions = self.instructions.value().trim().to_string();
+        t.vision = self.send_image;
         t.profiles = self
             .profs
             .iter()
@@ -678,6 +723,22 @@ impl Translator {
                     p.key.reveal = !p.key.reveal;
                 }
             }
+            A::Reasoning(i) => {
+                if let Some(p) = self.cur() {
+                    p.reasoning = i;
+                }
+                self.dirty = true;
+            }
+            A::PVision(i) => {
+                if let Some(p) = self.cur() {
+                    p.vision = i;
+                }
+                self.dirty = true;
+            }
+            A::SendImage(b) => {
+                self.send_image = b;
+                self.dirty = true;
+            }
             A::Test => self.test(st),
             A::Delete => self.delete(),
             A::Save => self.save(st),
@@ -741,11 +802,83 @@ impl Translator {
             btn_rows(f, &mut self.ui, fl, label, &items);
         }
         fl.gap(1);
+        self.draw_instructions(f, fl);
+        fl.gap(1);
         if self.tab == 0 {
             self.draw_local(f, fl);
         } else {
             self.draw_endpoints(f, fl, st);
         }
+    }
+
+    /// Global options for endpoint translators (server defaults; `sumi run` uses them too).
+    fn draw_instructions(&mut self, f: &mut Frame, fl: &mut Flow) {
+        text(
+            f,
+            fl,
+            "Endpoint options · endpoint translators only (never the local ones); sumi serve's defaults",
+            t::title(),
+        );
+        field(
+            f,
+            &mut self.ui,
+            fl,
+            "Instructions",
+            &mut self.instructions,
+            F::Instructions,
+            "style and wording, e.g. keep -san/-chan honorifics",
+            96,
+        );
+        let v = self.instructions.value();
+        let n = v.trim().chars().count();
+        let max = sumi_translate::MAX_INSTRUCTIONS;
+        if !v.trim().is_empty() {
+            wrap(
+                f,
+                fl,
+                &format!("{:>w$}{}", "", v.trim(), w = XV as usize),
+                t::faint(),
+            );
+        }
+        text(
+            f,
+            fl,
+            &format!(
+                "{:>w$}{n} / {max} characters{}",
+                "",
+                if n > max {
+                    " · too long: Save refuses it"
+                } else {
+                    " · added after the reply rules; cannot change ids, count, language or format"
+                },
+                w = XV as usize
+            ),
+            if n > max {
+                Style::default().fg(t::warn())
+            } else {
+                t::muted()
+            },
+        );
+        btn_rows(
+            f,
+            &mut self.ui,
+            fl,
+            "Page image",
+            &[
+                ("off".into(), A::SendImage(false), !self.send_image, true),
+                ("send".into(), A::SendImage(true), self.send_image, true),
+            ],
+        );
+        text(
+            f,
+            fl,
+            &format!(
+                "{:>w$}not recommended: tests found no quality gain, and it costs tokens and time; only for models that accept images",
+                "",
+                w = XV as usize
+            ),
+            Style::default().fg(t::warn()),
+        );
     }
 
     fn draw_local(&mut self, f: &mut Frame, fl: &mut Flow) {
@@ -1048,6 +1181,28 @@ impl Translator {
                 t::muted(),
             ),
         }
+        let rs: Vec<_> = REASONING
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.to_string(), A::Reasoning(i), p.reasoning == i, true))
+            .collect();
+        btn_rows(f, ui, fl, "Reasoning", &rs);
+        let vs: Vec<_> = VISION
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.to_string(), A::PVision(i), p.vision == i, true))
+            .collect();
+        btn_rows(f, ui, fl, "Images", &vs);
+        text(
+            f,
+            fl,
+            &format!(
+                "{:>w$}reasoning: lowest level / none / provider default · images: auto = detected (Test probes it)",
+                "",
+                w = XV as usize
+            ),
+            t::faint(),
+        );
         fl.gap(1);
         // test + delete, with the badge
         let test_vy = fl.vy();
@@ -1120,6 +1275,30 @@ impl Translator {
                     ),
                     style,
                 );
+                let known = |k: &sumi_translate::Known| match k.value {
+                    Some(true) => format!("yes ({})", k.source.as_str()),
+                    Some(false) => format!("no ({})", k.source.as_str()),
+                    None => "unknown".to_string(),
+                };
+                let via = if pr.caps.via.is_empty() {
+                    "no endpoint metadata".to_string()
+                } else {
+                    format!("metadata: {}", pr.caps.via)
+                };
+                text(
+                    f,
+                    fl,
+                    &format!(
+                        "   images {} · reasoning control {} · effective: {} · {via}",
+                        known(&pr.caps.vision),
+                        known(&pr.caps.reasoning.supported),
+                        pr.reasoning
+                    ),
+                    t::muted(),
+                );
+                if let Some(v) = &pr.vision_probe {
+                    wrap(f, fl, &format!("   colour check: {}", v.detail), t::faint());
+                }
                 for (s, o) in SAMPLE.iter().zip(&pr.reply) {
                     text(
                         f,
@@ -1389,6 +1568,23 @@ impl Layer for Translator {
     }
 
     fn key(&mut self, k: KeyEvent, _st: &mut State) -> Option<Effect> {
+        if self.ui.focus == Some(A::Field(F::Instructions)) {
+            return match k.code {
+                KeyCode::Esc | KeyCode::Enter => {
+                    self.ui.focus = None;
+                    Some(Effect::Redraw)
+                }
+                KeyCode::Tab | KeyCode::BackTab => None,
+                _ => match self.instructions.key(k) {
+                    Edit::Ignored => None,
+                    Edit::Moved => Some(Effect::Redraw),
+                    Edit::Changed => {
+                        self.dirty = true;
+                        Some(Effect::Redraw)
+                    }
+                },
+            };
+        }
         if let Some(A::Field(which)) = self.ui.focus
             && self.tab == 1
             && let Some(p) = self.profs.get_mut(self.sel)
@@ -1438,7 +1634,9 @@ impl Layer for Translator {
                             .ui
                             .rect_of(a)
                             .unwrap_or(Rect::new(m.column, m.row, 1, 1));
-                        if let Some(p) = self.profs.get_mut(self.sel) {
+                        if which == F::Instructions {
+                            self.instructions.click(r, m.column);
+                        } else if let Some(p) = self.profs.get_mut(self.sel) {
                             p.input(which).click(r, m.column);
                         }
                         Some(Effect::Redraw)
@@ -1455,6 +1653,13 @@ impl Layer for Translator {
     }
 
     fn paste(&mut self, s: &str, _st: &mut State) -> Option<Effect> {
+        if self.ui.focus == Some(A::Field(F::Instructions)) {
+            // one line: pasted line breaks become spaces
+            self.instructions
+                .insert(&s.split_whitespace().collect::<Vec<_>>().join(" "));
+            self.dirty = true;
+            return Some(Effect::Redraw);
+        }
         match (self.ui.focus, self.profs.get_mut(self.sel)) {
             (Some(A::Field(which)), Some(p)) if self.tab == 1 => {
                 p.input(which).insert(s);

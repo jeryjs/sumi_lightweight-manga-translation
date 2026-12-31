@@ -48,6 +48,20 @@ pub struct Defaults {
     pub target_lang: String,
     pub format: String,
     pub quality: u32,
+    /// custom instructions for prompt-taking translators (`[translate] instructions`, D43)
+    pub instructions: String,
+    /// send the page image to a translator that accepts images (`[translate] vision`, D44)
+    pub vision: bool,
+}
+
+/// Longest `options.instructions` (chars, trimmed); longer is `400 bad_request`.
+pub const MAX_INSTRUCTIONS: usize = sumi_translate::MAX_INSTRUCTIONS;
+
+/// `/v1/info` translator_features entry: what the translator a language is routed to honours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct TranslatorFeatures {
+    pub instructions: bool,
+    pub vision: bool,
 }
 
 impl Default for Defaults {
@@ -57,6 +71,8 @@ impl Default for Defaults {
             target_lang: "en".into(),
             format: "webp".into(),
             quality: 95,
+            instructions: String::new(),
+            vision: false,
         }
     }
 }
@@ -94,6 +110,8 @@ pub struct Settings {
     pub tier: String,
     /// translator per source language for /v1/info: "local" or the endpoint profile (and its model)
     pub translators: BTreeMap<String, String>,
+    /// per source language routed to a prompt-taking translator: what it honours (D43/D44)
+    pub translator_features: BTreeMap<String, TranslatorFeatures>,
 }
 
 impl Default for Settings {
@@ -130,6 +148,7 @@ impl Default for Settings {
             data_dir: PathBuf::from("sumi-server-data"),
             tier: String::new(),
             translators: BTreeMap::new(),
+            translator_features: BTreeMap::new(),
             models: BTreeMap::from([
                 (
                     "ocr".to_string(),

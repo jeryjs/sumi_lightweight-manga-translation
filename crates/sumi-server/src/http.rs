@@ -138,6 +138,12 @@ async fn info(State(st): State<Arc<AppState>>, Extension(rid): Extension<ReqId>)
                 serde_json::json!(st.settings.translators),
             );
         }
+        if !st.settings.translator_features.is_empty() {
+            o.insert(
+                "translator_features".into(),
+                serde_json::json!(st.settings.translator_features),
+            );
+        }
     }
     json_response(200, &v, &rid.0)
 }

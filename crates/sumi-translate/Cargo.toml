@@ -8,8 +8,10 @@ license = "MIT"
 
 [dependencies]
 anyhow = "1"
+base64 = "0.23"
 tracing = "0.1"
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "cuda", "preload-dylibs", "api-31"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokenizers = { version = "1.0", default-features = false, features = ["convert", "unigram"] }
 unicode-normalization = "0.1"

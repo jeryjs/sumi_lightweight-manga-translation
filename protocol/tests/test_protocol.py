@@ -308,6 +308,27 @@ class Endpoints(unittest.TestCase):
                                                 "options": {"future_opt": "x"}})
         self.assertEqual(s, 201, c)
 
+    def test_instructions_and_vision_options(self):
+        info = self.m.json("GET", "/info")[1]
+        assert_valid(self, info, "info")
+        defaults = info["defaults"]
+        d = self.m.upload(test_png(70, 70, (9, 9, 9)))
+        def jid(opts):
+            s, c, _ = self.m.json("POST", "/jobs", {"image": {"sha256": d}, "options": dict(opts, stages=["detect"])})
+            self.assertIn(s, (200, 201), c)
+            return c["id"]
+        plain = jid({})
+        # omitted == the server defaults, sent explicitly (and surrounding whitespace is trimmed)
+        explicit = {"instructions": "  " + defaults.get("instructions", "") + " ", "vision": defaults.get("vision", False)}
+        self.assertEqual(jid(explicit), plain)
+        # instructions and vision are part of the job id
+        self.assertNotEqual(jid({"instructions": "Keep -san honorifics."}), plain)
+        self.assertNotEqual(jid({"vision": not defaults.get("vision", False)}), plain)
+        self.assertEqual(jid({"instructions": "a" * 2000}), jid({"instructions": "a" * 2000}))
+        for bad in ({"instructions": "a" * 2001}, {"instructions": 5}, {"vision": "yes"}):
+            s, b, _ = self.m.json("POST", "/jobs", {"image": {"sha256": d}, "options": bad})
+            self.assertEqual((s, b["code"]), (400, "bad_request"), bad)
+
     def test_context_depth_above_max_depth_is_400(self):
         info = self.m.json("GET", "/info")[1]
         maxd = info["context"]["max_depth"]

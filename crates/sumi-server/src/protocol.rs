@@ -43,10 +43,14 @@ pub fn stage_closure(given: &[String]) -> Vec<String> {
 pub struct CanonicalOptions {
     pub debug_boxes: bool,
     pub format: String,
+    /// trimmed custom instructions ("" = none)
+    pub instructions: String,
     pub quality: u32,
     pub source_lang: String,
     pub stages: Vec<String>,
     pub target_lang: String,
+    /// send the current page image to a vision translator
+    pub vision: bool,
 }
 
 impl CanonicalOptions {
@@ -228,14 +232,31 @@ fn parse_options(v: &Value, s: &Settings) -> Result<CanonicalOptions, String> {
         Some(Value::Bool(b)) => *b,
         Some(_) => return Err("options.debug_boxes must be a boolean".into()),
     };
-    let _ = stages; // closed above
+    let instructions = match opt_str(o, "instructions", "options")? {
+        Some(x) => x.trim().to_string(),
+        None => s.defaults.instructions.trim().to_string(),
+    };
+    let n = instructions.chars().count();
+    if n > crate::config::MAX_INSTRUCTIONS {
+        return Err(format!(
+            "options.instructions has {n} characters, at most {} are allowed",
+            crate::config::MAX_INSTRUCTIONS
+        ));
+    }
+    let vision = match present(o, "vision") {
+        None => s.defaults.vision,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err("options.vision must be a boolean".into()),
+    };
     Ok(CanonicalOptions {
         debug_boxes,
         format,
+        instructions,
         quality,
         source_lang,
         stages,
         target_lang,
+        vision,
     })
 }
 
@@ -462,10 +483,10 @@ mod tests {
         .unwrap();
         assert_eq!(
             req.options.canon(),
-            r#"{"debug_boxes":false,"format":"webp","quality":95,"source_lang":"auto","stages":["detect","ocr","translate","inpaint","letter","sfx"],"target_lang":"en"}"#
+            r#"{"debug_boxes":false,"format":"webp","instructions":"","quality":95,"source_lang":"auto","stages":["detect","ocr","translate","inpaint","letter","sfx"],"target_lang":"en","vision":false}"#
         );
         let explicit = parse_create(
-            &serde_json::json!({"image": {"sha256": "0".repeat(64)}, "options": {"stages": ["sfx", "letter"], "quality": 95, "format": "webp", "target_lang": "en", "source_lang": "auto", "debug_boxes": false}}),
+            &serde_json::json!({"image": {"sha256": "0".repeat(64)}, "options": {"stages": ["sfx", "letter"], "quality": 95, "format": "webp", "target_lang": "en", "source_lang": "auto", "debug_boxes": false, "instructions": "  ", "vision": false}}),
             &s,
         )
         .unwrap();
@@ -536,6 +557,68 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn instructions_and_vision_are_canonical() {
+        let sha = "0".repeat(64);
+        let mut s = Settings::default();
+        let p = |b: serde_json::Value, s: &Settings| parse_create(&b, s).map(|r| r.options);
+        let plain = p(serde_json::json!({"image": {"sha256": sha}}), &s).unwrap();
+        let ins = p(
+            serde_json::json!({"image": {"sha256": sha}, "options": {"instructions": " Keep honorifics. "}}),
+            &s,
+        )
+        .unwrap();
+        assert_eq!(ins.instructions, "Keep honorifics.");
+        assert_ne!(
+            image_job_id(&sha, &ins, "V"),
+            image_job_id(&sha, &plain, "V")
+        );
+        let vis = p(
+            serde_json::json!({"image": {"sha256": sha}, "options": {"vision": true}}),
+            &s,
+        )
+        .unwrap();
+        assert_ne!(
+            image_job_id(&sha, &vis, "V"),
+            image_job_id(&sha, &plain, "V")
+        );
+        // exactly 2000 chars passes, 2001 is rejected
+        let ok = "あ".repeat(2000);
+        assert!(
+            p(
+                serde_json::json!({"image": {"sha256": sha}, "options": {"instructions": ok}}),
+                &s
+            )
+            .is_ok()
+        );
+        let long = "a".repeat(2001);
+        assert!(
+            p(
+                serde_json::json!({"image": {"sha256": sha}, "options": {"instructions": long}}),
+                &s
+            )
+            .is_err()
+        );
+        assert!(
+            p(
+                serde_json::json!({"image": {"sha256": sha}, "options": {"vision": "yes"}}),
+                &s
+            )
+            .is_err()
+        );
+        // omitted == server defaults; an explicit "" turns a server default off
+        s.defaults.instructions = "Keep honorifics.".into();
+        s.defaults.vision = true;
+        let d = p(serde_json::json!({"image": {"sha256": sha}}), &s).unwrap();
+        assert_eq!(
+            (d.instructions.as_str(), d.vision),
+            ("Keep honorifics.", true)
+        );
+        assert_eq!(d, p(serde_json::json!({"image": {"sha256": sha}, "options": {"instructions": "Keep honorifics.", "vision": true}}), &s).unwrap());
+        let off = p(serde_json::json!({"image": {"sha256": sha}, "options": {"instructions": "", "vision": false}}), &s).unwrap();
+        assert_eq!(off, plain);
     }
 
     #[test]

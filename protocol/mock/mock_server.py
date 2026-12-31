@@ -321,7 +321,8 @@ class Mock:
             "languages": {"source": ["ja", "zh", "ko", "en"], "target": ["en", "es", "fr", "de", "pt-BR", "id"]},
             "formats": ["webp", "jpeg", "png"],
             "stages": list(STAGES),
-            "defaults": {"source_lang": "auto", "target_lang": "en", "format": "webp", "quality": 95},
+            "defaults": {"source_lang": "auto", "target_lang": "en", "format": "webp", "quality": 95,
+                         "instructions": "", "vision": False},
             "server_fetch": not args.no_server_fetch,
             "context": {"default_depth": 1, "max_depth": 8, "kinds": list(args.context_kinds),
                         "lookahead": 0, "batch": 1, "wait_ms": 0},
@@ -610,7 +611,20 @@ class Mock:
             "format": o.get("format", d["format"]),
             "quality": o.get("quality", d["quality"]),
             "debug_boxes": bool(o.get("debug_boxes", False)),
+            "instructions": o.get("instructions", d.get("instructions", "")),
+            "vision": o.get("vision", d.get("vision", False)),
         }
+        if opts["instructions"] is None:
+            opts["instructions"] = d.get("instructions", "")
+        if not isinstance(opts["instructions"], str):
+            raise ApiError("bad_request", "options.instructions must be a string")
+        opts["instructions"] = opts["instructions"].strip()
+        if len(opts["instructions"]) > 2000:
+            raise ApiError("bad_request", "options.instructions is longer than 2000 characters")
+        if opts["vision"] is None:
+            opts["vision"] = d.get("vision", False)
+        if not isinstance(opts["vision"], bool):
+            raise ApiError("bad_request", "options.vision must be a boolean")
         langs = self.info["languages"]
         if opts["source_lang"] != "auto" and opts["source_lang"] not in langs["source"]:
             raise ApiError("bad_request", f"unsupported source_lang {opts['source_lang']}")

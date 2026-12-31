@@ -92,7 +92,9 @@
             "source_lang": { "anyOf": [{ "$ref": "#/$defs/bcp47" }, { "const": "auto" }] },
             "target_lang": { "$ref": "#/$defs/bcp47" },
             "format": { "$ref": "#/$defs/format" },
-            "quality": { "$ref": "#/$defs/quality" }
+            "quality": { "$ref": "#/$defs/quality" },
+            "instructions": { "description": "Optional: server default for options.instructions.", "type": "string", "maxLength": 2000 },
+            "vision": { "description": "Optional: server default for options.vision.", "type": "boolean" }
           }
         },
         "server_fetch": { "type": "boolean" },
@@ -122,6 +124,15 @@
           "description": "Optional: translator per source language ('local', 'none' or an endpoint profile).",
           "type": "object",
           "additionalProperties": { "type": "string", "minLength": 1 }
+        },
+        "translator_features": {
+          "description": "Optional: per source language routed to a prompt-taking translator, the options it honours. Absent language = none (local translator).",
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["instructions", "vision"],
+            "properties": { "instructions": { "type": "boolean" }, "vision": { "type": "boolean" } }
+          }
         }
       }
     },
@@ -151,7 +162,9 @@
         "stages": { "description": "Any order; dependencies are added (PROTOCOL.md 'Stages').", "type": "array", "items": { "$ref": "#/$defs/stage" }, "minItems": 1, "uniqueItems": true },
         "format": { "$ref": "#/$defs/format" },
         "quality": { "$ref": "#/$defs/quality" },
-        "debug_boxes": { "type": "boolean" }
+        "debug_boxes": { "type": "boolean" },
+        "instructions": { "description": "Custom instructions (style/wording) for prompt-taking translators; trimmed; omitted = info.defaults.instructions; \"\" = none.", "type": "string", "maxLength": 2000 },
+        "vision": { "description": "Send the current page image (long side 1024 px) to a translator that accepts images; omitted = info.defaults.vision.", "type": "boolean" }
       }
     },
     "position": {

@@ -34,6 +34,10 @@ pub struct Host {
     /// show the bearer token in the banner and the log (`[serve] show_token`; `--token-hidden`
     /// overrides)
     pub show_token: bool,
+    /// server default for options.instructions (`[translate] instructions`, D43)
+    pub instructions: String,
+    /// server default for options.vision (`[translate] vision`, D44)
+    pub vision: bool,
 }
 
 /// The token in `DATA_DIR/token`, or a new `sumi-<32 hex>` one written there (D29).
@@ -267,6 +271,15 @@ pub fn prepare(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Op
     let mut settings = Settings::default();
     let mut token_file: Option<PathBuf> = None;
     let mut show_token = host.show_token;
+    settings.defaults.instructions = host.instructions.trim().to_string();
+    settings.defaults.vision = host.vision;
+    let n = settings.defaults.instructions.chars().count();
+    if n > crate::config::MAX_INSTRUCTIONS {
+        bail!(
+            "[translate] instructions has {n} characters, at most {} are allowed",
+            crate::config::MAX_INSTRUCTIONS
+        );
+    }
     let (mut flag_host, mut flag_port) = (None::<String>, None::<u16>);
     let (mut root, mut layout_dir, mut ocr_dir, mut inpaint, mut inpaint_fallback) = (
         None::<PathBuf>,
@@ -491,7 +504,7 @@ pub fn prepare(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Op
         cuda: gpu,
         ..runtime_base
     };
-    let translate = match backend.as_str() {
+    let mut translate = match backend.as_str() {
         "none" => None,
         "local" => Some(TranslateConfig {
             lang: source_lang,
@@ -502,6 +515,10 @@ pub fn prepare(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Op
             settings: translate_base.map_err(|e| anyhow!("translator: {e}"))?,
         }),
     };
+    // D43: capabilities of every routed endpoint (short timeouts) before identity and /v1/info
+    if let Some(t) = translate.as_mut() {
+        sumi_translate::profile::resolve_caps_all(&mut t.settings);
+    }
     let mut engine = EngineConfig {
         runtime,
         gpu,
@@ -542,6 +559,8 @@ pub fn prepare(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Op
     settings.models = info_models(&cat, &resolved, &engine.models_dir, remote.as_deref());
     settings.tier = info_tier(&resolved, &engine.overrides);
     settings.translators = info_translators(engine.translate.as_ref(), &settings.languages_source);
+    settings.translator_features =
+        info_translator_features(engine.translate.as_ref(), &settings.languages_source);
     let active: Vec<String> = settings
         .models
         .iter()
@@ -632,6 +651,33 @@ pub fn info_translators(
                 },
             };
             (l.clone(), v)
+        })
+        .collect()
+}
+
+/// `/v1/info` translator_features: per source language routed to an endpoint, whether it honours
+/// instructions (every prompt-taking translator) and the page image (accepted images). Languages
+/// on a local translator are absent (D43/D44).
+pub fn info_translator_features(
+    t: Option<&sumi_engine::TranslateConfig>,
+    langs: &[String],
+) -> std::collections::BTreeMap<String, crate::config::TranslatorFeatures> {
+    let Some(t) = t else {
+        return Default::default();
+    };
+    langs
+        .iter()
+        .filter(|l| l.as_str() != "auto")
+        .filter_map(|l| {
+            t.settings.endpoint(l).map(|(_, s)| {
+                (
+                    l.clone(),
+                    crate::config::TranslatorFeatures {
+                        instructions: true,
+                        vision: s.accepts_image(),
+                    },
+                )
+            })
         })
         .collect()
 }

@@ -46,6 +46,10 @@ pub struct PipelineOptions {
     pub sfx: bool,
     /// D33 model tier name (auto = pick from free VRAM/RAM at load)
     pub tier: String,
+    /// custom instructions for endpoint translators (`[translate] instructions`, D43)
+    pub instructions: String,
+    /// send the page image to endpoint translators that accept images (`[translate] vision`)
+    pub vision: bool,
 }
 
 impl Default for PipelineOptions {
@@ -58,6 +62,8 @@ impl Default for PipelineOptions {
             uppercase: true,
             sfx: true,
             tier: "auto".to_string(),
+            instructions: String::new(),
+            vision: false,
         }
     }
 }
@@ -137,6 +143,8 @@ pub fn serve_host(config_label: String) -> Result<sumi_server::launch::Host> {
         overrides: cfg.models.overrides(),
         gpu: cfg.runtime.device != "cpu",
         show_token: cfg.serve.show_token.unwrap_or(true),
+        instructions: config::translate_cfg().instructions,
+        vision: config::translate_cfg().vision,
     })
 }
 
@@ -226,7 +234,12 @@ fn engine_config(opts: &PipelineOptions, pref: DevicePref) -> Result<EngineConfi
         sfx_font: root.join(SFX_FONT),
         translate: Some(TranslateConfig {
             lang: opts.lang.clone(),
-            settings: translate_settings(opts)?,
+            settings: {
+                // D43: endpoint capabilities (short timeouts), as sumi serve resolves them
+                let mut t = translate_settings(opts)?;
+                sumi_translate::profile::resolve_caps_all(&mut t);
+                t
+            },
         }),
     })
 }
@@ -243,6 +256,8 @@ pub fn page_options(opts: &PipelineOptions, previous_source: Vec<String>) -> Pag
         source_lang: opts.lang.clone(),
         uppercase: opts.uppercase,
         previous_source,
+        instructions: opts.instructions.clone(),
+        vision: opts.vision,
     }
 }
 

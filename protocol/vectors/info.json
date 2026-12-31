@@ -42,7 +42,9 @@
       "source_lang": "auto",
       "target_lang": "en",
       "format": "webp",
-      "quality": 95
+      "quality": 95,
+      "instructions": "",
+      "vision": false
     },
     "server_fetch": true,
     "context": {

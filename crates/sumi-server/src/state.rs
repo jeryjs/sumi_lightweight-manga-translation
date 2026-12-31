@@ -134,6 +134,8 @@ fn to_engine_options(opts: &CanonicalOptions, prev_source: Vec<String>) -> Engin
         source_lang: opts.source_lang.clone(),
         uppercase: true,
         previous_source: prev_source,
+        instructions: opts.instructions.clone(),
+        vision: opts.vision,
     }
 }
 
@@ -2260,6 +2262,8 @@ pub fn info_json(st: &State) -> Value {
             "target_lang": s.defaults.target_lang,
             "format": s.defaults.format,
             "quality": s.defaults.quality,
+            "instructions": s.defaults.instructions,
+            "vision": s.defaults.vision,
         },
         "server_fetch": s.server_fetch,
         "context": {
