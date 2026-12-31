@@ -535,7 +535,7 @@ pub fn prepare(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Op
             .map(|(name, _)| name.to_string())
     });
     settings.models = info_models(&cat, &resolved, &engine.models_dir, remote.as_deref());
-    settings.tier = picked.as_str().to_string();
+    settings.tier = info_tier(&resolved, &engine.overrides);
     settings.translators = info_translators(engine.translate.as_ref(), &settings.languages_source);
     let active: Vec<String> = settings
         .models
@@ -558,6 +558,22 @@ pub fn prepare(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Op
             show_token,
         },
     }))
+}
+
+/// `/v1/info` tier: the preset actually running. "manual" when a `[models]` override is in
+/// effect (one set aside for the language does not count), else the resolved preset name.
+pub fn info_tier(
+    r: &sumi_engine::catalog::Resolved,
+    overrides: &sumi_engine::catalog::Overrides,
+) -> String {
+    let applied = overrides.iter().any(|(st, id)| {
+        r.id(*st) == Some(id.as_str()) && !r.fallbacks.iter().any(|f| f.stage == *st)
+    });
+    if applied {
+        "manual".to_string()
+    } else {
+        r.preset.as_str().to_string()
+    }
 }
 
 /// `/v1/info` translators: per source language "local", the endpoint profile ("name (model)"), or "none".
@@ -619,6 +635,21 @@ pub fn info_models(
 mod tests {
     use super::*;
     use sumi_engine::catalog::{Catalog, Overrides, resolve};
+
+    #[test]
+    fn info_tier_is_manual_only_when_an_override_is_applied() {
+        let cat = Catalog::embedded();
+        let none = Overrides::new();
+        let r = resolve(&cat, Tier::Gpu8, &none, "ja").unwrap();
+        assert_eq!(info_tier(&r, &none), "gpu-8g");
+        let mut o = Overrides::new();
+        o.insert(
+            sumi_engine::catalog::Stage::Inpaint,
+            "inpaint-lama-int8".into(),
+        );
+        let r = resolve(&cat, Tier::Gpu8, &o, "ja").unwrap();
+        assert_eq!(info_tier(&r, &o), "manual");
+    }
 
     #[test]
     fn info_models_mark_the_active_model_per_stage() {
