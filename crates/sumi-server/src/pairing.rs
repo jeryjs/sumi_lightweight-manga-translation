@@ -20,8 +20,8 @@ pub const PNG_FILE: &str = "pairing-qr.png";
 pub const MAX_URLS: usize = 3;
 /// Modules of light border around the console QR (the PNG keeps the standard 4).
 const QUIET: usize = 2;
-/// Interface names that are virtual adapters: listed after real ones.
-const VIRTUAL: [&str; 10] = [
+/// Interface names of virtual adapters a phone cannot reach (VM / container switches): skipped.
+const VIRTUAL: [&str; 8] = [
     "vethernet",
     "wsl",
     "virtualbox",
@@ -29,8 +29,6 @@ const VIRTUAL: [&str; 10] = [
     "vmware",
     "docker",
     "hyper-v",
-    "tailscale",
-    "zerotier",
     "bluetooth",
 ];
 
@@ -184,9 +182,10 @@ impl Pairing {
     }
 }
 
-/// Addresses a phone on the LAN can reach: the bind address itself, or for a wildcard bind the
-/// private IPv4 addresses of interfaces that are up (default-route interface first, virtual
-/// adapters last). Empty when there is none.
+/// Addresses a phone can reach: the bind address itself, or for a wildcard bind the private IPv4
+/// addresses of real interfaces that are up (default-route interface first), then overlay VPN
+/// addresses (100.64.0.0/10: Tailscale and other CGNAT overlays). Virtual VM/container adapters
+/// and link-local addresses are skipped. Empty when there is none.
 pub fn lan_ips(bind: SocketAddr) -> Vec<IpAddr> {
     if !bind.ip().is_unspecified() {
         return if bind.ip().is_loopback() {
@@ -211,24 +210,34 @@ fn route_ip() -> Option<IpAddr> {
     s.local_addr().ok().map(|a| a.ip())
 }
 
-/// Private IPv4 candidates in preference order: the route's, real adapters, virtual adapters.
+/// 100.64.0.0/10 (RFC 6598): Tailscale and similar overlays.
+fn is_overlay(v: Ipv4Addr) -> bool {
+    let o = v.octets();
+    o[0] == 100 && (o[1] & 0xC0) == 64
+}
+
+/// Candidates in preference order: the route's private address, other real private addresses,
+/// overlay VPN addresses; virtual adapters skipped.
 fn rank(ifaces: &[(String, IpAddr)], route: Option<IpAddr>) -> Vec<IpAddr> {
     let mut c: Vec<(u8, usize, Ipv4Addr)> = ifaces
         .iter()
         .enumerate()
-        .filter_map(|(i, (name, ip))| match ip {
-            IpAddr::V4(v) if v.is_private() => {
-                let lower = name.to_ascii_lowercase();
-                let score = if route == Some(*ip) {
-                    0
-                } else if VIRTUAL.iter().any(|n| lower.contains(n)) {
-                    2
-                } else {
-                    1
-                };
-                Some((score, i, *v))
+        .filter_map(|(i, (name, ip))| {
+            let IpAddr::V4(v) = ip else { return None };
+            let lower = name.to_ascii_lowercase();
+            if VIRTUAL.iter().any(|n| lower.contains(n)) {
+                return None;
             }
-            _ => None,
+            let score = if v.is_private() && route == Some(*ip) {
+                0
+            } else if v.is_private() {
+                1
+            } else if is_overlay(*v) {
+                2
+            } else {
+                return None;
+            };
+            Some((score, i, *v))
         })
         .collect();
     c.sort();
@@ -334,23 +343,35 @@ mod tests {
     }
 
     #[test]
-    fn rank_prefers_route_then_real_then_virtual() {
+    fn rank_prefers_route_then_real_then_overlay_and_skips_virtual() {
         let ifaces = vec![
-            ("vEthernet (WSL)".to_string(), ip("172.20.0.1")),
+            ("vEthernet (Default Switch)".to_string(), ip("172.20.192.1")),
             ("Wi-Fi".to_string(), ip("192.168.1.20")),
             ("Local Area Connection* 10".to_string(), ip("192.168.137.1")),
             ("Wi-Fi".to_string(), ip("fe80::1")),
-            ("Tailscale".to_string(), ip("100.64.0.3")),
+            ("Wi-Fi 2".to_string(), ip("169.254.16.230")),
+            ("Tailscale".to_string(), ip("100.64.1.101")),
             ("Ethernet".to_string(), ip("8.8.4.4")),
         ];
         assert_eq!(
             rank(&ifaces, Some(ip("192.168.137.1"))),
-            vec![ip("192.168.137.1"), ip("192.168.1.20"), ip("172.20.0.1")]
+            vec![ip("192.168.137.1"), ip("192.168.1.20"), ip("100.64.1.101")]
         );
         assert_eq!(
             rank(&ifaces, None),
-            vec![ip("192.168.1.20"), ip("192.168.137.1"), ip("172.20.0.1")]
+            vec![ip("192.168.1.20"), ip("192.168.137.1"), ip("100.64.1.101")]
         );
+        // this PC on 2026-12-31: Wi-Fi link-local only, a Hyper-V switch, the route via Tailscale
+        let offline = vec![
+            ("vEthernet (Default Switch)".to_string(), ip("172.20.192.1")),
+            ("Wi-Fi".to_string(), ip("169.254.16.230")),
+            ("Tailscale".to_string(), ip("100.64.1.101")),
+        ];
+        assert_eq!(
+            rank(&offline, Some(ip("100.64.1.101"))),
+            vec![ip("100.64.1.101")]
+        );
+        assert!(rank(&offline[..2], None).is_empty());
         assert!(rank(&[], None).is_empty());
     }
 
