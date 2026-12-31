@@ -8,8 +8,8 @@ use std::time::Instant;
 
 use anyhow::Result;
 use image::{RgbImage, imageops};
-use sumi_engine::inpaint::holes;
-use sumi_engine::pipeline::blocks_from;
+use sumi_engine::inpaint::{cover_bubble_ink, holes};
+use sumi_engine::pipeline::{blocks_from, group_bubbles};
 use sumi_engine::queue::{Finish, JobInput, Runner};
 use sumi_engine::{Block, Engine, Event, Finisher, Layer, Mid, PageResult, Patch, Stage};
 
@@ -115,15 +115,22 @@ impl Runner for ServerRunner {
         let t = Instant::now();
         let layout = self.engine.detect.detect(&input.image, pre.tensor)?;
         timings.insert("detect", ms(t));
-        let blocks: Vec<Block> = blocks_from(&layout);
+        // E3 bubble units, as the full pipeline: side-by-side columns of one paragraph are one block
+        let bubbles: Vec<Vec<usize>> = layout.bubbles.iter().map(|b| b.lettering.clone()).collect();
+        let blocks: Vec<Block> = group_bubbles(blocks_from(&layout), &bubbles);
         emit(Event::Blocks(blocks.clone()));
 
         cancel.check()?;
         self.engine.stage = Some(Stage::Inpaint);
         emit(Event::Stage(Stage::Inpaint));
         let t = Instant::now();
-        let keep: Vec<usize> = blocks.iter().map(|b| b.lettering).collect();
-        let hs = holes(&layout, &keep);
+        // every part of a unit is erased; missed glyph ink inside a bubble joins the nearest hole
+        let keep: Vec<usize> = blocks
+            .iter()
+            .flat_map(|b| b.parts.iter().map(|p| p.0))
+            .collect();
+        let mut hs = holes(&layout, &keep);
+        cover_bubble_ink(&mut hs, &layout, &input.image);
         let mut plate = input.image.clone();
         let mut seq = 0u32;
         if !hs.is_empty() {
@@ -139,14 +146,31 @@ impl Runner for ServerRunner {
                     }
                 }
             }
-            for hole in &hs {
-                let r = hole.rect;
-                let b = [r.x, r.y, r.x + r.width as i32, r.y + r.height as i32];
+            // one plate patch per unit: the union of its parts' holes
+            for blk in &blocks {
+                let mut u: Option<[i32; 4]> = None;
+                for hole in hs
+                    .iter()
+                    .filter(|h| blk.parts.iter().any(|p| p.0 == h.lettering))
+                {
+                    let r = hole.rect;
+                    let b = [r.x, r.y, r.x + r.width as i32, r.y + r.height as i32];
+                    u = Some(u.map_or(b, |a| {
+                        [
+                            a[0].min(b[0]),
+                            a[1].min(b[1]),
+                            a[2].max(b[2]),
+                            a[3].max(b[3]),
+                        ]
+                    }));
+                }
+                let Some(b) = u else { continue };
+                let (x0, y0) = (b[0].max(0), b[1].max(0));
                 emit(Event::Patch(Patch {
                     seq,
-                    rect: [r.x.max(0) as u32, r.y.max(0) as u32, r.width, r.height],
+                    rect: [x0 as u32, y0 as u32, (b[2] - x0) as u32, (b[3] - y0) as u32],
                     layer: Layer::Plate,
-                    image: crop(&plate, b),
+                    image: crop(&plate, [x0, y0, b[2], b[3]]),
                 }));
                 seq += 1;
             }
