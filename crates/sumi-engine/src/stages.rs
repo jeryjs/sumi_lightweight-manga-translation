@@ -320,8 +320,17 @@ pub struct EngineConfig {
 
 /// Free VRAM (MiB) on GPU 0 via nvidia-smi; None when unavailable (no NVML dep in the tree).
 pub fn free_vram_mib() -> Option<u64> {
+    nvidia_smi_mib("memory.free")
+}
+
+/// Total VRAM (MiB) on GPU 0 via nvidia-smi; None when unavailable.
+pub fn total_vram_mib() -> Option<u64> {
+    nvidia_smi_mib("memory.total")
+}
+
+fn nvidia_smi_mib(field: &str) -> Option<u64> {
     let o = std::process::Command::new("nvidia-smi")
-        .args(["--query-gpu=memory.free", "--format=csv,noheader,nounits"])
+        .args([&format!("--query-gpu={field}"), "--format=csv,noheader,nounits"])
         .output()
         .ok()?;
     String::from_utf8_lossy(&o.stdout)

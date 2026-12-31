@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 
 use crate::catalog::{self, Catalog, Resolved, Stage};
-use crate::stages::{EngineConfig, free_vram_mib};
+use crate::stages::{EngineConfig, free_vram_mib, total_vram_mib};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Tier {
@@ -81,7 +81,36 @@ impl Tier {
 }
 
 /// Pure auto-pick: (tier, reason). `free_vram` None = no NVIDIA GPU visible.
-pub fn pick(gpu: bool, free_vram: Option<u64>, free_ram: Option<u64>) -> (Tier, String) {
+/// The tier follows *free* VRAM/RAM (what can load now); when the card's total VRAM would allow
+/// a higher GPU tier, the reason says so (other apps hold the rest).
+pub fn pick(
+    gpu: bool,
+    free_vram: Option<u64>,
+    total_vram: Option<u64>,
+    free_ram: Option<u64>,
+) -> (Tier, String) {
+    let (tier, why) = pick_free(gpu, free_vram, free_ram);
+    let on_gpu = matches!(tier, Tier::Gpu8 | Tier::Gpu4);
+    let higher = match total_vram {
+        Some(t) if gpu && free_vram.is_some() && t >= GPU8_VRAM && tier != Tier::Gpu8 => {
+            Some((t, Tier::Gpu8))
+        }
+        Some(t) if gpu && free_vram.is_some() && t >= GPU4_VRAM && !on_gpu => Some((t, Tier::Gpu4)),
+        _ => None,
+    };
+    match higher {
+        Some((t, h)) => (
+            tier,
+            format!(
+                "{why}; total VRAM {t} MiB allows {h} (other apps hold the rest; free VRAM or set --tier {h})",
+                h = h.as_str()
+            ),
+        ),
+        None => (tier, why),
+    }
+}
+
+fn pick_free(gpu: bool, free_vram: Option<u64>, free_ram: Option<u64>) -> (Tier, String) {
     if gpu && let Some(v) = free_vram {
         if v >= GPU8_VRAM {
             return (Tier::Gpu8, format!("free VRAM {v} MiB >= {GPU8_VRAM}"));
@@ -138,6 +167,7 @@ impl EngineConfig {
             None => pick(
                 self.gpu,
                 if self.gpu { free_vram_mib() } else { None },
+                if self.gpu { total_vram_mib() } else { None },
                 free_ram_mib(),
             ),
         }
@@ -225,18 +255,35 @@ mod tests {
 
     #[test]
     fn auto_pick_follows_free_memory() {
-        assert_eq!(pick(true, Some(10382), Some(20000)).0, Tier::Gpu8);
-        assert_eq!(pick(true, Some(3500), Some(20000)).0, Tier::Gpu4);
-        assert_eq!(pick(true, Some(1000), Some(20000)).0, Tier::Cpu16);
-        assert_eq!(pick(true, None, Some(8000)).0, Tier::Cpu16);
-        assert_eq!(pick(false, Some(12000), Some(4000)).0, Tier::Mobile8);
-        assert_eq!(pick(false, None, Some(1500)).0, Tier::Lite4);
+        assert_eq!(pick(true, Some(10382), None, Some(20000)).0, Tier::Gpu8);
+        assert_eq!(pick(true, Some(3500), None, Some(20000)).0, Tier::Gpu4);
+        assert_eq!(pick(true, Some(1000), None, Some(20000)).0, Tier::Cpu16);
+        assert_eq!(pick(true, None, None, Some(8000)).0, Tier::Cpu16);
+        assert_eq!(pick(false, Some(12000), None, Some(4000)).0, Tier::Mobile8);
+        assert_eq!(pick(false, None, None, Some(1500)).0, Tier::Lite4);
         // mobile-8g peaks at ~1.9 GB: below the floor lite-4g is picked
-        assert_eq!(pick(false, None, Some(2200)).0, Tier::Lite4);
-        assert_eq!(pick(false, None, Some(2300)).0, Tier::Mobile8);
-        assert_eq!(pick(false, None, Some(3000)).0, Tier::Mobile8);
-        assert_eq!(pick(false, None, None).0, Tier::Mobile8);
-        assert!(pick(true, None, Some(8000)).1.contains("no CUDA GPU"));
+        assert_eq!(pick(false, None, None, Some(2200)).0, Tier::Lite4);
+        assert_eq!(pick(false, None, None, Some(2300)).0, Tier::Mobile8);
+        assert_eq!(pick(false, None, None, Some(3000)).0, Tier::Mobile8);
+        assert_eq!(pick(false, None, None, None).0, Tier::Mobile8);
+        assert!(pick(true, None, None, Some(8000)).1.contains("no CUDA GPU"));
+    }
+
+    #[test]
+    fn auto_pick_says_when_total_vram_allows_a_higher_tier() {
+        // U5's case: a 12 GB card with 3144 MiB free picks gpu-4g and names gpu-8g
+        let (t, why) = pick(true, Some(3144), Some(12227), Some(20000));
+        assert_eq!(t, Tier::Gpu4);
+        assert!(why.contains("allows gpu-8g"), "{why}");
+        // a busy 4 GB card falls to the CPU and names gpu-4g
+        let (t, why) = pick(true, Some(1000), Some(4096), Some(20000));
+        assert_eq!(t, Tier::Cpu16);
+        assert!(why.contains("allows gpu-4g"), "{why}");
+        // nothing to add when free already allows the top tier, or the card is too small
+        assert!(!pick(true, Some(10000), Some(12227), Some(20000)).1.contains("allows"));
+        assert!(!pick(true, Some(1000), Some(2048), Some(20000)).1.contains("allows"));
+        // cpu requested: total VRAM is irrelevant
+        assert!(!pick(false, None, Some(12227), Some(20000)).1.contains("allows"));
     }
 
     #[test]

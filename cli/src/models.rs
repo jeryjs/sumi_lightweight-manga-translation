@@ -68,6 +68,11 @@ pub fn auto_pick() -> (Tier, String) {
             } else {
                 None
             },
+            if gpu {
+                sumi_engine::stages::total_vram_mib()
+            } else {
+                None
+            },
             sumi_engine::tier::free_ram_mib(),
         )
     })
