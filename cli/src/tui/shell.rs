@@ -604,6 +604,14 @@ fn typed(m: &Msg) -> bool {
         if matches!(k.code, KeyCode::Char(_)) && (k.modifiers - KeyModifiers::SHIFT).is_empty())
 }
 
+/// A burst is a paste when it has at least [`PASTE_MIN`] characters and is not one character
+/// repeated: key repeat (or a driver writing `tttt`) sends the same key, a paste almost never does.
+fn is_paste(text: &str) -> bool {
+    let mut cs = text.chars();
+    let Some(first) = cs.next() else { return false };
+    text.chars().count() >= PASTE_MIN && cs.any(|c| c != first)
+}
+
 /// Runs of at least [`PASTE_MIN`] typed keys (Enter inside a run is a newline) become one
 /// [`CEvent::Paste`]: a paste with no focused field must not run single-letter commands.
 fn coalesce_paste(batch: Vec<Msg>) -> Vec<Msg> {
@@ -612,7 +620,7 @@ fn coalesce_paste(batch: Vec<Msg>) -> Vec<Msg> {
     let mut run: Vec<Msg> = Vec::new();
     let mut text = String::new();
     let flush = |run: &mut Vec<Msg>, text: &mut String, out: &mut Vec<Msg>| {
-        if text.chars().count() >= PASTE_MIN {
+        if is_paste(text) {
             out.push(Msg::Term(CEvent::Paste(std::mem::take(text))));
             run.clear();
         } else {
@@ -780,6 +788,10 @@ mod tests {
         let v = coalesce_paste(vec![k(KeyCode::Char('q')), k(KeyCode::Tab)]);
         assert_eq!(v.len(), 2);
         assert!(matches!(&v[0], Msg::Term(CEvent::Key(_))));
+        // key repeat of one command letter stays keys (the paste guard used to swallow `tttt`)
+        let v = coalesce_paste((0..4).map(|_| k(KeyCode::Char('t'))).collect());
+        assert_eq!(v.len(), 4);
+        assert!(v.iter().all(|m| matches!(m, Msg::Term(CEvent::Key(_)))));
         // a lone Enter is a key, not a paste
         assert!(matches!(
             &coalesce_paste(vec![k(KeyCode::Enter)])[..],
