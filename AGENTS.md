@@ -47,6 +47,12 @@ for the **translation connector** in the owner's TachiyomiSY fork. Read in this 
 - `CHANGELOG.md` (repo root) covers the whole of sumi (CLI, engine, server, crates). Only the orchestrator
   edits it. Subagents never touch it; they list user-facing changes in their report and the orchestrator writes them.
 
+## Subagent collaboration (owner, 2026-12-31)
+- Every subagent brief starts with the agent's name (e.g. `U6 -`), so the owner and other agents can tell runs apart.
+- When parallel subagents share anything (files, the GPU, a task or ideas), the brief names the other run's address and
+  says they may talk to each other directly via `communicate`: agree who edits which file and in what order, schedule
+  GPU time, share findings. Report agreed decisions in the final report.
+
 ## Working model
 - The main agent is the **orchestrator**: owns the specs, splits work, reviews results, keeps docs
   current. A subagent executes tests, research, experiments and implementation on request.
