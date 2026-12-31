@@ -172,7 +172,7 @@ fn sources(cfg: &EngineConfig) -> BTreeMap<String, Src> {
             // (sumi_translate::slot is the Router's rule)
             for lang in sumi_translate::reachable(&t.lang) {
                 let k = format!("translate.{lang}");
-                match sumi_translate::slot(&t.settings.routes, lang) {
+                match sumi_translate::slot(&t.settings.routes, &t.lang, lang) {
                     sumi_translate::Slot::Fume => {
                         m.insert(k, Src::Dir(models.join("fume-translate")));
                     }

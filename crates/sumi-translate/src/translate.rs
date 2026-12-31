@@ -148,16 +148,19 @@ pub fn reachable(lang: &str) -> Vec<&'static str> {
 /// The translator a page language is served by.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Slot {
-    /// local Fume (ja; also any other non-zh language routed local)
+    /// local Fume (engine language ja or auto)
     Fume,
-    /// local Opus-MT (zh)
+    /// local Opus-MT (engine language zh)
     Opus,
     Profile(String),
 }
 
-pub fn slot(routes: &crate::profile::Routes, lang: &str) -> Slot {
+/// Endpoint routes switch per page language. A local route follows the ENGINE language `engine`
+/// (the OCR it loaded, D24), never the page vote: a Han-only page of a ja run (D39 votes zh)
+/// stays with Fume, as it did before routing existed.
+pub fn slot(routes: &crate::profile::Routes, engine: &str, lang: &str) -> Slot {
     match routes.target(lang) {
-        crate::profile::Target::Local if lang == "zh" => Slot::Opus,
+        crate::profile::Target::Local if primary(engine) == "zh" => Slot::Opus,
         crate::profile::Target::Local => Slot::Fume,
         crate::profile::Target::Profile(p) => Slot::Profile(p.clone()),
     }
@@ -192,7 +195,7 @@ impl Router {
         } else {
             lang.to_string()
         };
-        let key = slot(&self.settings.routes, &lang);
+        let key = slot(&self.settings.routes, &self.lang, &lang);
         if !self.loaded.contains_key(&key) {
             let models = self.settings.models_dir.as_path();
             let t = match &key {
@@ -212,7 +215,7 @@ impl Router {
     /// Device of the engine language's translator.
     pub fn device(&self) -> &'static str {
         self.loaded
-            .get(&slot(&self.settings.routes, &self.lang))
+            .get(&slot(&self.settings.routes, &self.lang, &self.lang))
             .map_or("none", Translator::device)
     }
 }

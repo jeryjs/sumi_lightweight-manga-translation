@@ -138,7 +138,10 @@ pub fn summary(st: &State) -> (String, bool) {
         .map(|l| {
             let target = cfg.target(l);
             let d = match cfg.profiles.get(&target) {
-                None if l == "zh" => "Local · Opus-MT".to_string(),
+                // a local route follows the engine language (sumi_translate::slot)
+                None if sumi_translate::primary(&st.opts.lang) == "zh" => {
+                    "Local · Opus-MT".to_string()
+                }
                 None => "Local · FumetoTranslate".to_string(),
                 Some(p) => {
                     let badge = match tested(st, &target, p) {

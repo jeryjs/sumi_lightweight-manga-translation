@@ -185,11 +185,15 @@ mod tests {
     fn slots_follow_routes() {
         use crate::translate::{Slot, primary, reachable, slot};
         let mut r = Routes::default();
-        assert_eq!(slot(&r, "ja"), Slot::Fume);
-        assert_eq!(slot(&r, "zh"), Slot::Opus);
-        assert_eq!(slot(&r, "ko"), Slot::Fume);
+        assert_eq!(slot(&r, "ja", "ja"), Slot::Fume);
+        assert_eq!(slot(&r, "zh", "zh"), Slot::Opus);
+        assert_eq!(slot(&r, "ja", "ko"), Slot::Fume);
+        // a Han-only page of a ja/auto run votes zh (D39) but keeps the engine's local Fume
+        // (U6 regression: ch104_p053 went to Opus-MT)
+        assert_eq!(slot(&r, "auto", "zh"), Slot::Fume);
+        assert_eq!(slot(&r, "ja", "zh"), Slot::Fume);
         r.by_lang.insert("zh".into(), Target::parse("g"));
-        assert_eq!(slot(&r, "zh"), Slot::Profile("g".into()));
+        assert_eq!(slot(&r, "auto", "zh"), Slot::Profile("g".into()));
         assert_eq!(primary("auto"), "ja");
         assert_eq!(reachable("zh"), ["zh"]);
         assert_eq!(reachable("auto").len(), 3);

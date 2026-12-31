@@ -174,7 +174,11 @@ pub fn routes(opts: &PipelineOptions) -> sumi_translate::Routes {
 /// The engine language is translated by a local catalogue model (not an endpoint).
 pub fn local_translate(opts: &PipelineOptions) -> bool {
     !matches!(
-        sumi_translate::slot(&routes(opts), sumi_translate::primary(&opts.lang)),
+        sumi_translate::slot(
+            &routes(opts),
+            &opts.lang,
+            sumi_translate::primary(&opts.lang),
+        ),
         sumi_translate::Slot::Profile(_)
     )
 }
