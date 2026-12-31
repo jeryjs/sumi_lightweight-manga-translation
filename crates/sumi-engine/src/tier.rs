@@ -280,10 +280,22 @@ mod tests {
         assert_eq!(t, Tier::Cpu16);
         assert!(why.contains("allows gpu-4g"), "{why}");
         // nothing to add when free already allows the top tier, or the card is too small
-        assert!(!pick(true, Some(10000), Some(12227), Some(20000)).1.contains("allows"));
-        assert!(!pick(true, Some(1000), Some(2048), Some(20000)).1.contains("allows"));
+        assert!(
+            !pick(true, Some(10000), Some(12227), Some(20000))
+                .1
+                .contains("allows")
+        );
+        assert!(
+            !pick(true, Some(1000), Some(2048), Some(20000))
+                .1
+                .contains("allows")
+        );
         // cpu requested: total VRAM is irrelevant
-        assert!(!pick(false, None, Some(12227), Some(20000)).1.contains("allows"));
+        assert!(
+            !pick(false, None, Some(12227), Some(20000))
+                .1
+                .contains("allows")
+        );
     }
 
     #[test]
