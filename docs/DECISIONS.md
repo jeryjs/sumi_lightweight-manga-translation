@@ -455,3 +455,7 @@ and reader/settings strings say "translation". Code markers stay `// Sumi -->`.
 ## D46 Agent-first (owner, 2026-12-31)
 - Every Sumi feature must be fully usable by coding agents (pi, Claude Code, Codex, Antigravity...): non-interactive,
   machine-readable, documented. One install path is a prompt the user pastes into their agent. Audit first (AG1).
+
+## D47 Context depth default in Tachi (owner, 2026-12-31)
+- The phone sends depth 1 by default. The setting is Advanced-only, with a note that higher values can confuse weaker
+  models. Revisit if CD's measurements show a better default.
