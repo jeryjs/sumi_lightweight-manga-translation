@@ -46,6 +46,8 @@ pub struct PageExtras {
     pub instructions: String,
     /// the current page as a `data:` URI, when the job asked for it and the translator accepts it
     pub image: Option<String>,
+    /// the page's source language code (`ko`, `pt`); empty = not decided (D49: named in the prompt)
+    pub source_lang: String,
 }
 
 /// Where the local models live, the named endpoint profiles (keys resolved) and the
@@ -188,11 +190,15 @@ impl Translator {
 
     /// LLM SFX translation is only offered by the OpenAI-compatible backend (the local
     /// path uses the curated SFX lexicon instead; Fume turns SFX into prose).
-    pub fn translate_sfx(&mut self, lines: &[String]) -> Option<Result<Vec<Option<String>>>> {
+    pub fn translate_sfx(
+        &mut self,
+        lines: &[String],
+        source_lang: &str,
+    ) -> Option<Result<Vec<Option<String>>>> {
         match self {
             Translator::Local(_) => None,
             Translator::Opus(o) => Some(o.translate_page(lines).map(some)),
-            Translator::OpenAi(o) => Some(o.translate_sfx(lines)),
+            Translator::OpenAi(o) => Some(o.translate_sfx(lines, source_lang)),
         }
     }
 }
@@ -620,9 +626,11 @@ impl OpenAiCompat {
                 .filter(|_| self.caps.vision.is_yes() && !neg.no_vision);
             let plan = caps::plan(self.reasoning, &self.caps.reasoning, &neg);
             let effort = plan.value().map(str::to_string);
+            let source = sumi_text::lang::Lang::parse(&extras.source_lang).map_or("", |l| l.name());
             let opts = PromptOptions {
                 instructions: &extras.instructions,
                 image: image.is_some(),
+                source,
             };
             let prompt = prompt::build(task, shape, ids, lines, context, strict, opts)?;
             // the image part goes before the text JSON (cr.md Q2)
@@ -845,11 +853,18 @@ impl OpenAiCompat {
         Ok(self.translate(Task::Page, lines, context, extras)?.lines)
     }
 
-    /// SFX get neither instructions nor the image (style rules for dialogue do not apply).
-    pub fn translate_sfx(&self, lines: &[String]) -> Result<Vec<Option<String>>> {
-        Ok(self
-            .translate(Task::Sfx, lines, &[], &PageExtras::default())?
-            .lines)
+    /// SFX get neither instructions nor the image (style rules for dialogue do not apply);
+    /// `source_lang` names the page language in the prompt ("" = not decided).
+    pub fn translate_sfx(
+        &self,
+        lines: &[String],
+        source_lang: &str,
+    ) -> Result<Vec<Option<String>>> {
+        let extras = PageExtras {
+            source_lang: source_lang.to_string(),
+            ..PageExtras::default()
+        };
+        Ok(self.translate(Task::Sfx, lines, &[], &extras)?.lines)
     }
 }
 

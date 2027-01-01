@@ -1051,6 +1051,7 @@ impl Engine {
             let extras = sumi_translate::PageExtras {
                 instructions: opts.instructions.clone(),
                 image,
+                source_lang: lang.to_string(),
             };
             let extras = &extras;
             let (tres, ires) = std::thread::scope(|s| {

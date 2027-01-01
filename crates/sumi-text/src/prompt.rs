@@ -26,14 +26,17 @@ pub enum Shape {
     Numbered,
 }
 
+/// Source language named by the prompt when the page's language is not known.
+const ANY_SOURCE: &str = "Japanese or Chinese";
+
 const PAGE_ROLE: &str = "\
-You are a professional manga translator (Japanese or Chinese to English). \
+You are a professional manga translator ({source} to English). \
 Each block is one dialogue block of a manga page, in reading order. \
 Translate every block separately into natural, idiomatic English that keeps the speaker's voice, \
 register and humor. Never merge or split blocks.";
 
 const SFX_ROLE: &str = "\
-You are a professional manga letterer. Each block is a Japanese or Chinese manga sound effect / \
+You are a professional manga letterer. Each block is a {source} manga sound effect / \
 onomatopoeia (possibly slightly garbled OCR). Translate each into the short, punchy English sound \
 effect a scanlation would letter, in ALL CAPS (e.g. ドキッ -> THUMP!, ビクッ -> FLINCH!, \
 はぁ -> SIGH..., ザワザワ -> MURMUR, ぴゅーん -> WHOOSH, スクラップ -> SCRAP). \
@@ -66,6 +69,8 @@ pub struct PromptOptions<'a> {
     pub instructions: &'a str,
     /// a page image is attached to the user message
     pub image: bool,
+    /// English name of the page's source language ("Korean"); empty = not known (D49)
+    pub source: &'a str,
 }
 
 /// A system + user chat prompt.
@@ -93,10 +98,15 @@ pub fn build(
     strict: bool,
     opts: PromptOptions<'_>,
 ) -> Result<Prompt, serde_json::Error> {
-    let mut system = String::from(match task {
+    let source = match opts.source.trim() {
+        "" => ANY_SOURCE,
+        s => s,
+    };
+    let mut system = match task {
         Task::Page => PAGE_ROLE,
         Task::Sfx => SFX_ROLE,
-    });
+    }
+    .replace("{source}", source);
     if !context.is_empty() {
         system.push_str(CONTEXT_NOTE);
     }
@@ -162,6 +172,43 @@ mod tests {
 
     fn v(s: &[&str]) -> Vec<String> {
         s.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn prompt_names_the_source_language() {
+        let b = |source| {
+            build(
+                Task::Page,
+                Shape::Json,
+                &ids(1),
+                &v(&["x"]),
+                &[],
+                false,
+                PromptOptions {
+                    source,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .system
+        };
+        assert!(b("Korean").contains("(Korean to English)"));
+        assert!(b("").contains("(Japanese or Chinese to English)"));
+        let s = build(
+            Task::Sfx,
+            Shape::Json,
+            &ids(1),
+            &v(&["x"]),
+            &[],
+            false,
+            PromptOptions {
+                source: "Spanish",
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .system;
+        assert!(s.contains("a Spanish manga sound effect") && !s.contains("{source}"));
     }
 
     #[test]
@@ -244,13 +291,15 @@ mod tests {
         assert_eq!(
             b(PromptOptions {
                 instructions: "  \n ",
-                image: false
+                image: false,
+                source: "",
             }),
             plain
         );
         let p = b(PromptOptions {
             instructions: "  Keep -san honorifics.\n",
             image: true,
+            source: "",
         });
         assert_eq!(p.user, plain.user, "user message stays pure data");
         assert!(p.system.starts_with(&plain.system));

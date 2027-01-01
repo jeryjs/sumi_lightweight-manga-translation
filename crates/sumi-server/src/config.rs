@@ -126,14 +126,9 @@ impl Default for Settings {
             languages_source: ["ja", "zh", "ko", "es", "fr", "pt", "ru", "en"]
                 .map(String::from)
                 .to_vec(),
-            languages_target: vec![
-                "en".into(),
-                "es".into(),
-                "fr".into(),
-                "de".into(),
-                "pt-BR".into(),
-                "id".into(),
-            ],
+            // D49: English only; the letterer and fonts serve no other target yet, so none is
+            // advertised (a client asking for es/fr/de/pt-BR/id gets 400, not English)
+            languages_target: vec!["en".into()],
             formats: vec!["webp".into(), "jpeg".into(), "png".into()],
             defaults: Defaults::default(),
             context: ContextConfig::default(),

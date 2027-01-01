@@ -191,7 +191,7 @@ impl Translate for SumiTranslator {
     }
     fn sfx(&mut self, lang: &str, lines: &[String]) -> Option<Result<Vec<Option<String>>>> {
         match self.0.get(lang) {
-            Ok(t) => t.translate_sfx(lines),
+            Ok(t) => t.translate_sfx(lines, lang),
             Err(e) => Some(Err(e)),
         }
     }
