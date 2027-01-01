@@ -354,3 +354,12 @@
   before/after with crops looked at, M52 lite-4g timing; audit every third-party catalogue URL.
 - E9 extras: runtime-missing message names onnxruntime.dll/sumi.exe on Linux (should be libonnxruntime.so/sumi);
   stale "~16 s/page" CPU hint.
+
+## Y1 scope (Latitude) (owner, 2027-01-01)
+- Latitude lite-4g measured via Tachi (Fume local translate, 4 CPU threads): 27-55 s/page vs 10-15 s target; detect 5-7 s,
+  ocr 1-20 s and translate 7-33 s grow with blocks, inpaint 5-29 s; translate and inpaint overlap and fight for 4 cores.
+- Owner routed Latitude translation to Gemini for now. Quick fix on the Latitude only (not in repo): old LG models copied,
+  ORT 1.32 in runtime/ort + paths.ort_dylib, preset lite-4g, device cpu.
+- Y1 (after M2) covers M52 and Latitude: inpaint model choice on lite-4g, per-stage threads, serialise translate/inpaint
+  on small CPUs, faster Fume option (int8/smaller), measured on both devices.
+- E9/M2 real fixes: find runtime/ort/libonnxruntime.so on Linux without ort_dylib; Linux file names in the message.
