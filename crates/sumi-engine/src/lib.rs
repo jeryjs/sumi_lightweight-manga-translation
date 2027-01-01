@@ -9,6 +9,7 @@ pub mod models;
 pub mod ocr;
 pub mod ocr_paddle;
 pub mod ocr_ppocr;
+pub mod order;
 pub mod pipeline;
 pub mod queue;
 pub mod romaji;

@@ -516,13 +516,27 @@ fn wanted(page: Option<Lang>, s: &str) -> bool {
     }
 }
 
+/// `idx` in the page language's reading order: Koharu's (right to left) for ja/zh, left to
+/// right for es/fr/pt/ru/ko (D49).
+fn read_order(blocks: &[Block], idx: Vec<usize>, page: Option<Lang>) -> Vec<usize> {
+    if matches!(page, None | Some(Lang::Ja | Lang::Zh)) {
+        return idx;
+    }
+    let boxes: Vec<[i32; 4]> = idx.iter().map(|&i| blocks[i].bbox).collect();
+    crate::order::ltr(&boxes)
+        .into_iter()
+        .map(|k| idx[k])
+        .collect()
+}
+
 fn dialogue_idx(blocks: &[Block], page: Option<Lang>) -> Vec<usize> {
-    (0..blocks.len())
+    let idx = (0..blocks.len())
         .filter(|&i| {
             blocks[i].kind != BlockKind::Sfx
                 && wanted(page, blocks[i].source.as_deref().unwrap_or(""))
         })
-        .collect()
+        .collect();
+    read_order(blocks, idx, page)
 }
 
 /// Dialogue lines a page sends to the translator, in reading order (also the next page's
@@ -977,11 +991,12 @@ impl Engine {
 
         let do_tr = opts.has(Stage::Translate) && opts.has(Stage::Ocr) && self.translate.is_some();
         let sfx_idx: Vec<usize> = if do_tr && opts.has(Stage::Sfx) {
-            (0..blocks.len())
+            let idx = (0..blocks.len())
                 .filter(|&i| {
                     blocks[i].kind == BlockKind::Sfx && wanted(page_lang, &src(&blocks[i]))
                 })
-                .collect()
+                .collect();
+            read_order(&blocks, idx, page_lang)
         } else {
             Vec::new()
         };
@@ -1363,6 +1378,21 @@ mod tests {
         assert_eq!(ja(&["안녕", "Привет"]), Some(Lang::Ko)); // tie: ko > rest
         assert_eq!(ja(&["HELLO", "…"]), None); // the target script does not vote
         assert_eq!(page_language("ja", ["你好", "你好"]), Some(Lang::Ja)); // given wins
+    }
+
+    #[test]
+    fn ltr_languages_read_left_to_right() {
+        let b = |x: i32, s: &str| {
+            let mut k = blk(0, BlockKind::Dialogue, [x, 0, x + 100, 50], None);
+            k.bbox = [x, 0, x + 100, 50];
+            k.source = Some(s.to_string());
+            k
+        };
+        // detected right to left (Koharu order)
+        let es = [b(500, "Segundo"), b(0, "Primero")];
+        assert_eq!(dialogue_lines(&es, "es"), ["Primero", "Segundo"]);
+        let ja = [b(500, "いち"), b(0, "に")];
+        assert_eq!(dialogue_lines(&ja, "ja"), ["いち", "に"]); // ja keeps Koharu's order
     }
 
     #[test]
