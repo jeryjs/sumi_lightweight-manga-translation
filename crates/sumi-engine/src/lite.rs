@@ -21,6 +21,9 @@ const TEXT_THR: f32 = 0.35;
 const LG_THR: [f32; 3] = [0.35, 0.35, 0.45];
 const LG_NMS: f32 = 0.7;
 const LG_EDGE: f64 = 1024.0;
+/// LGLayout v2: pages with a shorter long edge are upscaled to it, by at most LG_MAX_UP
+const LG_MIN_LONG: f64 = 320.0;
+const LG_MAX_UP: f64 = 4.0;
 const STRIDE: usize = 32;
 const TM_MAX_PIXELS: f64 = 589_824.0;
 const TM_MAX_EDGE: f64 = 1280.0;
@@ -169,6 +172,54 @@ fn bilinear(p: &[f32], stride: usize, w: usize, h: usize, u: f64, v: f64) -> f32
     top + (bot - top) * fy
 }
 
+/// Config `mask_overlap_strategy = confidence_weighted_argmax`: a bubble pixel (prob >= 0.5)
+/// belongs to the overlapping bubble with the highest prob * confidence, so conjoined bubbles
+/// split at their neck instead of both claiming it.
+#[allow(clippy::type_complexity)]
+fn overlap_argmax(p: &[(f32, Bx, i32, i32, usize, Vec<f32>)]) -> Vec<(f32, Bx, Mask)> {
+    let at = |j: usize, x: i32, y: i32| -> f32 {
+        let (_, _, ox, oy, gw, ref v) = p[j];
+        let (dx, dy) = (x - ox, y - oy);
+        if dx < 0 || dy < 0 || dx as usize >= gw {
+            return 0.0;
+        }
+        v.get(dy as usize * gw + dx as usize)
+            .copied()
+            .unwrap_or(0.0)
+    };
+    p.iter()
+        .enumerate()
+        .map(|(i, (conf, pb, ox, oy, gw, v))| {
+            let mut grid = vec![false; v.len()];
+            for (k, &pi) in v.iter().enumerate() {
+                if pi < 0.5 {
+                    continue;
+                }
+                let (x, y) = (ox + (k % gw) as i32, oy + (k / gw) as i32);
+                grid[k] = (0..p.len()).all(|j| {
+                    if j == i {
+                        return true;
+                    }
+                    let pj = at(j, x, y);
+                    let (a, b) = (pi * conf, pj * p[j].0);
+                    pj < 0.5 || a > b || (a == b && i < j)
+                });
+            }
+            (*conf, *pb, mask_from(&grid, *gw, *ox as u32, *oy as u32))
+        })
+        .collect()
+}
+
+/// LGLayout v2 page scale (config `imgsz`, `min_long`, `max_upscale`).
+fn lg_scale(long: u32) -> f64 {
+    let long = long as f64;
+    if long < LG_MIN_LONG {
+        (LG_MIN_LONG / long).min(LG_MAX_UP)
+    } else {
+        (LG_EDGE / long).min(1.0)
+    }
+}
+
 /// cv2 BORDER_REFLECT index (pad < n).
 fn reflect(i: usize, n: usize) -> u32 {
     (if i < n { i } else { (2 * n - 1 - i).min(n - 1) }) as u32
@@ -312,18 +363,15 @@ impl LiteDetector {
         Ok(out)
     }
 
-    /// LGLayout (YOLO26s-seg): bubbles with instance masks, panels.
+    /// LGLayout v2 (LibreYOLO26s-seg): bubbles with instance masks (32 prototypes), panels.
+    /// Blocks are not used: ogkalu gives the text boxes.
     #[allow(clippy::type_complexity)]
     fn layout_boxes(&mut self, page: &RgbImage) -> Result<(Vec<(f32, Bx, Mask)>, Vec<(f32, Bx)>)> {
         let (w, h) = page.dimensions();
-        let scale = (LG_EDGE / w.max(h) as f64).min(1.0);
+        let scale = lg_scale(w.max(h));
         let nw = ((w as f64 * scale).round() as u32).max(1);
         let nh = ((h as f64 * scale).round() as u32).max(1);
-        let r = if (nw, nh) == (w, h) {
-            page.clone()
-        } else {
-            imageops::resize(page, nw, nh, FilterType::Triangle)
-        };
+        let r = crate::layout::resize_cv(page, nw, nh);
         let pw = (nw as usize).div_ceil(STRIDE) * STRIDE;
         let ph = (nh as usize).div_ceil(STRIDE) * STRIDE;
         let x =
@@ -357,7 +405,8 @@ impl LiteDetector {
         }
         let [bub, _, pan] = cand;
         let to_page = |b: Bx| clip(b.map(|v| (v as f64 / scale) as f32), w, h);
-        let mut bubbles = Vec::new();
+        // (conf, page box, grid origin x/y, grid width, sigmoid probabilities)
+        let mut probs: Vec<(f32, Bx, i32, i32, usize, Vec<f32>)> = Vec::new();
         for (conf, b, i) in nms(bub, LG_NMS) {
             let Some(pb) = to_page(b) else { continue };
             let mut plane = vec![0f32; mh * mw];
@@ -370,17 +419,19 @@ impl LiteDetector {
             }
             let [x0, y0, x1, y1] = ibox(pb);
             let (gw, gh) = ((x1 - x0) as usize, (y1 - y0) as usize);
-            let mut grid = vec![false; gw * gh];
+            let mut pr = vec![0f32; gw * gh];
             let (sx, sy) = (mw as f64 / pw as f64, mh as f64 / ph as f64);
             for yy in 0..gh {
                 let v = ((y0 as f64 + yy as f64 + 0.5) * scale) * sy - 0.5;
                 for xx in 0..gw {
                     let u = ((x0 as f64 + xx as f64 + 0.5) * scale) * sx - 0.5;
-                    grid[yy * gw + xx] = bilinear(&plane, mw, mw, mh, u, v) > 0.0;
+                    let l = bilinear(&plane, mw, mw, mh, u, v).clamp(-40.0, 40.0);
+                    pr[yy * gw + xx] = 1.0 / (1.0 + (-l).exp());
                 }
             }
-            bubbles.push((conf, pb, mask_from(&grid, gw, x0 as u32, y0 as u32)));
+            probs.push((conf, pb, x0, y0, gw, pr));
         }
+        let bubbles = overlap_argmax(&probs);
         let panels = nms(pan, LG_NMS)
             .into_iter()
             .filter_map(|(conf, b, _)| to_page(b).map(|b| (conf, b)))
@@ -388,7 +439,10 @@ impl LiteDetector {
         Ok((bubbles, panels))
     }
 
-    /// LGTextMask erase mask for one text box (+ ink fallback), in page pixels.
+    /// LGTextMask v2 erase mask for one text box (+ ink fallback), in page pixels.
+    /// The v2 `orient` output (is_vertical, sin, cos) is deliberately unused: the vertical and
+    /// tilt decision is Koharu's ink-geometry `typography` (vendored unmodified, D21).
+    /// The max_pixels/max_edge cap is v1's; v2 dropped it, Sumi keeps it as a RAM guard.
     fn text_mask(&mut self, page: &RgbImage, b: Bx) -> Result<Mask> {
         let (pw, ph) = (page.width() as i32, page.height() as i32);
         let bx = ibox(b);
@@ -511,6 +565,26 @@ mod tests {
             0.7,
         );
         assert_eq!(k.iter().map(|d| d.2).collect::<Vec<_>>(), vec![1, 2]);
+    }
+
+    #[test]
+    fn lg_scale_follows_v2_config() {
+        assert_eq!(lg_scale(2048), 0.5);
+        assert_eq!(lg_scale(800), 1.0);
+        assert_eq!(lg_scale(160), 2.0);
+        assert_eq!(lg_scale(50), 4.0);
+    }
+
+    #[test]
+    fn overlap_goes_to_the_stronger_bubble() {
+        // two 4x1 bubbles overlapping at x = 2..4
+        let p = vec![
+            (0.9, [0.0, 0.0, 4.0, 1.0], 0, 0, 4, vec![0.9; 4]),
+            (0.5, [2.0, 0.0, 6.0, 1.0], 2, 0, 4, vec![0.9; 4]),
+        ];
+        let m = overlap_argmax(&p);
+        assert_eq!((m[0].2.x, m[0].2.width), (0, 4));
+        assert_eq!((m[1].2.x, m[1].2.width), (4, 2));
     }
 
     #[test]

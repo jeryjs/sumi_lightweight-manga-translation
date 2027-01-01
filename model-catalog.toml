@@ -151,12 +151,12 @@ peak_mib = 239
 
 [[model]]
 id = "lglayout"
-name = "LGLayout"
+name = "LGLayout v2 (20270101)"
 stage = "detect"
-dir = "lglayout"
+dir = "lglayout-v2"
 description = "Bubbles (with masks) and panels for the lite detector."
 notes = "lite-4g. Needed together with detect-ogkalu; no in-bubble text boxes alone."
-size_mb = 42
+size_mb = 39
 ram_mib = 363
 vram_mib = 0
 quality = 4
@@ -164,23 +164,19 @@ speed = 8
 tags = ["cpu", "mobile", "lite", "panels", "companion"]
 tiers = ["lite-4g"]
 min_tier = "lite-4g"
-urls = ["https://huggingface.co/neavo/LGLayout-20261229/resolve/main/"]
+urls = ["https://huggingface.co/neavo/LGLayout-20270101-v2/resolve/main/"]
 files = [
-  { path = "onnx/model.onnx", bytes = 41608663, sha256 = "a8dce498d6ba595f1f8a09dfa4f0f17fd58d5098ed609e26e4b5acf7f368f78b" },
-  { path = "config.json", bytes = 1335, sha256 = "67a383f619968731cd6f09324d216cdaa835ad5148dc6de7f619253e2cbe3bb4" },
+  { path = "onnx/model.onnx", bytes = 39400348, sha256 = "7e8360d052a9ceb7aa45052385833b625a84878bcba44be2691b079780e83fc2" },
+  { path = "config.json", bytes = 1514, sha256 = "42ef15909c63416057e89a7c2c20e358247f563def0be9fb1d92cca7b532cf8d" },
 ]
-[[model.budget]]
-device = "Galaxy M52 (SD778G, 8 GB)"
-page_ms = 1100
-peak_mib = 363
 
 # ---------------------------------------------------------------- mask
 
 [[model]]
 id = "lgtextmask"
-name = "LGTextMask"
+name = "LGTextMask v2 (20270101)"
 stage = "mask"
-dir = "lgtextmask"
+dir = "lgtextmask-v2"
 description = "Per-box glyph masks for the lite detector (ink fallback where it misses)."
 notes = "lite-4g. Layout models above produce their own masks; this is only used with the lite detector."
 size_mb = 30
@@ -191,10 +187,10 @@ speed = 8
 tags = ["cpu", "mobile", "lite"]
 tiers = ["lite-4g"]
 min_tier = "lite-4g"
-urls = ["https://huggingface.co/neavo/LGTextMask-20261229/resolve/main/"]
+urls = ["https://huggingface.co/neavo/LGTextMask-20270101-v2/resolve/main/"]
 files = [
-  { path = "onnx/model.onnx", bytes = 30388086, sha256 = "aed2af72c0f43edaa96e2440ddb10890265c50df3d8797ea5c4dfd36235c5de3" },
-  { path = "config.json", bytes = 1409, sha256 = "6158bd45d8741ba3228181221cd860a62f9db6eed1b6c18735c83e7157e5a561" },
+  { path = "onnx/model.onnx", bytes = 30868014, sha256 = "c2ca8cd78c8e212849b36728b8cdb347466a7c55c0c842fb0b2fae56f700dab4" },
+  { path = "config.json", bytes = 1776, sha256 = "5ec9b8ab69faf26b3ffb2958770caaddd2693aaf6443b142857766ae715f08e6" },
 ]
 
 # ---------------------------------------------------------------- ocr

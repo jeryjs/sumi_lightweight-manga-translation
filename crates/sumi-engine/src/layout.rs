@@ -64,6 +64,53 @@ fn linear_tap(dst: usize, len: usize, out: usize) -> (usize, usize, f64) {
     }
 }
 
+/// Resize like cv2: INTER_AREA when shrinking, INTER_LINEAR when enlarging (per axis),
+/// rounded to u8. Identity when the size is unchanged.
+pub fn resize_cv(img: &RgbImage, nw: u32, nh: u32) -> RgbImage {
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    if (nw as usize, nh as usize) == (w, h) {
+        return img.clone();
+    }
+    let taps = |len: usize, out: usize| -> Vec<Vec<(usize, f32)>> {
+        if out < len {
+            area_taps(len, out)
+        } else {
+            (0..out)
+                .map(|d| {
+                    let (a, b, f) = linear_tap(d, len, out);
+                    vec![(a, (1.0 - f) as f32), (b, f as f32)]
+                })
+                .collect()
+        }
+    };
+    let (ty, tx) = (taps(h, nh as usize), taps(w, nw as usize));
+    let raw = img.as_raw();
+    let mut out = RgbImage::new(nw, nh);
+    let mut acc = vec![0f32; 3 * w];
+    for (oy, row_taps) in ty.iter().enumerate() {
+        acc.fill(0.0);
+        for &(y, wt) in row_taps {
+            for (a, &p) in acc.iter_mut().zip(&raw[y * 3 * w..(y + 1) * 3 * w]) {
+                *a += wt * p as f32;
+            }
+        }
+        for (ox, col_taps) in tx.iter().enumerate() {
+            let mut s = [0f32; 3];
+            for &(x, wt) in col_taps {
+                for c in 0..3 {
+                    s[c] += wt * acc[3 * x + c];
+                }
+            }
+            out.put_pixel(
+                ox as u32,
+                oy as u32,
+                image::Rgb(s.map(|v| v.round().clamp(0.0, 255.0) as u8)),
+            );
+        }
+    }
+    out
+}
+
 /// Page -> normalised CHW [3,res,res] (long side scaled to `res`, white padding).
 /// cv2 INTER_AREA down / bilinear up as in the P1d harness. Output rows run in parallel: each
 /// does the vertical pass over the interleaved RGB source rows, then the horizontal pass and the
