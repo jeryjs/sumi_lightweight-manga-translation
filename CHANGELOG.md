@@ -133,6 +133,11 @@ A rewrite: sumi now runs on its own engine built around Koharu's models, and add
 - Long translated lines wrap at dashes and ellipses and hyphenate before the font shrinks, so they stay readable.
 - A warning (log, TUI, `doctor --json` cuda_fallback) when a stage silently falls back from CUDA to CPU.
 - Cancelling a job now stops the running model call at once (about 30 ms instead of several seconds).
+- TUI Serve API binds like `sumi serve` (flags > HOST/PORT > [serve] > 0.0.0.0:5031) and shows the address a phone uses;
+  Settings gains a Serve section; saving Settings keeps comments and writes only what changed.
+- The Logs tab shows the server console lines, model downloads and every TUI notification; the pairing QR shows at 80x24.
+- lite-4g uses LGLayout / LGTextMask 20270101-v2 (the old ones were deleted upstream); existing installs download ~70 MB once.
+- Linux: runtime/ort/libonnxruntime.so(.N) is found without paths.ort_dylib; messages name the platform file names.
 - A one-time hint when Sumi's stages on CUDA share the GPU with a local LLM endpoint (serve, TUI, `doctor --json`
   `shared_gpu_hint`), since that slows the LLM 2-7x.
 - TUI translator Test shows the full effective reasoning line.

@@ -396,3 +396,13 @@
   long-poll fallback after SSE read timeout (GET /v1/jobs/{id}?wait=30).
 - Follow-ups: serve banner shows available cores, not [runtime] threads; copied sumi.exe needs runtime/, assets/ and a
   models path (hint or --root); crop + zoom/pan not driven on device.
+
+## Status 2027-01-01 late (U8, M2)
+- Done: U8 (7f4102d), M2 (f0f3b4a, 10cdd3d); full reports read; orchestrator gates green incl. real protocol 39/39.
+- U8 unseen on screen: Settings Serve rows, fixed status-bar label, hidden-token TUI, real download in Logs. Idea:
+  `sumi tui --snapshot COLSxROWS VIEW` (TestBackend render) so agents check the TUI without driving the owner desktop.
+  Briefs: no GUI driving on the owner desktop unless allowed.
+- M2 follow-ups: conjoined-bubble split fallback (ogkalu text clusters); mirror third-party models on owner HF (14/18
+  third-party); catalogue URL audit in CI/release; v2 timing on M52/Latitude (Y1); lglayout ram_mib still v1 figure;
+  Linux .so.N lookup unverified on real Linux (Latitude).
+- L1 started.

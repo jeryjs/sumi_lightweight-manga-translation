@@ -489,3 +489,8 @@ and reader/settings strings say "translation". Code markers stay `// Sumi -->`.
 ## D22 amended (T6, owner, 2027-01-01)
 - Auto-translate applies per trigger: While reading / After download (pref `pref_translation_auto_translate_triggers`, both
   default, empty = off). Per-manga Default/On/Off still overrides.
+
+## D33 amended (M2, owner, 2027-01-01)
+- lite-4g detector = neavo LGLayout/LGTextMask 20270101-v2 (20261229 deleted upstream). textmask orient output unused by design
+  (Koharu typography decides vertical); confidence_weighted_argmax overlap implemented. Known v2 limit: wide-neck conjoined
+  bubbles can merge (ch101_p018).
