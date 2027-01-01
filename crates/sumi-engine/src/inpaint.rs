@@ -369,6 +369,7 @@ impl InpaintKind {
 
 struct Model {
     session: Session,
+    int: std::sync::Arc<crate::runtime::Interrupt>,
     kind: InpaintKind,
     device: Device,
     /// pad ogkalu inputs to a static bucket shape
@@ -407,7 +408,7 @@ impl Model {
         let mt = Tensor::from_array((vec![1usize, 1, hp, wp], m)).map_err(oe)?;
         let outs = self
             .session
-            .run(ort::inputs!["image" => it, "mask" => mt])
+            .run_with_options(ort::inputs!["image" => it, "mask" => mt], self.int.opts())
             .map_err(oe)?;
         let (_, o) = outs[0].try_extract_tensor::<f32>().map_err(oe)?;
         let mut out = img.clone();
@@ -498,11 +499,13 @@ impl Model {
             let t = Tensor::from_array((vec![1usize, 3, FIXED, FIXED], input)).map_err(oe)?;
             let m = Tensor::from_array((vec![1usize, 1, FIXED, FIXED], holes)).map_err(oe)?;
             self.session
-                .run(ort::inputs!["img" => t, "hole_mask" => m])
+                .run_with_options(ort::inputs!["img" => t, "hole_mask" => m], self.int.opts())
                 .map_err(oe)?
         } else {
             let t = Tensor::from_array((vec![1usize, 4, FIXED, FIXED], input)).map_err(oe)?;
-            self.session.run(ort::inputs!["input" => t]).map_err(oe)?
+            self.session
+                .run_with_options(ort::inputs!["input" => t], self.int.opts())
+                .map_err(oe)?
         };
         let (_, o) = outs[0].try_extract_tensor::<f32>().map_err(oe)?;
         let mut cut = vec![0u8; sw * sh * 3];
@@ -636,6 +639,7 @@ impl Inpainter {
         Ok(Self {
             rt: rt.clone(),
             primary: Model {
+                int: rt.interrupt.clone(),
                 session,
                 kind,
                 device,
@@ -709,6 +713,8 @@ impl Inpainter {
         if !self.fell_back {
             match run_model(&mut self.primary, self.mode, img, holes) {
                 Ok(out) => return Ok(out),
+                // a cancel interrupted the call: not a model failure, keep the primary
+                Err(e) if self.rt.interrupt.fired() => return Err(e),
                 Err(e) => {
                     let Some(p) = self.fallback_path.clone() else {
                         return Err(e);
@@ -723,6 +729,7 @@ impl Inpainter {
                         .heavy_session(&p, self.gpu, self.mem_mb)
                         .context("loading inpaint fallback")?;
                     self.fallback = Some(Model {
+                        int: self.rt.interrupt.clone(),
                         session,
                         kind: InpaintKind::Liiesl,
                         device,

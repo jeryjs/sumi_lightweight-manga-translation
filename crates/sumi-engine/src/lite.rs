@@ -37,6 +37,7 @@ type Bx = [f32; 4];
 
 pub struct LiteDetector {
     text: Session,
+    int: std::sync::Arc<crate::runtime::Interrupt>,
     layout: Session,
     mask: Session,
     pub device: Device,
@@ -214,6 +215,7 @@ impl LiteDetector {
         let (layout, _) = rt.detector_session(layout, gpu, mem_mb)?;
         let (mask, _) = rt.detector_session(mask, gpu, mem_mb)?;
         Ok(Self {
+            int: rt.interrupt.clone(),
             text,
             layout,
             mask,
@@ -273,7 +275,10 @@ impl LiteDetector {
         let size = Tensor::from_array((vec![1usize, 2], vec![w as i64, h as i64])).map_err(oe)?;
         let o = self
             .text
-            .run(ort::inputs!["images" => img, "orig_target_sizes" => size])
+            .run_with_options(
+                ort::inputs!["images" => img, "orig_target_sizes" => size],
+                self.int.opts(),
+            )
             .map_err(oe)?;
         let labels = o["labels"]
             .try_extract_tensor::<i64>()
@@ -323,7 +328,10 @@ impl LiteDetector {
         let ph = (nh as usize).div_ceil(STRIDE) * STRIDE;
         let x =
             Tensor::from_array((vec![1usize, 3, ph, pw], chw(&r, pw, ph, 114.0))).map_err(oe)?;
-        let o = self.layout.run(ort::inputs!["images" => x]).map_err(oe)?;
+        let o = self
+            .layout
+            .run_with_options(ort::inputs!["images" => x], self.int.opts())
+            .map_err(oe)?;
         let (s0, p) = o["output0"].try_extract_tensor::<f32>().map_err(oe)?;
         let (a, nf) = (s0[2] as usize, s0[1] as usize);
         let (s1, protos) = o["output1"].try_extract_tensor::<f32>().map_err(oe)?;
@@ -429,7 +437,10 @@ impl LiteDetector {
             t[3 * plane + y * tw + px0..3 * plane + y * tw + px1].fill(1.0);
         }
         let input = Tensor::from_array((vec![1usize, 4, th, tw], t)).map_err(oe)?;
-        let o = self.mask.run(ort::inputs!["input" => input]).map_err(oe)?;
+        let o = self
+            .mask
+            .run_with_options(ort::inputs!["input" => input], self.int.opts())
+            .map_err(oe)?;
         let (_, m) = o["mask"].try_extract_tensor::<f32>().map_err(oe)?;
         let erase = &m[..plane];
         let mut grid = vec![false; cw * ch];

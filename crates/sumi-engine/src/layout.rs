@@ -180,6 +180,7 @@ pub fn masks_at(planes: &[f32], side: usize, k: usize, w: u32, h: u32) -> Vec<kl
 
 pub struct LayoutModel {
     main: Session,
+    int: std::sync::Arc<crate::runtime::Interrupt>,
     head: Session,
     pub device: Device,
     /// input side the main graph was exported for (D33)
@@ -204,6 +205,7 @@ impl LayoutModel {
         let (main, device) = rt.detector_session(main, gpu, mem_mb)?;
         let (head, _) = rt.detector_session(head, gpu, mem_mb)?;
         Ok(Self {
+            int: rt.interrupt.clone(),
             main,
             head,
             device,
@@ -231,7 +233,7 @@ impl LayoutModel {
         let input = Tensor::from_array((vec![1usize, 3, self.res, self.res], chw)).map_err(oe)?;
         let outs = self
             .main
-            .run(ort::inputs!["pixel_values" => input])
+            .run_with_options(ort::inputs!["pixel_values" => input], self.int.opts())
             .map_err(oe)?;
         let logits = outs[0].try_extract_tensor::<f32>().map_err(oe)?.1.to_vec();
         let boxes = outs[1].try_extract_tensor::<f32>().map_err(oe)?.1.to_vec();
@@ -263,7 +265,10 @@ impl LayoutModel {
                     .map_err(oe)?;
                 let ho = self
                     .head
-                    .run(ort::inputs!["spatial_features" => st, "query_features" => qt])
+                    .run_with_options(
+                        ort::inputs!["spatial_features" => st, "query_features" => qt],
+                        self.int.opts(),
+                    )
                     .map_err(oe)?;
                 let (shape, ml) = ho[0].try_extract_tensor::<f32>().map_err(oe)?;
                 let mside = shape[2] as usize;

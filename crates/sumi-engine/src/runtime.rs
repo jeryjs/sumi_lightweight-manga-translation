@@ -86,6 +86,53 @@ impl RuntimeConfig {
     }
 }
 
+/// Stops the ORT call that is running right now (E9): one per engine, shared by every session
+/// of it. A job's [`crate::Cancel`] holds it during the job's GPU phase only.
+pub struct Interrupt {
+    opts: ort::session::RunOptions,
+    hit: std::sync::atomic::AtomicBool,
+}
+
+impl std::fmt::Debug for Interrupt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Interrupt")
+            .field("fired", &self.fired())
+            .finish()
+    }
+}
+
+impl Interrupt {
+    pub fn new() -> Result<Self> {
+        Ok(Self {
+            opts: ort::session::RunOptions::new().map_err(oe)?,
+            hit: Default::default(),
+        })
+    }
+
+    pub fn opts(&self) -> &ort::session::RunOptions {
+        &self.opts
+    }
+
+    /// The running call (and any started before [`Interrupt::reset`]) returns an error.
+    pub fn terminate(&self) {
+        self.hit.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Err(e) = self.opts.terminate() {
+            tracing::warn!(error = %e, "could not interrupt the running model call");
+        }
+    }
+
+    /// Clear before the next job's first call.
+    pub fn reset(&self) {
+        self.hit.store(false, std::sync::atomic::Ordering::SeqCst);
+        let _ = self.opts.unterminate();
+    }
+
+    /// A call failed because of [`Interrupt::terminate`], not the model.
+    pub fn fired(&self) -> bool {
+        self.hit.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
 /// Upper bound of the auto heavy-graph thread count. cpu-16g on a 24-core Core Ultra 9 275HX,
 /// 15-page corpus: 8 threads 12.4 s/page, 16 threads 10.2 s/page (detect main 3.13 -> 2.31 s,
 /// inpaint 8.3 -> 6.7 s), identical blocks (E9).
@@ -153,6 +200,8 @@ pub struct Runtime {
     pub threads: usize,
     /// Threads of detector and inpaint CPU sessions (see [`RuntimeConfig::heavy_threads`]).
     pub heavy_threads: usize,
+    /// Run options every session of this engine runs with (cancel inside a call).
+    pub interrupt: std::sync::Arc<Interrupt>,
     /// CUDA was asked for ([`RuntimeConfig::cuda`]), whether or not it loaded.
     pub cuda_requested: bool,
     /// Why sessions that wanted CUDA run on CPU, oldest first; [`Runtime::take_fallback`].
@@ -209,6 +258,7 @@ impl Runtime {
             cuda,
             threads: cfg.threads.max(1),
             heavy_threads: heavy_threads(cfg),
+            interrupt: std::sync::Arc::new(Interrupt::new()?),
             cuda_requested: cfg.cuda,
             fallbacks: Default::default(),
             low_mem: false,

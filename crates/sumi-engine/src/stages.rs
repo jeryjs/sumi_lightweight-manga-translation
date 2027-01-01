@@ -523,6 +523,7 @@ impl Engine {
             )),
             stage: None,
             devices,
+            interrupt: rt.interrupt.clone(),
             cuda_fallbacks: fallbacks,
             tier,
             tier_reason,

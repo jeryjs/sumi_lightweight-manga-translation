@@ -161,6 +161,7 @@ fn decode(boxes: &[f32], ids: &[i64], order: &[i64], v: &Vocab) -> String {
 
 pub struct Charspot {
     session: Session,
+    int: std::sync::Arc<crate::runtime::Interrupt>,
     vocab: Vocab,
     pub device: Device,
 }
@@ -171,6 +172,7 @@ impl Charspot {
         let vocab = load_vocab(dir)?;
         let (session, device) = rt.session(&dir.join("model.onnx"), gpu, mem_mb)?;
         Ok(Self {
+            int: rt.interrupt.clone(),
             session,
             vocab,
             device,
@@ -183,7 +185,10 @@ impl Charspot {
         }
         let (data, oh, ow) = preprocess(crop, self.vocab.budget);
         let input = Tensor::from_array((vec![1usize, 3, oh, ow], data)).map_err(oe)?;
-        let outs = self.session.run(ort::inputs!["img" => input]).map_err(oe)?;
+        let outs = self
+            .session
+            .run_with_options(ort::inputs!["img" => input], self.int.opts())
+            .map_err(oe)?;
         let (_, boxes) = outs[0].try_extract_tensor::<f32>().map_err(oe)?;
         let (_, ids) = outs[2].try_extract_tensor::<i64>().map_err(oe)?;
         let (_, order) = outs[3].try_extract_tensor::<i64>().map_err(oe)?;

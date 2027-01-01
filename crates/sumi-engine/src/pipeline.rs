@@ -140,7 +140,7 @@ pub enum Event {
 /// [`Cancel::cancel`] share a lock, so once `cancel` returns no further event of the job is
 /// delivered. Stages call [`Cancel::check`] at boundaries to stop early and free the GPU.
 #[derive(Debug, Clone, Default)]
-pub struct Cancel(Arc<(AtomicBool, Mutex<()>)>);
+pub struct Cancel(Arc<(AtomicBool, Mutex<Option<Arc<crate::runtime::Interrupt>>>)>);
 
 /// Error returned by [`Cancel::check`] once cancelled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,8 +156,27 @@ impl std::error::Error for Cancelled {}
 
 impl Cancel {
     pub fn cancel(&self) {
-        let _g = self.0.1.lock().unwrap_or_else(|e| e.into_inner());
+        let g = self.0.1.lock().unwrap_or_else(|e| e.into_inner());
         self.0.0.store(true, Ordering::SeqCst);
+        // stop the model call that is running now instead of waiting for it (E9)
+        if let Some(i) = g.as_ref() {
+            i.terminate();
+        }
+    }
+
+    /// While attached, [`Cancel::cancel`] also interrupts the running ORT call. Already
+    /// cancelled: interrupts at once, so the first call of the job fails fast.
+    pub fn attach(&self, i: Arc<crate::runtime::Interrupt>) {
+        let mut g = self.0.1.lock().unwrap_or_else(|e| e.into_inner());
+        if self.0.0.load(Ordering::SeqCst) {
+            i.terminate();
+        }
+        *g = Some(i);
+    }
+
+    /// End of the job's GPU phase: a later cancel must not touch the next job's calls.
+    pub fn detach(&self) {
+        *self.0.1.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     pub fn is_cancelled(&self) -> bool {
@@ -357,6 +376,8 @@ pub struct Engine {
     pub stage: Option<Stage>,
     /// (stage, device) as loaded
     pub devices: Vec<(&'static str, String)>,
+    /// interrupts the running model call on cancel (shared by every session)
+    pub interrupt: Arc<crate::runtime::Interrupt>,
     /// (stage, reason) for stages that asked for CUDA but run on CPU; empty when none did
     pub cuda_fallbacks: Vec<(&'static str, String)>,
     /// D33 model tier and why it was chosen
@@ -746,6 +767,15 @@ impl Engine {
         emit: &mut dyn FnMut(Event),
     ) -> Result<Mid> {
         cancel.check()?;
+        self.interrupt.reset();
+        cancel.attach(self.interrupt.clone());
+        struct Detach<'a>(&'a Cancel);
+        impl Drop for Detach<'_> {
+            fn drop(&mut self) {
+                self.0.detach();
+            }
+        }
+        let _detach = Detach(cancel);
         let mut timings = BTreeMap::new();
         timings.insert("prepare", pre.ms);
         let t_all = Instant::now();

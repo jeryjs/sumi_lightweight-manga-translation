@@ -21,6 +21,7 @@ pub fn model_file(dir: &Path) -> PathBuf {
 
 pub struct Paddle {
     session: Session,
+    int: std::sync::Arc<crate::runtime::Interrupt>,
     pub device: Device,
     /// class index -> text (0 = CTC blank, last = space)
     chars: Vec<String>,
@@ -47,6 +48,7 @@ impl Paddle {
         chars.extend(dict.lines().map(str::to_string));
         chars.push(" ".to_string());
         Ok(Self {
+            int: rt.interrupt.clone(),
             session,
             device,
             chars,
@@ -68,7 +70,10 @@ impl Paddle {
             }
         }
         let t = Tensor::from_array((vec![1usize, 3, H, w], x)).map_err(oe)?;
-        let out = self.session.run(ort::inputs!["x" => t]).map_err(oe)?;
+        let out = self
+            .session
+            .run_with_options(ort::inputs!["x" => t], self.int.opts())
+            .map_err(oe)?;
         let (shape, data) = out[0].try_extract_tensor::<f32>().map_err(oe)?;
         let (steps, n) = (shape[1] as usize, shape[2] as usize);
         let (mut text, mut prev) = (String::new(), 0usize);

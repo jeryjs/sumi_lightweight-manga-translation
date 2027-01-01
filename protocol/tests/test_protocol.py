@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from protolib import ROOT, MockProc, Validator, mock_server, real_page, sha, test_png, wait_until  # noqa: E402
+from protolib import ROOT, MockProc, Validator, mock_server, real_page, sha, target, test_png, wait_until  # noqa: E402
 
 VAL = Validator.load(strict=True)
 LENIENT = Validator.load()
@@ -547,6 +547,24 @@ class CancelPromote(unittest.TestCase):
             s, st, _ = m.json("POST", "/jobs", {"image": {"sha256": sha(real_page(0, "e1-force-0"))}, "force": True})
             self.assertEqual((s, st["id"]), (200, a))
         self._free_after(force, "force")
+
+    def test_cancel_interrupts_running_model_call(self):
+        """E9: no hold; CPU-only so detect's model call runs for seconds. DELETE mid-call must stop
+        the call itself (ORT terminate), not wait for it to finish."""
+        if not target():
+            self.skipTest("real server only (the mock has no model calls)")
+        with MockProc("--no-gpu") as m:
+            a, b = self._jobs(m, 2, "interrupt")
+            self.assertTrue(wait_until(lambda: self._get(m, a)["stage"] == "detect", timeout=120, step=0.01))
+            time.sleep(0.4)  # inside the detector's main graph (~2-4 s on CPU)
+            t = time.monotonic()
+            self.assertEqual(m.json("DELETE", f"/jobs/{a}")[1]["state"], "cancelled")
+            self.assertTrue(wait_until(lambda: self._started(m, b), timeout=60, step=0.005), self._get(m, b))
+            dt = (time.monotonic() - t) * 1000
+            print(f"\n[E9] cancel mid-call -> next job's first stage: {dt:.0f} ms", file=sys.stderr)
+            self.assertLess(dt, 1000, "cancel waited for the running model call")
+            # the queue stays consistent: B runs to the end
+            self.assertTrue(wait_until(lambda: self._get(m, b)["state"] == "done", timeout=180), self._get(m, b))
 
     def test_cancel_queued_removes_it(self):
         with MockProc("--delay", "2.0", hold="detect") as m:

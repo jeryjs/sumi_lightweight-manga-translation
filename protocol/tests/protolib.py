@@ -67,7 +67,7 @@ def target_flags(flags) -> list:
         if f in _TARGET_VALUE_FLAGS:
             out += [f, flags[i + 1]]
             i += 2
-        elif f == "--no-server-fetch":
+        elif f in ("--no-server-fetch", "--no-gpu"):
             out.append(f)
             i += 1
         elif f in _MOCK_PACING_FLAGS:
