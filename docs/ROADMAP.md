@@ -330,5 +330,5 @@
 
 ## Status 2027-01-01 (S5)
 - Done: S5 (sumi 2e87d1a TUI wrap, 5460c3d shared-GPU hint; Tachi 27726c46d4 buildLayer fix, device-verified 0 warnings).
-- Follow-ups: print the hint in doctor text mode; wrap Test sample lines; bench.sh --clear flag with backup + keyguard check.
+- Follow-ups (hint in doctor text mode, Test sample wrap, bench.sh --clear) dropped by owner 2027-01-01.
 - I1b icon round two running with the owner.
