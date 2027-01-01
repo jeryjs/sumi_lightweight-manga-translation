@@ -389,3 +389,10 @@
 - From full report (AG2): add .gitattributes (eol=lf for *.rs etc.) to stop CRLF churn; opt-in keyring test
   (SUMI_TEST_KEYRING=1) for set-secret; real non-dry-run download + exit-3 path still unrun.
 - Review note (2027-01-01): full reports of CD, C2, P11, AG2, R1, T4, T5, S5, E9 read after acceptance; follow-ups above.
+
+## Status 2027-01-01 (T6)
+- Done: T6 (Tachi 9b52ee73fc, 34e51a7c60, e3b22521dd, e03d4cf5fe, a6503c88c4); full report read, orchestrator Tachi gates green.
+  Closes: crop-borders overlay (pager via SSIV viewToFileRect; webtoon strips are never cropped), notification strings,
+  long-poll fallback after SSE read timeout (GET /v1/jobs/{id}?wait=30).
+- Follow-ups: serve banner shows available cores, not [runtime] threads; copied sumi.exe needs runtime/, assets/ and a
+  models path (hint or --root); crop + zoom/pan not driven on device.

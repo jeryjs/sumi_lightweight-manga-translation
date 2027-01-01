@@ -124,6 +124,11 @@ A rewrite: sumi now runs on its own engine built around Koharu's models, and add
 - Tachi: "Only on Wi-Fi" background translation now works on metered Wi-Fi (phone hotspots) and with a VPN running.
 - Tachi: deleting a chapter while it is being translated no longer leaves a partial translation folder behind.
 - Tachi: the chapter list has its own icons for translated chapters and failed translations.
+- Tachi: Auto-translate is now a choice of While reading / After download (both on by default; none = off).
+- Tachi: the live overlay shows with crop borders on in the paged reader, lined up with the cropped page.
+- Tachi: on a slow server, pages keep going by polling after the 45 s stream timeout instead of failing.
+- Tachi: the background translation notification's progress line is translatable; the setup guide notes that
+  translating on the phone itself is in the works.
 - Faster CPU-only runs: heavy models use up to 16 threads (cpu-16g 12.4 -> 9.8 s/page, same output).
 - Long translated lines wrap at dashes and ellipses and hyphenate before the font shrinks, so they stay readable.
 - A warning (log, TUI, `doctor --json` cuda_fallback) when a stage silently falls back from CUDA to CPU.

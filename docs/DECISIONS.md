@@ -485,3 +485,7 @@ and reader/settings strings say "translation". Code markers stay `// Sumi -->`.
 6. First commit stops the live ko bug: ko routes to the new OCR; pages whose "ja" text is mostly stray single kana are
    skipped, not translated.
 - Order after E9: language run (L1), then B1 build, then Y1.
+
+## D22 amended (T6, owner, 2027-01-01)
+- Auto-translate applies per trigger: While reading / After download (pref `pref_translation_auto_translate_triggers`, both
+  default, empty = off). Per-manga Default/On/Off still overrides.
