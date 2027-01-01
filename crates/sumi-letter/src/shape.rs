@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::image::RgbImage;
 use crate::typeset::{
-    BlockStyle, Font, TextColors, blit_centered, ink_for_region, render_lines_layer,
+    BlockStyle, Font, TextColors, blit_centered, ink_for_region, render_lines_layer, soft_breaks,
 };
 
 /// Usable interior: row `y0 + i` may hold text in `[l, r)`; `None` = unusable row.
@@ -257,20 +257,45 @@ fn split_word(w: &str, font: &Font, size: f32, band: (i32, i32)) -> Option<(Stri
         return None;
     }
     let near_apos = |k: usize| ch[k.saturating_sub(2)..(k + 2).min(ch.len())].contains(&'\'');
+    let vowel = |c: char| matches!(c.to_ascii_uppercase(), 'A' | 'E' | 'I' | 'O' | 'U');
+    // syllable-like cut first: consonant|consonant (DECEM-BER), then vowel|consonant
+    // (CARE-LESS), then any; the longest head that fits within the best class (E9)
+    let rank = |k: usize| -> Option<u8> {
+        Some(match (vowel(ch[k - 1]), vowel(ch[k])) {
+            (false, false) => 0,
+            // the next syllable must start with a single consonant: CARE-LESS, not TWE-LVE
+            (true, false) if ch.get(k + 1).is_some_and(|&c| vowel(c)) => 1,
+            // any other cut reads as a typo (TWE-LVE): leave the word whole
+            _ => return None,
+        })
+    };
+    let mut best: Option<(u8, usize)> = None;
     for k in (3..ch.len().saturating_sub(2)).rev() {
         if !(ch[k - 1].is_alphabetic() && ch[k].is_alphabetic())
             || letters(&ch[..k]) < 3
             || letters(&ch[k..]) < 3
             || near_apos(k)
+            // never inside a vowel group (THO-UGHT) or a digraph (NOT-HING)
+            || (vowel(ch[k - 1]) && vowel(ch[k]))
+            || matches!(
+                (ch[k - 1].to_ascii_uppercase(), ch[k].to_ascii_uppercase()),
+                ('T' | 'C' | 'S' | 'P' | 'W', 'H') | ('C', 'K') | ('N', 'G')
+            )
         {
             continue;
         }
         let head = format!("{}-", ch[..k].iter().collect::<String>());
-        if fits(font, size, &head, band) {
-            return Some((head, ch[k..].iter().collect()));
+        let Some(r) = rank(k) else { continue };
+        if fits(font, size, &head, band) && best.is_none_or(|(b, _)| r < b) {
+            best = Some((r, k));
         }
     }
-    None
+    best.map(|(_, k)| {
+        (
+            format!("{}-", ch[..k].iter().collect::<String>()),
+            ch[k..].iter().collect(),
+        )
+    })
 }
 
 /// Greedy-wrap `words` into the given per-line spans; every span must get at least one word.
@@ -387,27 +412,39 @@ fn search(
     best
 }
 
+/// A hyphenated layout replaces a plain one only when its font is this much larger.
+/// Micro-text cases gain 1.7-2.8x; a well-fitting block gains ~1.3x and must stay whole (E9).
+const HYPHEN_GAIN: f32 = 1.5;
+
 /// Largest size that lays out inside the shape: plain wrap, then hyphenation, then the shape
 /// widened around each row's centre (text keeps the bubble's curve, spilling only slightly).
+/// Hyphenation also wins over a plain fit whose size it beats by [`HYPHEN_GAIN`]: one long
+/// word used to shrink the whole block to micro text while a broken word fit far larger (E9).
 pub fn fit_shape(
     text: &str,
     font: &Font,
     shape: &Shape,
     style: &BlockStyle,
 ) -> Option<(u32, Vec<Placed>, f32)> {
+    let text = soft_breaks(text);
     let words: Vec<&str> = text.split_whitespace().collect();
     if words.is_empty() {
         return None;
     }
     // a few pixels of spill reads better than a broken word, so widen slightly first
-    search(&words, font, shape, style, false)
-        .or_else(|| search(&words, font, &shape.widened(1.15), style, false))
-        .or_else(|| search(&words, font, shape, style, true))
-        .or_else(|| {
-            [1.15, 1.3, 1.5]
-                .into_iter()
-                .find_map(|f| search(&words, font, &shape.widened(f), style, true))
-        })
+    let plain = search(&words, font, shape, style, false)
+        .or_else(|| search(&words, font, &shape.widened(1.15), style, false));
+    let hyph = search(&words, font, shape, style, true);
+    match (plain, hyph) {
+        (Some(p), Some(h)) if h.0 as f32 >= p.0 as f32 * HYPHEN_GAIN => Some(h),
+        (Some(p), _) => Some(p),
+        (None, h) => h,
+    }
+    .or_else(|| {
+        [1.15, 1.3, 1.5]
+            .into_iter()
+            .find_map(|f| search(&words, font, &shape.widened(f), style, true))
+    })
 }
 
 /// Letter `text` inside `shape`. `None` when it cannot fit even widened at `style.min_size`.
@@ -492,6 +529,50 @@ mod tests {
         // short words and apostrophe words never break
         assert!(split_word("CAN'T", &font, 8.0, (0, 5)).is_none());
         assert!(split_word("THEN.", &font, 8.0, (0, 5)).is_none());
+    }
+
+    #[test]
+    fn hyphenation_cuts_only_at_syllable_like_points() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let font = Font::load(&root.join("../../cli/assets/fonts/anime_ace.ttf")).unwrap();
+        let wide = (0, 10_000);
+        assert_eq!(split_word("CARELESS", &font, 8.0, wide).unwrap().0, "CARE-");
+        assert_eq!(
+            split_word("DECEMBER", &font, 8.0, wide).unwrap().0,
+            "DECEM-"
+        );
+        // no cut before a consonant cluster or inside a vowel group
+        assert!(split_word("TWELVE", &font, 8.0, wide).is_none());
+        assert!(split_word("NOTHING", &font, 8.0, wide).is_none_or(|(h, _)| h != "NOT-"));
+        let t = split_word("THOUGHT", &font, 8.0, wide);
+        assert!(t.is_none_or(|(h, _)| h != "THO-"));
+    }
+
+    #[test]
+    fn ellipsis_inside_a_word_becomes_a_break() {
+        assert_eq!(soft_breaks("MODELS...LIMITED...?"), "MODELS... LIMITED...?");
+        assert_eq!(soft_breaks("WAIT…WHAT"), "WAIT… WHAT");
+        assert_eq!(soft_breaks("...YEAH."), "...YEAH.");
+        assert_eq!(soft_breaks("3.14"), "3.14");
+    }
+
+    #[test]
+    fn hyphenation_beats_micro_text() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let font = Font::load(&root.join("../../cli/assets/fonts/anime_ace.ttf")).unwrap();
+        let style = BlockStyle {
+            max_size: 77,
+            ..Default::default()
+        };
+        let (size, _, _) = fit_shape(
+            "POPULAR MODELS...LIMITED...?",
+            &font,
+            &Shape::ellipse([0, 0, 70, 200]),
+            &style,
+        )
+        .unwrap();
+        // before E9 the ellipsis-joined run forced 5 px (min_size)
+        assert!(size >= 8, "got {size}");
     }
 
     #[test]

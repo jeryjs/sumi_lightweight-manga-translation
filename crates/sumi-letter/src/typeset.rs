@@ -84,6 +84,31 @@ impl Font {
     }
 }
 
+/// A space after an ellipsis or em dash that runs straight into the next word
+/// ("MODELS...LIMITED" -> "MODELS... LIMITED"), so the line may break there. Translators
+/// often write these without spaces; as one word they forced the whole block down to the
+/// size at which the joined run fits one line (E9).
+pub fn soft_breaks(text: &str) -> String {
+    let ch: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len() + 4);
+    for (i, &c) in ch.iter().enumerate() {
+        out.push(c);
+        let next_word = ch.get(i + 1).is_some_and(|n| n.is_alphanumeric());
+        let ends_mark =
+            c == '…' || c == '—' || (c == '.' && i >= 2 && ch[i - 1] == '.' && ch[i - 2] == '.');
+        // only inside a word run: something before the mark must be a letter or digit
+        let after_word = ch[..i]
+            .iter()
+            .rev()
+            .find(|p| !matches!(p, '.' | '…' | '—'))
+            .is_some_and(|p| p.is_alphanumeric());
+        if ends_mark && next_word && after_word {
+            out.push(' ');
+        }
+    }
+    out
+}
+
 /// Greedy word wrap; `None` when a single word is wider than `max_width`.
 pub fn wrap_words(text: &str, font: &Font, size: f32, max_width: f32) -> Option<Vec<String>> {
     let words: Vec<&str> = text.split_whitespace().collect();
@@ -469,11 +494,11 @@ pub fn typeset_block(
     let [x1, y1, x2, y2] = box_;
     let w = (x2 - x1).max(1) as f32;
     let h = (y2 - y1).max(1) as f32;
-    let t = if uppercase {
+    let t = soft_breaks(&if uppercase {
         text.to_uppercase()
     } else {
         text.to_string()
-    };
+    });
     let (size, lines, lh) = match fit_text(&t, w, h, font, min_size, max_size, line_spacing) {
         Some(f) => f,
         None => {
