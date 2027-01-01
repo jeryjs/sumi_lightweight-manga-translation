@@ -1285,17 +1285,15 @@ impl Translator {
                 } else {
                     format!("metadata: {}", pr.caps.via)
                 };
-                text(
-                    f,
-                    fl,
-                    &format!(
-                        "   images {} · reasoning control {} · effective: {} · {via}",
-                        known(&pr.caps.vision),
-                        known(&pr.caps.reasoning.supported),
-                        pr.reasoning
-                    ),
-                    t::muted(),
-                );
+                let caps = [
+                    format!("images {}", known(&pr.caps.vision)),
+                    format!("reasoning control {}", known(&pr.caps.reasoning.supported)),
+                    format!("effective: {}", pr.reasoning),
+                    via,
+                ];
+                for l in pack(&caps, usize::from(fl.area.width), "   ") {
+                    text(f, fl, &l, t::muted());
+                }
                 if let Some(v) = &pr.vision_probe {
                     wrap(f, fl, &format!("   colour check: {}", v.detail), t::faint());
                 }
@@ -1361,6 +1359,46 @@ fn text(f: &mut Frame, fl: &mut Flow, s: &str, style: Style) {
     if let Some(r) = fl.next(1) {
         line(f, r, Line::styled(clip(s, r.width as usize), style));
     }
+}
+
+/// Rows of `indent` + segments joined by " · ", packed greedily into `w` cells; a segment wider
+/// than a row is word-wrapped, so nothing is clipped (the Test result's capability line).
+fn pack(segs: &[String], w: usize, indent: &str) -> Vec<String> {
+    let room = w.saturating_sub(indent.chars().count()).max(10);
+    let fits = |s: &str| usize::from(super::super::widgets::width(s)) <= room;
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for seg in segs {
+        let cand = if cur.is_empty() {
+            seg.clone()
+        } else {
+            format!("{cur} · {seg}")
+        };
+        if fits(&cand) {
+            cur = cand;
+            continue;
+        }
+        if !cur.is_empty() {
+            out.push(std::mem::take(&mut cur));
+        }
+        // a segment alone too wide for a row: break it at spaces
+        for word in seg.split(' ') {
+            let cand = if cur.is_empty() {
+                word.to_string()
+            } else {
+                format!("{cur} {word}")
+            };
+            if cur.is_empty() || fits(&cand) {
+                cur = cand;
+            } else {
+                out.push(std::mem::replace(&mut cur, word.to_string()));
+            }
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out.into_iter().map(|l| format!("{indent}{l}")).collect()
 }
 
 /// Text wrapped over at most 4 lines (errors).
