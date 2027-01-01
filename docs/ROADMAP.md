@@ -380,3 +380,6 @@
 - E9 follow-ups (from the full report): OCR/translate medians rose 383->536 / 358->636 ms with 16-thread heavy pools
   (likely idle spinning; try with_intra_op_spinning(false)); 16-thread cap measured on 24 cores only.
   Corpus gate script .research/u6check/cmp.py ignores its arguments: use .research/e9/cmp.py (move to scripts/ later).
+- From full reports (R1/T5/S5): cross-page context includes script-less blocks ("?") the page prompt filters (one shared
+  filter); real protocol gate = GPU only (CancelPromote timing on CPU), document it; webtoon stream restarts up to 5x
+  per page on scroll-back (2 s detach grace); S5 TUI shared-GPU toast not seen on screen.
