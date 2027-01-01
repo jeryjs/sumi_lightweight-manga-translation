@@ -8,3 +8,5 @@ license = "MIT"
 
 [dependencies]
 serde_json = "1"
+# D49 language check of Latin-script pages (es/fr/pt vs English); MIT, trigram tables only
+whatlang = "0.18"

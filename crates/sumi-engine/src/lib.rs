@@ -23,4 +23,5 @@ pub use pipeline::{
 };
 pub use queue::{Busy, CancelOutcome, Finish, GpuQueue};
 pub use stages::{EngineConfig, MemCaps, OcrRoute, TranslateConfig};
+pub use sumi_text::lang::Lang;
 pub use tier::Tier;

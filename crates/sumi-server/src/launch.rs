@@ -131,8 +131,9 @@ Options:
   --backend BACKEND        config|local|none (default config = [translate.route] and profiles in
                            sumi.toml, keys from the OS keyring / env / file; local = every
                            language offline; none = no translation)
-  --source-lang LANG       engine source language: auto|ja|zh (default auto = each page's
-                           majority script; OCR and the local translator follow ja)
+  --source-lang LANG       engine source language: auto|ja|zh|ko|es|fr|pt|ru (default auto = each
+                           page's majority script, checked with the routed OCR; OCR and the
+                           local translator follow ja)
   --translate-mem MB       translate memory cap override
   --no-warm                skip the warm-up run at load
   --no-gpu                 run CPU-only (device reports cpu)
@@ -475,8 +476,8 @@ pub fn parse(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Pars
                 }
                 "--source-lang" => {
                     source_lang = val("--source-lang")?;
-                    if !matches!(source_lang.as_str(), "auto" | "ja" | "zh") {
-                        bail!("--source-lang must be auto, ja or zh (got {source_lang:?})");
+                    if source_lang != "auto" && sumi_engine::Lang::parse(&source_lang).is_none() {
+                        bail!("--source-lang must be auto, ja, zh, ko, es, fr, pt or ru (got {source_lang:?})");
                     }
                 }
                 "--translate-mem" => translate_mem = Some(val("--translate-mem")?.parse()?),

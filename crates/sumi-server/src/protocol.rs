@@ -178,7 +178,9 @@ fn parse_options(v: &Value, s: &Settings) -> Result<CanonicalOptions, String> {
     let o = obj(v, "options")?;
     let source_lang = match opt_str(o, "source_lang", "options")? {
         Some(x) if x == "auto" || is_bcp47(x) => {
-            if x != "auto" && !s.languages_source.iter().any(|l| l == x) {
+            // a regional tag (pt-BR) is served by its primary language
+            let primary = x.split('-').next().unwrap_or(x);
+            if x != "auto" && !s.languages_source.iter().any(|l| l == x || l == primary) {
                 return Err(format!("unsupported source_lang {x}"));
             }
             x.to_string()

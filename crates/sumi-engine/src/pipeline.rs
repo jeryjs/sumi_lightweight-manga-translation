@@ -16,7 +16,7 @@ use serde::Serialize;
 use sumi_koharu::koharu_layout_highres::{Kind as LKind, Layout};
 use sumi_letter::RgbImage as LImage;
 use sumi_letter::shape::Shape;
-use sumi_text::lang::{Script, page_script, script, stray_kana};
+use sumi_text::lang::{Lang, Script, mixed_kana, page_script, script, stray_kana};
 
 use crate::inpaint::{Hole, cover_bubble_ink, holes};
 
@@ -331,14 +331,9 @@ pub trait Translate {
     fn sfx(&mut self, lang: &str, lines: &[String]) -> Option<Result<Vec<Option<String>>>>;
 }
 
-/// Language code of a decided page script, for translator routing ("" = undecided).
-fn lang_code(s: Option<Script>) -> &'static str {
-    match s {
-        Some(Script::Ja) => "ja",
-        Some(Script::Zh) => "zh",
-        Some(Script::Ko) => "ko",
-        _ => "",
-    }
+/// Language code of a decided page language, for translator routing ("" = undecided).
+fn lang_code(l: Option<Lang>) -> &'static str {
+    l.map_or("", Lang::code)
 }
 
 pub trait Letter {
@@ -376,6 +371,8 @@ pub struct Engine {
     /// OCR models of other routes, loaded on first use for a page language the client gave
     pub ocr_routed: HashMap<crate::OcrRoute, Box<dyn Ocr>>,
     pub ocr_loader: Option<OcrLoader>,
+    /// routes whose model failed to load (warned once; the language check skips them)
+    pub ocr_failed: std::collections::HashSet<crate::OcrRoute>,
     pub inpaint: Box<dyn Inpaint>,
     pub translate: Option<Box<dyn Translate + Send>>,
     /// CPU post phase; the queue moves it to its post thread
@@ -467,10 +464,11 @@ const TARGET: Script = Script::Latin;
 /// The page language: the given source language, or for "auto" the script with the most
 /// blocks among `sources` (target-script blocks do not vote; ties ja > zh > ko > the rest).
 /// An auto page voted Japanese whose Japanese blocks are mostly [`stray_kana`] (OCR noise on a
-/// Korean/Latin/Cyrillic page) has no language: nothing on it is translated (D49).
-pub fn page_language<'a>(lang: &str, sources: impl IntoIterator<Item = &'a str>) -> Option<Script> {
+/// Korean/Latin/Cyrillic page) has no language: nothing on it is translated (D49). Latin and
+/// unsupported scripts decide no language here (see [`routed_vote`]).
+pub fn page_language<'a>(lang: &str, sources: impl IntoIterator<Item = &'a str>) -> Option<Lang> {
     if lang != "auto" {
-        return Script::of_lang(lang);
+        return Lang::parse(lang);
     }
     let texts: Vec<&str> = sources.into_iter().collect();
     let page = page_script(
@@ -488,20 +486,37 @@ pub fn page_language<'a>(lang: &str, sources: impl IntoIterator<Item = &'a str>)
             return None;
         }
     }
-    page
+    page.and_then(Lang::of_script)
 }
 
-/// A block is translated when its script is the page language. Han-only text (kanji titles,
-/// 第101話) counts as Japanese on a Japanese page; text without letters or in the target
-/// script never is.
-fn wanted(page: Option<Script>, s: &str) -> bool {
-    match (page, script(s)) {
-        (Some(p), Some(b)) => b != TARGET && (b == p || (p == Script::Ja && b == Script::Zh)),
+/// D49: an auto page read again with a routed OCR model has that model's language when most
+/// blocks with letters are in its script (Korean, Cyrillic), or, for Latin, when the language
+/// check names es/fr/pt (English = already the target).
+fn routed_vote(route: crate::OcrRoute, texts: &[String]) -> Option<Lang> {
+    let majority = |s: Script| {
+        let lettered: Vec<Script> = texts.iter().filter_map(|t| script(t)).collect();
+        let n = lettered.iter().filter(|&&x| x == s).count();
+        n >= 1 && n * 2 > lettered.len()
+    };
+    match route {
+        crate::OcrRoute::Korean => majority(Script::Ko).then_some(Lang::Ko),
+        crate::OcrRoute::Cyrillic => majority(Script::Cyrillic).then_some(Lang::Ru),
+        crate::OcrRoute::Latin => sumi_text::lang::latin_lang(&texts.join(" ")),
+        crate::OcrRoute::Charspot | crate::OcrRoute::Paddle => None,
+    }
+}
+
+/// A block is translated when its script is the page language's. Han-only text (kanji titles,
+/// 第101話) counts as Japanese on a Japanese page; text without letters never is. Latin text is
+/// translated only on an es/fr/pt page (English is the target and never a page language).
+fn wanted(page: Option<Lang>, s: &str) -> bool {
+    match (page.map(Lang::script), script(s)) {
+        (Some(p), Some(b)) => b == p || (p == Script::Ja && b == Script::Zh),
         _ => false,
     }
 }
 
-fn dialogue_idx(blocks: &[Block], page: Option<Script>) -> Vec<usize> {
+fn dialogue_idx(blocks: &[Block], page: Option<Lang>) -> Vec<usize> {
     (0..blocks.len())
         .filter(|&i| {
             blocks[i].kind != BlockKind::Sfx
@@ -761,6 +776,74 @@ impl Engine {
         Ok(self.ocr_routed.get_mut(&route).expect("inserted").as_mut())
     }
 
+    /// Every block read again with the OCR of `route`, parts joined with a space; None when its
+    /// model is not available (the language check then keeps the first reading).
+    fn reread(
+        &mut self,
+        route: crate::OcrRoute,
+        page: &RgbImage,
+        blocks: &[Block],
+        cancel: &Cancel,
+    ) -> Result<Option<Vec<String>>> {
+        if self.ocr_failed.contains(&route) {
+            return Ok(None);
+        }
+        let ocr = match self.ocr_for(route) {
+            Ok(o) => o,
+            Err(e) => {
+                tracing::warn!(route = ?route, error = %format!("{e:#}"), "page language check without this OCR model");
+                self.ocr_failed.insert(route);
+                return Ok(None);
+            }
+        };
+        let margin = ocr.margin();
+        let (pw, ph) = (page.width() as usize, page.height() as usize);
+        let mut out = Vec::with_capacity(blocks.len());
+        for b in blocks {
+            let mut texts = Vec::with_capacity(b.parts.len());
+            for &(_, bb) in &b.parts {
+                cancel.check()?;
+                let t = ocr.read(&crop(page, grow(bb, margin, pw, ph)))?;
+                let t = t.trim();
+                if !t.is_empty() {
+                    texts.push(t.to_string());
+                }
+            }
+            out.push(texts.join(" "));
+        }
+        Ok(Some(out))
+    }
+
+    /// D49 auto pages read by charspot: a Korean, Cyrillic or Latin page is read again with its
+    /// routed model and voted on that script. Korean is checked when a block mixes kana with
+    /// ASCII (charspot's Hangul noise) or stray kana left no language; Cyrillic and Latin when
+    /// the charspot vote found no language. Returns the new language and the re-read texts.
+    fn routed_check(
+        &mut self,
+        page: &RgbImage,
+        blocks: &[Block],
+        cancel: &Cancel,
+    ) -> Result<Option<(Lang, Vec<String>)>> {
+        let texts: Vec<&str> = blocks.iter().filter_map(|b| b.source.as_deref()).collect();
+        let vote = page_language("auto", texts.iter().copied());
+        let kana = texts.iter().any(|t| script(t) == Some(Script::Ja));
+        let mut routes = Vec::new();
+        if texts.iter().any(|t| mixed_kana(t)) || (vote.is_none() && kana) {
+            routes.push(crate::OcrRoute::Korean);
+        }
+        if vote.is_none() && !texts.iter().all(|t| script(t).is_none()) {
+            routes.extend([crate::OcrRoute::Cyrillic, crate::OcrRoute::Latin]);
+        }
+        for r in routes {
+            if let Some(read) = self.reread(r, page, blocks, cancel)?
+                && let Some(l) = routed_vote(r, &read)
+            {
+                return Ok(Some((l, read)));
+            }
+        }
+        Ok(None)
+    }
+
     fn enter(&mut self, s: Stage, emit: &mut dyn FnMut(Event)) {
         self.stage = Some(s);
         emit(Event::Stage(s));
@@ -843,7 +926,7 @@ impl Engine {
             let (pw, ph) = (page.width() as usize, page.height() as usize);
             // a grouped bubble is read per part (one column/line each) and joined in reading
             // order; parts without letters or in the target script are OCR noise
-            let given = (opts.source_lang != "auto").then(|| Script::of_lang(&opts.source_lang));
+            let given = (opts.source_lang != "auto").then(|| Lang::parse(&opts.source_lang));
             let keep = |t: &str| match given {
                 Some(page) => wanted(page, t),
                 None => script(t).is_some_and(|s| s != TARGET),
@@ -864,11 +947,30 @@ impl Engine {
             timings.insert("ocr", ms(t));
             emit(Event::Blocks(blocks.clone()));
         }
-        // the page language from the OCR text already read: a script count, no extra pass
-        let page_lang = page_language(
-            &opts.source_lang,
-            blocks.iter().filter_map(|b| b.source.as_deref()),
-        );
+        // D49: an auto page charspot cannot place is read again with the routed model
+        let mut routed = None;
+        if opts.has(Stage::Ocr)
+            && opts.source_lang == "auto"
+            && self.ocr_route == crate::OcrRoute::Charspot
+        {
+            let t = Instant::now();
+            if let Some((l, read)) = self.routed_check(page, &blocks, cancel)? {
+                tracing::info!(lang = l.code(), "page language from the routed OCR");
+                for (b, t) in blocks.iter_mut().zip(read) {
+                    b.source = Some(t);
+                }
+                routed = Some(l);
+                emit(Event::Blocks(blocks.clone()));
+            }
+            timings.insert("ocr_check", ms(t));
+        }
+        // the page language: given, routed, else a script count of the OCR text
+        let page_lang = routed.or_else(|| {
+            page_language(
+                &opts.source_lang,
+                blocks.iter().filter_map(|b| b.source.as_deref()),
+            )
+        });
         let src = |b: &Block| b.source.clone().unwrap_or_default();
         let dialogue = dialogue_idx(&blocks, page_lang);
         let source_lines: Vec<String> = dialogue.iter().map(|&i| src(&blocks[i])).collect();
@@ -1254,13 +1356,61 @@ mod tests {
     #[test]
     fn page_language_vote() {
         let ja = |v: &[&str]| page_language("auto", v.iter().copied());
-        assert_eq!(ja(&["よつば", "ゴミ箱", "ISBN 978"]), Some(Script::Ja)); // 2 ja + 1 latin
-        assert_eq!(ja(&["你好", "谢谢", "よつば"]), Some(Script::Zh));
-        assert_eq!(ja(&["你好", "よつば"]), Some(Script::Ja)); // tie: ja > zh
-        assert_eq!(ja(&["안녕", "你好"]), Some(Script::Zh)); // tie: zh > ko
-        assert_eq!(ja(&["안녕", "Привет"]), Some(Script::Ko)); // tie: ko > rest
+        assert_eq!(ja(&["よつば", "ゴミ箱", "ISBN 978"]), Some(Lang::Ja)); // 2 ja + 1 latin
+        assert_eq!(ja(&["你好", "谢谢", "よつば"]), Some(Lang::Zh));
+        assert_eq!(ja(&["你好", "よつば"]), Some(Lang::Ja)); // tie: ja > zh
+        assert_eq!(ja(&["안녕", "你好"]), Some(Lang::Zh)); // tie: zh > ko
+        assert_eq!(ja(&["안녕", "Привет"]), Some(Lang::Ko)); // tie: ko > rest
         assert_eq!(ja(&["HELLO", "…"]), None); // the target script does not vote
-        assert_eq!(page_language("ja", ["你好", "你好"]), Some(Script::Ja)); // given wins
+        assert_eq!(page_language("ja", ["你好", "你好"]), Some(Lang::Ja)); // given wins
+    }
+
+    #[test]
+    fn routed_votes() {
+        use crate::OcrRoute::*;
+        let v =
+            |r, t: &[&str]| routed_vote(r, &t.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(
+            v(Korean, &["완벽해", "안돼!", "꿈도 꾸지 마!", "•"]),
+            Some(Lang::Ko)
+        );
+        assert_eq!(v(Korean, &["ISBN 978", "안"]), None); // half is not a majority
+        assert_eq!(
+            v(Cyrillic, &["Даже не думай об этом", " aх… идеально"]),
+            Some(Lang::Ru)
+        );
+        assert_eq!(v(Cyrillic, &["Ah parfait"]), None);
+        let es = [
+            "iDibs!",
+            "No, mami! mami!",
+            "iSe puede saber que estas haciendo aqui?",
+            "Hemos estado meses buscandote.",
+        ];
+        assert_eq!(v(Latin, &es), Some(Lang::Es));
+        assert_eq!(v(Latin, &["9dIHSScaSiTE(AN7)"]), None); // yotsuba ch102_p013 label
+        assert_eq!(
+            v(
+                Latin,
+                &[
+                    "Oh, you're here already?",
+                    "Come on, let's go get some lunch."
+                ]
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn latin_pages_translate_only_as_a_latin_language() {
+        assert!(wanted(Some(Lang::Es), "Hola"));
+        assert!(!wanted(Some(Lang::Ja), "Hola"));
+        assert!(wanted(Some(Lang::Ru), "Привет"));
+        assert!(!wanted(None, "Hello"));
+        assert_eq!(page_language("en", ["Hello"]), None); // English source = already target
+        assert_eq!(
+            page_language("auto", ["Привет", "Как дела"]),
+            Some(Lang::Ru)
+        );
     }
 
     #[test]
@@ -1289,22 +1439,22 @@ mod tests {
         // real one-letter Japanese blocks do not sink a Japanese page
         assert_eq!(
             auto(&["お", "お!?", "なにしてんの?", "よつばだよ"]),
-            Some(Script::Ja)
+            Some(Lang::Ja)
         );
         // a given language is never second-guessed
-        assert_eq!(page_language("ja", ["と?"]), Some(Script::Ja));
+        assert_eq!(page_language("ja", ["と?"]), Some(Lang::Ja));
     }
 
     #[test]
     fn given_language_skips_target_and_noise() {
-        let ja = Some(Script::Ja);
+        let ja = Some(Lang::Ja);
         assert!(wanted(ja, "よつば"));
         assert!(wanted(ja, "最終兵器登場!")); // kanji-only title on a ja page
         assert!(!wanted(ja, "ISBN 978"));
         assert!(!wanted(ja, "ッシャaebaッi")); // Latin label with stray kana
         assert!(!wanted(ja, "…"));
         assert!(!wanted(ja, ""));
-        assert!(!wanted(Some(Script::Zh), "よつば"));
+        assert!(!wanted(Some(Lang::Zh), "よつば"));
         assert!(!wanted(None, "よつば"));
     }
 
@@ -1339,6 +1489,6 @@ mod tests {
         // ch103_p011: bread packaging read as SFX -> Latin, not translated either way
         let page = page_language("auto", ["ッシャaebaッi"]);
         assert_eq!(page, None);
-        assert!(!wanted(page, "ッシャaebaッi") && !wanted(Some(Script::Ja), "ッシャaebaッi"));
+        assert!(!wanted(page, "ッシャaebaッi") && !wanted(Some(Lang::Ja), "ッシャaebaッi"));
     }
 }

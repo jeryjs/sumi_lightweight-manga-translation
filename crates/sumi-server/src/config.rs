@@ -123,7 +123,9 @@ impl Default for Settings {
             token: String::new(),
             device: "cuda".into(),
             server_name: crate::product(),
-            languages_source: vec!["ja".into(), "zh".into(), "ko".into(), "en".into()],
+            languages_source: ["ja", "zh", "ko", "es", "fr", "pt", "ru", "en"]
+                .map(String::from)
+                .to_vec(),
             languages_target: vec![
                 "en".into(),
                 "es".into(),

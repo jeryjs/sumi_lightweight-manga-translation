@@ -570,6 +570,7 @@ impl Engine {
             ocr_route,
             ocr_routed: Default::default(),
             ocr_loader: Some(ocr_loader),
+            ocr_failed: Default::default(),
             inpaint: Box::new(inp),
             translate,
             finish: Some(Finisher::new(
