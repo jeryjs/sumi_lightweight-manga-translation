@@ -35,7 +35,7 @@ impl Device {
 /// Where the runtime DLLs live and how sessions are built.
 #[derive(Debug, Clone)]
 pub struct RuntimeConfig {
-    /// onnxruntime.dll (GPU build).
+    /// ONNX Runtime library (GPU build): onnxruntime.dll / libonnxruntime.so(.N) / .dylib.
     pub ort_dylib: PathBuf,
     /// cuDNN 9 bin directory.
     pub cudnn_bin: Option<PathBuf>,
@@ -72,7 +72,7 @@ impl RuntimeConfig {
         }
         extra.sort();
         Self {
-            ort_dylib: root.join("runtime").join("ort").join("onnxruntime.dll"),
+            ort_dylib: sumi_runtime::runtime::ort_in(&root.join("runtime").join("ort")),
             cudnn_bin: Some(nv.join("cudnn").join("bin")).filter(|p| p.is_dir()),
             extra_dll_dirs: extra,
             cuda_bin: None,

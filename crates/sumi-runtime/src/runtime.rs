@@ -141,6 +141,51 @@ impl Stage {
     }
 }
 
+/// ONNX Runtime library file name on this platform.
+pub const ORT_LIB: &str = if cfg!(windows) {
+    "onnxruntime.dll"
+} else if cfg!(target_os = "macos") {
+    "libonnxruntime.dylib"
+} else {
+    "libonnxruntime.so"
+};
+
+/// Sumi executable file name on this platform.
+pub const SUMI_EXE: &str = if cfg!(windows) { "sumi.exe" } else { "sumi" };
+
+/// The user-facing hint when no ONNX Runtime library is found.
+pub fn ort_missing_hint() -> String {
+    format!("put {ORT_LIB} next to {SUMI_EXE} or in runtime/ort/")
+}
+
+/// The ONNX Runtime library in `dir`: the plain name, else (Linux/macOS) a versioned one such as
+/// libonnxruntime.so.1.32.0 as shipped in the release tarballs. Returns the plain name's path when
+/// nothing matches, so callers can report where they looked.
+pub fn ort_in(dir: &Path) -> PathBuf {
+    let plain = dir.join(ORT_LIB);
+    if plain.is_file() || cfg!(windows) {
+        return plain;
+    }
+    let stem = ORT_LIB.trim_end_matches(".so").trim_end_matches(".dylib");
+    let mut versioned: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                    n.strip_prefix(stem).is_some_and(|rest| {
+                        rest.starts_with(".so.")
+                            || (rest.starts_with('.') && rest.ends_with(".dylib"))
+                    })
+                })
+        })
+        .collect();
+    versioned.sort();
+    versioned.into_iter().next().unwrap_or(plain)
+}
+
 /// Path of the ONNX Runtime library that would be loaded, if any.
 pub fn ort_dll_path() -> Option<PathBuf> {
     find_ort_dll().ok()
@@ -158,11 +203,11 @@ fn find_ort_dll() -> Result<PathBuf> {
     }
     let root = project_root();
     let candidates = [
-        root.join("runtime").join("ort").join("onnxruntime.dll"),
-        // release layout: onnxruntime.dll next to the executable
+        ort_in(&root.join("runtime").join("ort")),
+        // release layout: the library next to the executable
         std::env::current_exe()
             .ok()
-            .and_then(|e| e.parent().map(|d| d.join("onnxruntime.dll")))
+            .and_then(|e| e.parent().map(ort_in))
             .unwrap_or_default(),
     ];
     for c in &candidates {
@@ -171,13 +216,35 @@ fn find_ort_dll() -> Result<PathBuf> {
         }
     }
     bail!(
-        "onnxruntime.dll not found (looked in {} and {}). Set paths.ort_dylib in sumi.toml.",
+        "{ORT_LIB} not found (looked in {} and {}). Set paths.ort_dylib in sumi.toml.",
         candidates[0].display(),
         candidates[1].display()
     )
 }
 
 static ENV: OnceLock<Environment> = OnceLock::new();
+
+#[cfg(test)]
+mod ort_lookup_tests {
+    use super::*;
+
+    #[test]
+    fn finds_plain_then_versioned_library() {
+        let d = std::env::temp_dir().join(format!("sumi-ortlookup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        assert_eq!(ort_in(&d), d.join(ORT_LIB));
+        if !cfg!(windows) {
+            let v = d.join(format!("{ORT_LIB}.1.32.0"));
+            std::fs::write(&v, b"x").unwrap();
+            assert_eq!(ort_in(&d), v);
+        }
+        std::fs::write(d.join(ORT_LIB), b"x").unwrap();
+        assert_eq!(ort_in(&d), d.join(ORT_LIB));
+        assert!(ort_missing_hint().contains(ORT_LIB) && ort_missing_hint().contains(SUMI_EXE));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
 
 /// Initialise ONNX Runtime once and return the shared environment.
 pub fn init_runtime() -> Result<&'static Environment> {

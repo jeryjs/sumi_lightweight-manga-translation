@@ -270,7 +270,10 @@ impl Models {
                 None => Line::from(vec![
                     Span::styled("runtime ", t::muted()),
                     Span::styled(
-                        "✕ ONNX Runtime not found: put onnxruntime.dll next to sumi.exe or in runtime/ort/",
+                        format!(
+                            "✕ ONNX Runtime not found: {}",
+                            sumi_runtime::runtime::ort_missing_hint()
+                        ),
                         t::accent(),
                     ),
                 ]),
@@ -285,7 +288,7 @@ impl Models {
                 )
             } else {
                 Span::styled(
-                    "○ CUDA/cuDNN not found: running on CPU (slow: ~16 s/page) · see README → GPU",
+                    "○ CUDA/cuDNN not found: running on CPU (slower) · see README → GPU",
                     Style::default().fg(t::warn()),
                 )
             };

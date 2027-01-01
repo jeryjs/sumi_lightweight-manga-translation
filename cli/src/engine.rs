@@ -321,7 +321,8 @@ impl EngineHost {
     pub fn load(opts: &PipelineOptions, pref: DevicePref) -> Result<Self> {
         anyhow::ensure!(
             sumi_runtime::runtime::ort_dll_path().is_some(),
-            "ONNX Runtime not found: put onnxruntime.dll next to sumi.exe (or in runtime/ort/)"
+            "ONNX Runtime not found: {}",
+            sumi_runtime::runtime::ort_missing_hint()
         );
         let cfg = engine_config(opts, pref)?;
         let t = Instant::now();

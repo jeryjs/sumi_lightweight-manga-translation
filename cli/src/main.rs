@@ -439,7 +439,8 @@ fn check_top_level(cli: &Cli) -> Result<()> {
 fn load(opts: &PipelineOptions, pref: DevicePref) -> Result<EngineHost> {
     anyhow::ensure!(
         sumi_runtime::runtime::ort_dll_path().is_some(),
-        "ONNX Runtime not found: put onnxruntime.dll next to sumi.exe (or in runtime/ort/)"
+        "ONNX Runtime not found: {}",
+        sumi_runtime::runtime::ort_missing_hint()
     );
     let miss = models::missing_required(opts);
     anyhow::ensure!(

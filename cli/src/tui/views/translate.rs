@@ -622,7 +622,7 @@ impl Translate {
             self.ui.hit(vr, A::Stage(usize::MAX));
             self.ui.tip(
                 A::Stage(usize::MAX),
-                "put onnxruntime.dll next to sumi.exe or in runtime/ort/",
+                sumi_runtime::runtime::ort_missing_hint(),
             );
         }
         fl.gap(u16::from(inner.height >= 16));
