@@ -250,8 +250,9 @@ struct PipelineArgs {
     backend: Option<String>,
 
     /// source language of the pages: auto (each page's majority script), ja (Japanese manga)
-    /// or zh (Chinese manhua) (default: `[translate].source` from sumi.toml, else auto)
-    #[arg(long, value_parser = ["auto", "ja", "zh"])]
+    /// zh (Chinese manhua) or ko (Korean manhwa) (default: `[translate].source` from sumi.toml,
+    /// else auto)
+    #[arg(long, value_parser = ["auto", "ja", "zh", "ko"])]
     lang: Option<String>,
 
     /// onnxruntime device: auto (CUDA where it helps), cuda, or cpu

@@ -19,6 +19,7 @@ use crate::layout::LayoutModel;
 use crate::lite::LiteDetector;
 use crate::ocr::Charspot;
 use crate::ocr_paddle::Paddle;
+use crate::ocr_ppocr::PpOcr;
 use crate::pipeline::{Block, Detect, Engine, Finisher, Inpaint, Letter, Ocr, Sfx, Translate};
 use crate::runtime::{Runtime, RuntimeConfig};
 use crate::tier::Tier;
@@ -71,6 +72,15 @@ impl Ocr for Charspot {
     }
 }
 
+impl Ocr for PpOcr {
+    fn read(&mut self, crop: &RgbImage) -> Result<String> {
+        PpOcr::read(self, crop)
+    }
+    fn device(&self) -> &'static str {
+        self.device.as_str()
+    }
+}
+
 impl Ocr for Paddle {
     fn read(&mut self, crop: &RgbImage) -> Result<String> {
         Paddle::read(self, crop)
@@ -84,20 +94,59 @@ impl Ocr for Paddle {
     }
 }
 
-/// OCR model family for a source language (D24). ko/en (Hayai) are not implemented yet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// OCR model family for a source language (D24/D49): ja charspot, zh PP-OCRv4, ko PP-OCRv5
+/// korean; anything else reads with charspot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OcrRoute {
     Charspot,
     Paddle,
+    Korean,
 }
 
 impl OcrRoute {
     pub fn for_lang(lang: &str) -> Self {
-        match lang {
+        match lang.split(['-', '_']).next().unwrap_or("") {
             "zh" => Self::Paddle,
+            "ko" => Self::Korean,
             _ => Self::Charspot,
         }
     }
+    /// The language whose model folder [`crate::models::ocr_dir`] gives for this route.
+    pub fn lang(self) -> &'static str {
+        match self {
+            Self::Charspot => "ja",
+            Self::Paddle => "zh",
+            Self::Korean => "ko",
+        }
+    }
+    /// Catalogue id of the route's model (charspot: the base model).
+    pub fn model_id(self) -> &'static str {
+        match self {
+            Self::Charspot => "ocr-charspot-base",
+            Self::Paddle => "zh-ocr",
+            Self::Korean => "ocr-ppocr-korean",
+        }
+    }
+}
+
+/// Load the OCR model of `route` from `dir`. The Paddle-family recognisers run on CPU (small;
+/// R2's zh text is the reference).
+fn load_ocr(
+    rt: &Runtime,
+    route: OcrRoute,
+    dir: &std::path::Path,
+    gpu: bool,
+    mem: usize,
+) -> Result<Box<dyn Ocr>> {
+    Ok(match route {
+        OcrRoute::Charspot => Box::new(Charspot::load(rt, dir, gpu, mem).context("loading OCR")?),
+        OcrRoute::Paddle => {
+            Box::new(Paddle::load(rt, dir, false, mem).context("loading Chinese OCR")?)
+        }
+        OcrRoute::Korean => Box::new(
+            PpOcr::load(rt, dir, route.model_id(), false, mem).context("loading Korean OCR")?,
+        ),
+    })
 }
 
 impl Inpaint for Inpainter {
@@ -453,16 +502,8 @@ impl Engine {
             fallbacks.push(("detect", why));
         }
         let lang = cfg.translate.as_ref().map_or("ja", |t| t.lang.as_str());
-        let ocr: Box<dyn Ocr> = match OcrRoute::for_lang(lang) {
-            OcrRoute::Charspot => Box::new(
-                Charspot::load(&rt, &cfg.ocr_dir, cfg.gpu, cfg.mem.ocr).context("loading OCR")?,
-            ),
-            // CPU like R2 (sumi-runtime auto put OCR on CPU): R2's zh text is the reference
-            OcrRoute::Paddle => Box::new(
-                Paddle::load(&rt, &cfg.ocr_dir, false, cfg.mem.ocr)
-                    .context("loading Chinese OCR")?,
-            ),
-        };
+        let ocr_route = OcrRoute::for_lang(lang);
+        let ocr = load_ocr(&rt, ocr_route, &cfg.ocr_dir, cfg.gpu, cfg.mem.ocr)?;
         let mut inp = Inpainter::load(
             &rt,
             &inp_path,
@@ -508,9 +549,18 @@ impl Engine {
             }
             None => None,
         };
+        let ocr_loader: crate::pipeline::OcrLoader = {
+            let (rt, models, gpu, mem) = (rt.clone(), cfg.models_dir.clone(), cfg.gpu, cfg.mem.ocr);
+            Box::new(move |r| {
+                load_ocr(&rt, r, &crate::models::ocr_dir(&models, r.lang()), gpu, mem)
+            })
+        };
         let mut engine = Engine {
             detect,
             ocr,
+            ocr_route,
+            ocr_routed: Default::default(),
+            ocr_loader: Some(ocr_loader),
             inpaint: Box::new(inp),
             translate,
             finish: Some(Finisher::new(

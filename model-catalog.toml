@@ -284,6 +284,28 @@ files = [
   { path = "PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx", bytes = 10857958, sha256 = "48fc40f24f6d2a207a2b1091d3437eb3cc3eb6b676dc3ef9c37384005483683b" },
 ]
 
+[[model]]
+id = "ocr-ppocr-korean"
+name = "PaddleOCR PP-OCRv5 mobile rec (korean)"
+stage = "ocr"
+dir = "ocr-ppocr-korean"
+description = "Korean OCR per line (blocks are split into lines first)."
+notes = "Routed per page for ko sources (Apache-2.0, monkt ONNX export of PaddlePaddle PP-OCRv5). CPU."
+size_mb = 13
+ram_mib = 0
+vram_mib = 0
+quality = 8
+speed = 9
+tags = ["ko", "cpu", "routed"]
+tiers = []
+min_tier = "lite-4g"
+lang = "ko"
+urls = ["https://huggingface.co/monkt/paddleocr-onnx/resolve/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65/languages/korean/"]
+files = [
+  { path = "rec.onnx", bytes = 13401252, sha256 = "322f140154c820fcb83c3d24cfe42c9ec70dd1a1834163306a7338136e4f1eaa" },
+  { path = "dict.txt", bytes = 47451, sha256 = "a88071c68c01707489baa79ebe0405b7beb5cca229f4fc94cc3ef992328802d7" },
+]
+
 # ---------------------------------------------------------------- inpaint
 
 [[model]]

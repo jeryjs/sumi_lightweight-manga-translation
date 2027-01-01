@@ -91,6 +91,23 @@ pub fn script(text: &str) -> Option<Script> {
     best([ja, zh, hangul, latin, other])
 }
 
+/// OCR noise that only looks Japanese: at most one kana/kanji, or more ASCII letters and digits
+/// than half its kana/kanji. Charspot reads Korean, Latin and Cyrillic lettering as stray kana
+/// mixed with letters and digits; real Japanese rarely mixes them (one-letter Japanese blocks like
+/// え are real, so callers judge a page by its majority, never one block).
+pub fn stray_kana(text: &str) -> bool {
+    let (mut cjk, mut ascii) = (0usize, 0usize);
+    for c in text.chars() {
+        let u = c as u32;
+        if is_kana(u) || is_han(u) {
+            cjk += 1;
+        } else if c.is_ascii_alphanumeric() {
+            ascii += 1;
+        }
+    }
+    cjk <= 1 || ascii * 2 > cjk
+}
+
 /// The page language: the script with the most blocks, ties ja > zh > ko > the rest; None when
 /// nothing voted.
 pub fn page_script(blocks: impl IntoIterator<Item = Script>) -> Option<Script> {
@@ -126,6 +143,26 @@ mod tests {
         assert_eq!(script("ISBN978-4-04-913597-8C9979¥700E"), Some(Latin));
         for s in ["", "…", "!", "♪", "¥", "1929979007003"] {
             assert_eq!(script(s), None, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn stray_kana_blocks() {
+        for s in [
+            "と?",
+            "ッ!!",
+            "2t,01ラテのI11スレoト7Hスコ01…",
+            "P王アス12ト!",
+        ] {
+            assert!(stray_kana(s), "{s:?}");
+        }
+        for s in [
+            "よつば",
+            "12色でいいか?",
+            "俺は多めを推すな15色か24色",
+            "0とう",
+        ] {
+            assert!(!stray_kana(s), "{s:?}");
         }
     }
 

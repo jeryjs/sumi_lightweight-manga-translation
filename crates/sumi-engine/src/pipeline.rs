@@ -16,7 +16,7 @@ use serde::Serialize;
 use sumi_koharu::koharu_layout_highres::{Kind as LKind, Layout};
 use sumi_letter::RgbImage as LImage;
 use sumi_letter::shape::Shape;
-use sumi_text::lang::{Script, page_script, script};
+use sumi_text::lang::{Script, page_script, script, stray_kana};
 
 use crate::inpaint::{Hole, cover_bubble_ink, holes};
 
@@ -364,10 +364,18 @@ pub trait Sfx {
     ) -> Result<()>;
 }
 
+/// Loads the OCR model of a route (D24/D49) when a page needs one the engine did not load.
+pub type OcrLoader = Box<dyn FnMut(crate::OcrRoute) -> Result<Box<dyn Ocr>>>;
+
 /// Loaded stages; owned by exactly one thread (the GPU queue worker).
 pub struct Engine {
     pub detect: Box<dyn Detect>,
     pub ocr: Box<dyn Ocr>,
+    /// route of `ocr` (the engine language's OCR)
+    pub ocr_route: crate::OcrRoute,
+    /// OCR models of other routes, loaded on first use for a page language the client gave
+    pub ocr_routed: HashMap<crate::OcrRoute, Box<dyn Ocr>>,
+    pub ocr_loader: Option<OcrLoader>,
     pub inpaint: Box<dyn Inpaint>,
     pub translate: Option<Box<dyn Translate + Send>>,
     /// CPU post phase; the queue moves it to its post thread
@@ -458,16 +466,29 @@ const TARGET: Script = Script::Latin;
 
 /// The page language: the given source language, or for "auto" the script with the most
 /// blocks among `sources` (target-script blocks do not vote; ties ja > zh > ko > the rest).
+/// An auto page voted Japanese whose Japanese blocks are mostly [`stray_kana`] (OCR noise on a
+/// Korean/Latin/Cyrillic page) has no language: nothing on it is translated (D49).
 pub fn page_language<'a>(lang: &str, sources: impl IntoIterator<Item = &'a str>) -> Option<Script> {
     if lang != "auto" {
         return Script::of_lang(lang);
     }
-    page_script(
-        sources
-            .into_iter()
-            .filter_map(script)
+    let texts: Vec<&str> = sources.into_iter().collect();
+    let page = page_script(
+        texts
+            .iter()
+            .filter_map(|t| script(t))
             .filter(|&s| s != TARGET),
-    )
+    );
+    if page == Some(Script::Ja) {
+        let ja: Vec<&&str> = texts
+            .iter()
+            .filter(|t| script(t) == Some(Script::Ja))
+            .collect();
+        if ja.iter().filter(|t| stray_kana(t)).count() * 2 > ja.len() {
+            return None;
+        }
+    }
+    page
 }
 
 /// A block is translated when its script is the page language. Han-only text (kanji titles,
@@ -723,6 +744,23 @@ pub struct Mid {
 }
 
 impl Engine {
+    /// The OCR for `route`: the loaded one, or another loaded once on first use.
+    fn ocr_for(&mut self, route: crate::OcrRoute) -> Result<&mut dyn Ocr> {
+        if route == self.ocr_route {
+            return Ok(self.ocr.as_mut());
+        }
+        if !self.ocr_routed.contains_key(&route) {
+            let load = self
+                .ocr_loader
+                .as_mut()
+                .ok_or_else(|| anyhow::anyhow!("no OCR model for {route:?}"))?;
+            let o = load(route)?;
+            tracing::info!(route = ?route, device = o.device(), "OCR loaded for the page language");
+            self.ocr_routed.insert(route, o);
+        }
+        Ok(self.ocr_routed.get_mut(&route).expect("inserted").as_mut())
+    }
+
     fn enter(&mut self, s: Stage, emit: &mut dyn FnMut(Event)) {
         self.stage = Some(s);
         emit(Event::Stage(s));
@@ -795,7 +833,13 @@ impl Engine {
         if opts.has(Stage::Ocr) {
             self.enter(Stage::Ocr, emit);
             let t = Instant::now();
-            let margin = self.ocr.margin();
+            // D24/D49: a given language reads with its own model; auto uses the engine's
+            let route = match opts.source_lang.as_str() {
+                "auto" => self.ocr_route,
+                l => crate::OcrRoute::for_lang(l),
+            };
+            let ocr = self.ocr_for(route)?;
+            let margin = ocr.margin();
             let (pw, ph) = (page.width() as usize, page.height() as usize);
             // a grouped bubble is read per part (one column/line each) and joined in reading
             // order; parts without letters or in the target script are OCR noise
@@ -809,7 +853,7 @@ impl Engine {
                 for &(_, bb) in &b.parts {
                     cancel.check()?;
                     let c = crop(page, grow(bb, margin, pw, ph));
-                    let t = self.ocr.read(&c)?.trim().to_string();
+                    let t = ocr.read(&c)?.trim().to_string();
                     if b.parts.len() == 1 || keep(&t) {
                         texts.push(t);
                     }
@@ -1217,6 +1261,38 @@ mod tests {
         assert_eq!(ja(&["안녕", "Привет"]), Some(Script::Ko)); // tie: ko > rest
         assert_eq!(ja(&["HELLO", "…"]), None); // the target script does not vote
         assert_eq!(page_language("ja", ["你好", "你好"]), Some(Script::Ja)); // given wins
+    }
+
+    #[test]
+    fn stray_kana_pages_are_skipped() {
+        let auto = |v: &[&str]| page_language("auto", v.iter().copied());
+        // LS1 es_ep38_P03 / ru_ep32_P04: one stray kana block on a Latin/Cyrillic page
+        let es = [
+            "と?",
+            "iDibs!",
+            "No,iami!iami!",
+            "Hemosestadomesesbuscandote.",
+        ];
+        assert_eq!(auto(&es), None);
+        assert_eq!(
+            auto(&["", "MOPKOBMK!!", "ッ!!", "NoTOMyyTO9HeBbIrA9"]),
+            None
+        );
+        // LS1 ko_ep03_P05: charspot garbage on a Korean page
+        assert_eq!(
+            auto(&[
+                "2t,01ラテのI11スレoト7Hスコ01…",
+                "スイチUre2!そalイ1urE7トは1そ15そnルト1…"
+            ]),
+            None
+        );
+        // real one-letter Japanese blocks do not sink a Japanese page
+        assert_eq!(
+            auto(&["お", "お!?", "なにしてんの?", "よつばだよ"]),
+            Some(Script::Ja)
+        );
+        // a given language is never second-guessed
+        assert_eq!(page_language("ja", ["と?"]), Some(Script::Ja));
     }
 
     #[test]

@@ -24,6 +24,7 @@ pub fn ocr_dir(models: &Path, lang: &str) -> PathBuf {
     let installed = |id: &str| cat.get(id).is_some_and(|m| m.installed(models));
     match OcrRoute::for_lang(lang) {
         OcrRoute::Paddle => path("zh-ocr"),
+        OcrRoute::Korean => path("ocr-ppocr-korean"),
         OcrRoute::Charspot
             if !installed("ocr-charspot-base") && installed("ocr-charspot-small") =>
         {
@@ -42,6 +43,7 @@ mod tests {
         let m = std::env::temp_dir().join(format!("sumi-ocrdir-{}", std::process::id()));
         assert!(ocr_dir(&m, "zh").ends_with("ocr-paddle-zh"));
         assert!(ocr_dir(&m, "ja").ends_with("ocr-charspot-base"));
+        assert!(ocr_dir(&m, "ko").ends_with("ocr-ppocr-korean"));
         assert!(dir(&m, "layout-h792").ends_with("layout-h792"));
         assert!(dir(&m, "detect-ogkalu").ends_with("detector"));
     }

@@ -18,7 +18,7 @@
 //!
 //! [translate]
 //! backend = "local"            # local (Fume ONNX) | openai (OpenAI-compatible endpoint)
-//! source = "auto"             # auto (page majority script) | ja (manga) | zh (manhua)
+//! source = "auto"             # auto (page majority script) | ja (manga) | zh (manhua) | ko (manhwa)
 //! base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
 //! api_key = ""
 //! model = "gemini-3.5-flash-lite"
@@ -204,7 +204,7 @@ impl Default for Runtime {
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Translate {
-    /// source language of the pages: auto | ja (manga) | zh (manhua)  (--lang overrides)
+    /// source language of the pages: auto | ja (manga) | zh (manhua) | ko (manhwa)  (--lang overrides)
     pub source: String,
     /// page language -> "local" or a profile name
     pub route: Route,
@@ -389,9 +389,9 @@ impl Config {
                 cfg.models.preset
             );
         }
-        if !matches!(cfg.translate.source.as_str(), "auto" | "ja" | "zh") {
+        if !matches!(cfg.translate.source.as_str(), "auto" | "ja" | "zh" | "ko") {
             bail!(
-                "translate.source must be \"auto\", \"ja\" or \"zh\" (got {:?})",
+                "translate.source must be \"auto\", \"ja\", \"zh\" or \"ko\" (got {:?})",
                 cfg.translate.source
             );
         }

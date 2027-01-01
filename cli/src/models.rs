@@ -188,6 +188,13 @@ fn need_for(
             Need::Optional,
             "used when ocr-charspot-base is missing".into(),
         ),
+        None if m.has_tag("routed") => (
+            Need::Optional,
+            format!(
+                "OCR for pages in {}",
+                m.lang.as_deref().unwrap_or("its language")
+            ),
+        ),
         None if !m.wired() => (
             Need::Unused,
             "catalogued alternate, not supported yet".into(),
