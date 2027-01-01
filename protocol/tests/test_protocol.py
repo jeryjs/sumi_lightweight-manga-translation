@@ -593,6 +593,89 @@ class CancelPromote(unittest.TestCase):
                 th.join(5)
 
 
+class _Chat(BaseHTTPRequestHandler):
+    """Recording OpenAI-compatible endpoint: answers every block id, after `delay` seconds."""
+    calls: list = []
+    delay = 0.0
+
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        user = next((m["content"] for m in body.get("messages", []) if m.get("role") == "user"), "")
+        if isinstance(user, list):
+            user = next((p.get("text", "") for p in user if p.get("type") == "text"), "")
+        try:
+            u = json.loads(user)
+        except ValueError:
+            u = {}
+        _Chat.calls.append(u)
+        time.sleep(_Chat.delay)
+        ids = list((u.get("blocks") or {}).keys())
+        out = json.dumps({"choices": [{"message": {"content": json.dumps({i: "x" for i in ids})},
+                                       "finish_reason": "stop"}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+
+class ConcurrentContext(unittest.TestCase):
+    """CD: page B queued behind a running page A; B's job_state.context_used must describe the context
+    its prompt actually got (chosen at translate time), never a later recompute."""
+
+    def test_context_used_matches_prompt(self):
+        import os
+        if not os.environ.get("SUMI_PROTOCOL_TARGET"):
+            self.skipTest("real server only (the prompt is observed at the chat endpoint)")
+        chat = ThreadingHTTPServer(("127.0.0.1", 0), _Chat)
+        threading.Thread(target=chat.serve_forever, daemon=True).start()
+        _Chat.calls, _Chat.delay = [], 1.0
+        cfg = ("[translate.route]\ndefault = \"mock\"\n\n[translate.profiles.mock]\npreset = \"custom\"\n"
+               f"base_url = \"http://127.0.0.1:{chat.server_address[1]}/v1\"\nmodel = \"m\"\n")
+        try:
+            with MockProc(config=cfg) as m:
+                series, key = sha(b"conc-s"), sha(b"conc-k")
+                opts = {"stages": ["detect", "ocr", "translate"]}
+                pos = lambda p: {"series": series, "chapter": 103.0, "chapter_key": key, "page": p}
+                a = m.upload(real_page(0, "conc-A"))
+                b = m.upload(real_page(1, "conc-B"))
+                _, ja, _ = m.json("POST", "/jobs", {"image": {"sha256": a}, "options": opts,
+                                                    "context": {"position": pos(0), "depth": 0}})
+                self.assertTrue(wait_until(lambda: m.json("GET", f"/jobs/{ja['id']}")[1]["state"] != "queued",
+                                           timeout=60))
+                _, jb, _ = m.json("POST", "/jobs", {"image": {"sha256": b}, "options": opts,
+                                                    "context": {"position": pos(1), "depth": 2}})
+                sa = sb = None
+                for _ in range(12):
+                    sa = sa if sa and sa["state"] == "done" else m.json("GET", f"/jobs/{ja['id']}?wait=30")[1]
+                    sb = m.json("GET", f"/jobs/{jb['id']}?wait=30")[1]
+                    if sa["state"] == "done" and sb["state"] == "done":
+                        break
+                self.assertEqual((sa["state"], sb["state"]), ("done", "done"), (sa, sb))
+                with_ctx = [c["context"] for c in _Chat.calls if c.get("context")]
+                # page A (depth 0) = the largest prompt without context (SFX calls are smaller)
+                a_calls = [c for c in _Chat.calls if c.get("blocks") and not c.get("context")]
+                a_src = list(max(a_calls, key=lambda c: len(c["blocks"]))["blocks"].values()) if a_calls else []
+                used = sb.get("context_used")
+                self.assertIsNotNone(used, sb)
+                if used:
+                    self.assertEqual(used, [{"chapter": 103.0, "page": 0, "kind": "source"}])
+                    self.assertTrue(with_ctx, "context_used names page 0 but no prompt carried context")
+                    # the context is page A's dialogue source (it may also carry script-less lines A's
+                    # own prompt skipped); never empty, never another page's text
+                    self.assertTrue(a_src and all(set(a_src) <= set(c) for c in with_ctx), (with_ctx, a_src))
+                else:
+                    self.assertEqual(with_ctx, [], "a prompt carried context that context_used does not report")
+                print(f"\n  concurrent: B context_used={used} prompts_with_context={len(with_ctx)}",
+                      file=sys.stderr)
+        finally:
+            chat.shutdown()
+            chat.server_close()
+
+
 if __name__ == "__main__":
     import os
     import sys

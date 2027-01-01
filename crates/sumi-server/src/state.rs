@@ -124,7 +124,8 @@ fn stage_from_str(s: &str) -> Option<Stage> {
     }
 }
 
-fn to_engine_options(opts: &CanonicalOptions, prev_source: Vec<String>) -> EngineOptions {
+/// Engine options of a job; cross-page context is supplied at translate time (`submit_one`).
+fn to_engine_options(opts: &CanonicalOptions) -> EngineOptions {
     EngineOptions {
         stages: opts
             .stages
@@ -133,9 +134,10 @@ fn to_engine_options(opts: &CanonicalOptions, prev_source: Vec<String>) -> Engin
             .collect(),
         source_lang: opts.source_lang.clone(),
         uppercase: true,
-        previous_source: prev_source,
+        previous_source: Vec::new(),
         instructions: opts.instructions.clone(),
         vision: opts.vision,
+        context: None,
     }
 }
 
@@ -373,7 +375,25 @@ fn submit_one(st: &Arc<State>, queue: &GpuQueue, req: SubmitReq) {
         id = %req.job_id.get(..12).unwrap_or(&req.job_id),
         rid = %rid
     );
-    match span.in_scope(|| queue.submit_ordered(image, req.page_opts, stream, order)) {
+    // context is chosen when translate starts, and context_used records exactly what was given
+    // (one snapshot under the state lock; CD found a later recompute could disagree)
+    let mut page_opts = req.page_opts;
+    let (weak, jid, tok) = (Arc::downgrade(st), req.job_id.clone(), req.token);
+    page_opts.context = Some(sumi_engine::ContextSource(Arc::new(move || {
+        let Some(st) = weak.upgrade() else {
+            return Vec::new();
+        };
+        let mut db = st.db.lock().expect("state lock");
+        let pages = context_pages(&db, &jid, &st);
+        if let Some(j) = db.jobs.get_mut(&jid)
+            && j.run_token == tok
+            && !terminal(j.state)
+        {
+            j.context_used = Some(used_of(&pages));
+        }
+        pages.into_iter().flat_map(|p| p.3).collect()
+    })));
+    match span.in_scope(|| queue.submit_ordered(image, page_opts, stream, order)) {
         Ok((engine_id, rx)) => {
             if let Some(h) = &st.hold {
                 h.register(engine_id, run_key(&req.job_id, req.token));
@@ -909,14 +929,6 @@ fn context_pages(db: &Db, job_id: &str, st: &State) -> Vec<(f64, u64, &'static s
     out
 }
 
-fn previous_lines_for(db: &Db, job_id: &str, st: &State) -> Vec<String> {
-    let mut lines = Vec::new();
-    for (_, _, _, ls) in context_pages(db, job_id, st) {
-        lines.extend(ls);
-    }
-    lines
-}
-
 /// Compact `context_used` for the console request line: nearest previous page first.
 fn context_used_text(cu: &Option<Vec<ContextUsed>>) -> Option<String> {
     cu.as_ref().map(|v| {
@@ -927,13 +939,14 @@ fn context_used_text(cu: &Option<Vec<ContextUsed>>) -> Option<String> {
     })
 }
 
-fn context_used_for(db: &Db, job_id: &str, st: &State) -> Vec<ContextUsed> {
-    context_pages(db, job_id, st)
-        .into_iter()
-        .rev() // protocol order: nearest previous page first (like the mock)
+/// `context_used` of the pages a prompt got (protocol order: nearest previous page first).
+fn used_of(pages: &[(f64, u64, &'static str, Vec<String>)]) -> Vec<ContextUsed> {
+    pages
+        .iter()
+        .rev()
         .map(|(chapter, page, kind, _)| ContextUsed {
-            chapter,
-            page,
+            chapter: *chapter,
+            page: *page,
             kind,
         })
         .collect()
@@ -1036,15 +1049,10 @@ fn post_job(
         pin_blob(st, &mut j, image_sha);
         hold_priority(&mut j, stream, st);
         let token = j.run_token;
-        let page_opts = to_engine_options(opts, Vec::new());
+        let page_opts = to_engine_options(opts);
         db.jobs.insert(id.to_string(), j);
         db.pending.push(id.to_string());
         requeue(db);
-        let prev = previous_lines_for(db, id, st);
-        let page_opts = EngineOptions {
-            previous_source: prev,
-            ..page_opts
-        };
         *submit = Some(SubmitReq {
             job_id: id.to_string(),
             token,
@@ -1143,8 +1151,7 @@ fn start_rerun(
     }
     unpin_all(st, old_pins);
     let opts = db.jobs[id].opts.clone();
-    let prev = previous_lines_for(db, id, st);
-    let page_opts = to_engine_options(&opts, prev);
+    let page_opts = to_engine_options(&opts);
     *submit = Some(SubmitReq {
         job_id: id.to_string(),
         token,
@@ -1503,8 +1510,7 @@ pub(crate) fn complete_fetch(
             db.aliases.insert(url_id.to_string(), real.clone());
             db.pending.push(real.clone());
             requeue(&mut db);
-            let prev = previous_lines_for(&db, &real, st);
-            let page_opts = to_engine_options(&opts, prev);
+            let page_opts = to_engine_options(&opts);
             submit = Some(SubmitReq {
                 job_id: real.clone(),
                 token: token_new,
@@ -1769,13 +1775,6 @@ fn bridge(st: Arc<State>, id: String, token: u64, rx: std::sync::mpsc::Receiver<
                         st.notify();
                         continue;
                     }
-                    if valid && s == Stage::Translate {
-                        // context is chosen when translate starts (P1g wait_ms = 0: no waiting)
-                        let cu = context_used_for(&db, &id, &st);
-                        if let Some(j) = db.jobs.get_mut(&id) {
-                            j.context_used = Some(cu);
-                        }
-                    }
                 }
                 if valid {
                     st.notify();
@@ -1788,7 +1787,6 @@ fn bridge(st: Arc<State>, id: String, token: u64, rx: std::sync::mpsc::Receiver<
                     Err(_) => continue,
                 };
                 let mut valid = false;
-                let mut need_ctx = false;
                 {
                     let mut db = st.db.lock().expect("state lock");
                     if let Some(j) = db.jobs.get_mut(&id)
@@ -1807,26 +1805,12 @@ fn bridge(st: Arc<State>, id: String, token: u64, rx: std::sync::mpsc::Receiver<
                         }
                         if blocks_seen >= 3 && has_ocr && has_tr && !j.translate_done {
                             j.translate_done = true;
-                            need_ctx = true;
                         }
                         emit(j, "blocks", json!({"blocks": vals}));
                     }
                 }
                 if !valid {
                     continue;
-                }
-                if need_ctx {
-                    let cu = {
-                        let db = st.db.lock().expect("state lock");
-                        context_used_for(&db, &id, &st)
-                    };
-                    let mut db = st.db.lock().expect("state lock");
-                    if let Some(j) = db.jobs.get_mut(&id)
-                        && j.run_token == token
-                        && !terminal(j.state)
-                    {
-                        j.context_used = Some(cu);
-                    }
                 }
                 st.notify();
             }
@@ -1923,23 +1907,11 @@ fn bridge(st: Arc<State>, id: String, token: u64, rx: std::sync::mpsc::Receiver<
                 let mut valid = false;
                 {
                     let mut db = st.db.lock().expect("state lock");
-                    // fallback: a translate job that never reported the stage still gets context_used
-                    let ctx_fallback = db
-                        .jobs
-                        .get(&id)
-                        .filter(|j| {
-                            j.context_used.is_none()
-                                && j.opts.stages.iter().any(|x| x == "translate")
-                        })
-                        .map(|_| context_used_for(&db, &id, &st));
                     if let Some(j) = db.jobs.get_mut(&id)
                         && j.run_token == token
                         && !terminal(j.state)
                     {
                         valid = true;
-                        if ctx_fallback.is_some() {
-                            j.context_used = ctx_fallback;
-                        }
                         j.state = "done";
                         j.timings_ms = pr
                             .timings_ms

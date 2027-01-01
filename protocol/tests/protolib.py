@@ -88,7 +88,7 @@ def target_flags(flags) -> list:
 class MockProc:
     """Start mock_server.py (or the real server, see target()) on an ephemeral port; stop on exit."""
 
-    def __init__(self, *flags: str, token: str = "t", hold: str | None = None):
+    def __init__(self, *flags: str, token: str = "t", hold: str | None = None, config: str = ""):
         """`hold`: real server only – the first job reaching that stage holds the GPU until it is
         restarted/cancelled (--test-hooks --hold-stage), so "still running" is a fact, not a race.
         The mock paces with --delay instead."""
@@ -103,7 +103,8 @@ class MockProc:
                 # a defined setup: the developer's sumi.toml (model picks, [serve]) must not
                 # change results, so sumi gets an empty config of its own
                 cfg = os.path.join(self.tmp, "sumi.toml")
-                open(cfg, "w").close()
+                with open(cfg, "w", encoding="utf-8") as f:
+                    f.write(config)
                 extra = ["--config", cfg, *extra]
             args = [exe, *extra, "--port", "0", "--token", token, "--quiet", "--data-dir", self.tmp,
                     *target_flags(flags)]

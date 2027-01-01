@@ -17,8 +17,8 @@ pub mod sysmem;
 pub mod tier;
 
 pub use pipeline::{
-    Block, BlockKind, Cancel, Cancelled, Engine, Event, Finisher, Layer, Mid, PageOptions,
-    PageResult, Patch, Prepared, Stage,
+    Block, BlockKind, Cancel, Cancelled, ContextSource, Engine, Event, Finisher, Layer, Mid,
+    PageOptions, PageResult, Patch, Prepared, Stage,
 };
 pub use queue::{Busy, CancelOutcome, Finish, GpuQueue};
 pub use stages::{EngineConfig, MemCaps, OcrRoute, TranslateConfig};

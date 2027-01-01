@@ -194,6 +194,19 @@ pub struct PageOptions {
     pub instructions: String,
     /// send the current page image to a translator that accepts images (D44)
     pub vision: bool,
+    /// asked for the context lines when translate starts; replaces `previous_source` (the server
+    /// picks cross-page context at translate time and records what it gave, PROTOCOL.md)
+    pub context: Option<ContextSource>,
+}
+
+/// Supplies the previous pages' source lines at translate start.
+#[derive(Clone)]
+pub struct ContextSource(pub std::sync::Arc<dyn Fn() -> Vec<String> + Send + Sync>);
+
+impl std::fmt::Debug for ContextSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ContextSource")
+    }
 }
 
 impl Default for PageOptions {
@@ -205,6 +218,7 @@ impl Default for PageOptions {
             previous_source: Vec::new(),
             instructions: String::new(),
             vision: false,
+            context: None,
         }
     }
 }
@@ -811,11 +825,15 @@ impl Engine {
             if do_inp {
                 self.enter(Stage::Inpaint, emit);
             }
+            let previous_now = match &opts.context {
+                Some(c) => (c.0)(),
+                None => opts.previous_source.clone(),
+            };
             let tr = self.translate.as_deref_mut().expect("checked");
             let inp = &mut self.inpaint;
             let (lines, previous, dl, sl, si) = (
                 &source_lines,
-                &opts.previous_source,
+                &previous_now,
                 &dialogue,
                 &sfx_lines,
                 &sfx_idx,

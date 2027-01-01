@@ -258,6 +258,7 @@ pub fn page_options(opts: &PipelineOptions, previous_source: Vec<String>) -> Pag
         previous_source,
         instructions: opts.instructions.clone(),
         vision: opts.vision,
+        context: None,
     }
 }
 
