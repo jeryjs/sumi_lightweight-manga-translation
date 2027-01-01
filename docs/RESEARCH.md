@@ -343,3 +343,7 @@ Follow-ups: lock OCR policy (charspot-base default vs Hayai dialogue), drop font
   https://play.google.com/store/apps/details?id=com.mangasumi.app ,
   https://apps.apple.com/us/app/sumi-ai-manga-translator/id6774242495
 - Quality vs ours: not measured. Possible B1 comparison on a few free pages.
+
+## Sumi and a local LLM on one GPU (T5, 2027-01-01)
+- When Sumi's stages and llama-swap share one GPU, LLM replies get 2-7x slower (Gemma4-12B p90 2.58 s with Sumi on
+  CPU vs 9.28 s with Sumi on CUDA). Consider suggesting stages-on-CPU for shared setups. Details: .references/reports/t5.md.
