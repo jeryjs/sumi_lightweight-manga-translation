@@ -343,3 +343,4 @@
   Auto-translate switch -> multi-select like 'Sources to translate' with 'While reading' / 'After download', both on by
   default, none = off, no pref migration (unshipped); AutoTranslatePolicy honours each mode)
   when I1b frees its slot; Y1 mobile-8g speed on the M52 (Yakuyomi ideas) after E9 (same engine code).
+- I1b done (Tachi d26917d627): translate_circle / translate_circle_outline for translated/failed chapters; reader toggle stays stock Translate; no status mark. Spec .research/i1/final-24dp.md. T6 can start.

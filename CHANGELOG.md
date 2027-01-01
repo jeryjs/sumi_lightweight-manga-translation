@@ -121,6 +121,7 @@ A rewrite: sumi now runs on its own engine built around Koharu's models, and add
 - Fixed: when two pages were requested at once, a job could report a context page the translator never received.
 - Tachi: "Only on Wi-Fi" background translation now works on metered Wi-Fi (phone hotspots) and with a VPN running.
 - Tachi: deleting a chapter while it is being translated no longer leaves a partial translation folder behind.
+- Tachi: the chapter list has its own icons for translated chapters and failed translations.
 - A one-time hint when Sumi's stages on CUDA share the GPU with a local LLM endpoint (serve, TUI, `doctor --json`
   `shared_gpu_hint`), since that slows the LLM 2-7x.
 - TUI translator Test shows the full effective reasoning line.
