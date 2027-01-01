@@ -377,3 +377,6 @@
 ## Status 2027-01-01 (E9)
 - Done: E9 (a9ccc56 threads, a7ab34d lettering, 80cd2ea CUDA fallback warning, d55bb23 cancel mid-call). Orchestrator gates on d55bb23 incl. real protocol 39/39. The ~4 s 0.6.1 CPU baseline was GPU-assisted (real CPU 13.2 s).
 - U8 started; then M2, L1, B1 build, Y1.
+- E9 follow-ups (from the full report): OCR/translate medians rose 383->536 / 358->636 ms with 16-thread heavy pools
+  (likely idle spinning; try with_intra_op_spinning(false)); 16-thread cap measured on 24 cores only.
+  Corpus gate script .research/u6check/cmp.py ignores its arguments: use .research/e9/cmp.py (move to scripts/ later).
