@@ -472,3 +472,16 @@ and reader/settings strings say "translation". Code markers stay `// Sumi -->`.
 - Known capability: unchanged (lowest listed level; mandatory models untouched). reasoning = "provider" sends nothing.
 - Safety net: an empty reply with finish_reason=length counts as a failed step; at "omitted", retry once with more
   max_tokens and log a warning. Reason: C2 found Gemma4 (llama-swap lists no efforts) spent every token on hidden reasoning.
+
+## D49 Language sprint decisions (owner, 2027-01-01; research: .references/reports/ls1.md)
+1. OCR by language: PP-OCRv5 rec latin / eslav / korean (Apache-2.0) in the catalogue, with line split; routed like
+   ja->charspot, zh->Paddle.
+2. D39 amended: the page vote uses the script reported by the routed OCR, not charspot guesses. Latin-only pages count
+   as "already target" only when a language check on the text says so. A client-given language always wins.
+3. Reading order: LTR for es/fr/pt/ru/ko; ja stays RTL and the ja corpus must stay identical.
+4. Prompt names the real source and target; target_lang is implemented or /v1/info stops advertising what is unsupported.
+   Local translator Gemma4 or Hy-MT2-7B; offline fallback NLLB-600M int8.
+5. Fonts for non-English targets deferred until such a target ships.
+6. First commit stops the live ko bug: ko routes to the new OCR; pages whose "ja" text is mostly stray single kana are
+   skipped, not translated.
+- Order after E9: language run (L1), then B1 build, then Y1.
