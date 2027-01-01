@@ -319,3 +319,11 @@
 - Owner-verified 2027-01-01: physical QR scan (fills both fields) and 'refused' wording. a11y actions dropped from testing (owner). 'Translate page' wording: T5 checks it.
 - Follow-ups: long-poll fallback when SSE read times out on slow CPU servers; Compose UI tests for pairing fill and
   a11y actions; `instr=yes`/`vision=yes` in the serve console opts line.
+
+## Status 2027-01-01 (T5)
+- Done: T5 (no code). Gemma steady state p50 1.39 s / p90 2.58 s (Sumi stages on CPU), 2.69 / 9.28 s (stages on CUDA,
+  GPU contention); 0 empty replies, effective reasoning none; R1's 36 s call was GPU contention in prompt processing.
+- Webtoon jank closed (owner: smooth; no missed-vsync regression measured). D41 pager: no degradation
+  (janky 2.4-5% translation on vs 4.4-9.9% off); worker priority and prefetch pacing fine. 'Translate page' wording ok.
+- Open small: logcat 'buildLayer on TranslationMarkView' warning; TUI Test effective-reasoning line truncated;
+  GPU contention when Sumi stages and a local LLM share the GPU (consider stages-on-CPU hint for shared setups).
