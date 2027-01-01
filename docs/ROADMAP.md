@@ -295,7 +295,11 @@
 ## Status 2027-01-01
 - Done: CD (8fabf0f), C1 (700a13d, Tachi 3ea277e92a), P11 (cad5fb5, 2250e2c, Tachi 50b0a3c668), AG2 agent P0 (a551d96).
   Orchestrator gates on a551d96: fmt, clippy, test, build --locked, check-deps, protocol mock 37/37 + real 37/37.
-- Open: M52 device check of C1 + P11 and a physical QR scan (owner); C2 page-image A/B running.
+- Open: M52 device check of C1 + P11 and a physical QR scan (owner). C2 A/B done (D48): label stays.
+- BUG (C2): with C1's default shape Gemma4-12B-MTP gets no reasoning_effort (llama-swap omits reasoning_efforts for it),
+  so hidden reasoning eats max_tokens: empty content, finish_reason=length, 13-19 s per call. Fix in C1's capability
+  handling (treat an empty reply with finish_reason=length as a reasoning signal and step down to reasoning_effort=none,
+  persisted per profile).
 - Open follow-ups: context_used can name a page the prompt never got when two jobs race (CD; record at translate time
   + concurrency test); keyring set-secret round trip and a real non-dry-run download unverified (AG2); switch
   SUMI_GUIDE_URL to the github.io page when it exists.

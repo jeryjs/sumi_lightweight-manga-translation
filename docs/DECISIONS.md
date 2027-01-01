@@ -459,3 +459,9 @@ and reader/settings strings say "translation". Code markers stay `// Sumi -->`.
 ## D47 Context depth default in Tachi (owner, 2026-12-31)
 - The phone sends depth 1 by default. The setting is Advanced-only, with a note that higher values can confuse weaker
   models. Revisit if CD's measurements show a better default.
+
+## D48 C2 A/B result: page image stays "not recommended" (2027-01-01; .references/reports/c2.md)
+- Pre-registered gate failed on both translators. Gemma4-12B-MTP: judge net 42.2%, targeted -2 lines. gemini flash-lite:
+  judge net 48.4% (52.6% over all 41 inputs), targeted +4 but a names/terms regression. Latency +0.44 s / +0.95 s.
+- Exception worth knowing: on pages with OCR errors, flash-lite recovered the right text from the image (judge net
+  68.8%, 4 fixes / 0 regressions). No gain on clean OCR. Keep the option, off by default, labelled not recommended.
