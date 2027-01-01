@@ -115,6 +115,8 @@ A rewrite: sumi now runs on its own engine built around Koharu's models, and add
   `config get/set/unset/validate/paths/set-secret`, one exit-code table, JSON error objects; `sumi tui`/`config` exit
   instead of hanging without a terminal; `sumi help serve` shows the real flags.
 - Fixed: `doctor` and `download-models` ignored the `[models] preset` and always picked the automatic tier.
+- Batch `sumi --json` now exits 3 when some pages failed (it exited 0 before); top-level `--json`/`--tier` given to a
+  command that can't use them is an error instead of being silently ignored.
 - Translators whose reasoning support is unknown now get reasoning turned off first ("none"), stepping down only if the
   endpoint refuses it; the working level is remembered per profile. Fixes empty replies from local reasoning models
   such as Gemma 4 behind llama-swap.

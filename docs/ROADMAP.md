@@ -386,3 +386,6 @@
 - From full reports (P11/C2): old context-depth "server" value shows as an extra list entry on existing installs;
   pairing address picker is name-based (renamed VPN / bridged vEthernet); guide link hits main README until merge;
   TUI QR needs revealed token + QR+64 columns (U8). C2: options.vision never run end to end via sumi serve.
+- From full report (AG2): add .gitattributes (eol=lf for *.rs etc.) to stop CRLF churn; opt-in keyring test
+  (SUMI_TEST_KEYRING=1) for set-secret; real non-dry-run download + exit-3 path still unrun.
+- Review note (2027-01-01): full reports of CD, C2, P11, AG2, R1, T4, T5, S5, E9 read after acceptance; follow-ups above.
