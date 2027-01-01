@@ -373,3 +373,7 @@
   must reach the Logs tab (D40). Find every path that bypasses the tracing/sumi-log pipeline.
 - Requests/server view shows only the pairing PNG path, no QR: render the half-block QR there as `sumi serve` does
   (P11 claimed it; not visually verified in the TUI). Screenshots at 80x24 and 150x42, looked at.
+
+## Status 2027-01-01 (E9)
+- Done: E9 (a9ccc56 threads, a7ab34d lettering, 80cd2ea CUDA fallback warning, d55bb23 cancel mid-call). Orchestrator gates on d55bb23 incl. real protocol 39/39. The ~4 s 0.6.1 CPU baseline was GPU-assisted (real CPU 13.2 s).
+- U8 started; then M2, L1, B1 build, Y1.

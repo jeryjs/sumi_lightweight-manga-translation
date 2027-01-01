@@ -122,6 +122,10 @@ A rewrite: sumi now runs on its own engine built around Koharu's models, and add
 - Tachi: "Only on Wi-Fi" background translation now works on metered Wi-Fi (phone hotspots) and with a VPN running.
 - Tachi: deleting a chapter while it is being translated no longer leaves a partial translation folder behind.
 - Tachi: the chapter list has its own icons for translated chapters and failed translations.
+- Faster CPU-only runs: heavy models use up to 16 threads (cpu-16g 12.4 -> 9.8 s/page, same output).
+- Long translated lines wrap at dashes and ellipses and hyphenate before the font shrinks, so they stay readable.
+- A warning (log, TUI, `doctor --json` cuda_fallback) when a stage silently falls back from CUDA to CPU.
+- Cancelling a job now stops the running model call at once (about 30 ms instead of several seconds).
 - A one-time hint when Sumi's stages on CUDA share the GPU with a local LLM endpoint (serve, TUI, `doctor --json`
   `shared_gpu_hint`), since that slows the LLM 2-7x.
 - TUI translator Test shows the full effective reasoning line.
