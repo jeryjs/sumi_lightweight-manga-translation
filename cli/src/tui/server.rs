@@ -33,6 +33,8 @@ pub struct Running {
     pub handle: ServerHandle,
     pub pairing: sumi_server::pairing::Pairing,
     pub show_token: bool,
+    /// the shared-GPU hint (stages on CUDA + a local LLM endpoint), if it applies
+    pub hint: Option<String>,
 }
 
 /// What the shell does with the Requests tab after a message.
@@ -85,16 +87,22 @@ pub fn start(args: Vec<String>, waker: Waker) -> ServerUi {
                 let p = sumi_server::launch::prepare(args, &host)?
                     .ok_or_else(|| anyhow::anyhow!("--help is not a server option here"))?;
                 let show_token = p.console.show_token;
+                let local_llm = p.console.local_llm.clone();
                 let handle = sumi_server::launch::start(p)?;
                 let pairing = sumi_server::pairing::Pairing::new(
                     handle.bind,
                     &handle.token,
                     &handle.state.settings.data_dir,
                 );
+                let cuda = sumi_server::colocated::on_cuda(
+                    handle.state.devices.iter().map(|(_, d)| d.as_str()),
+                );
+                let hint = sumi_server::colocated::message(cuda, &local_llm);
                 Ok(Running {
                     handle,
                     pairing,
                     show_token,
+                    hint,
                 })
             })();
             match r {
@@ -148,6 +156,7 @@ pub fn on_started(ui: &mut ServerUi, r: Box<Running>) {
         handle: h,
         pairing,
         show_token,
+        hint: _,
     } = *r;
     ui.url = h.url.clone();
     ui.token = h.token.clone();

@@ -43,6 +43,8 @@ pub struct Options {
     pub token_file: Option<PathBuf>,
     /// false (`--token-hidden` / `[serve] show_token = false`): the banner names the file instead
     pub show_token: bool,
+    /// routed translator profiles on this machine (profile, base_url): the shared-GPU hint
+    pub local_llm: Vec<(String, String)>,
 }
 
 /// Stands in for a hidden token.
@@ -178,6 +180,14 @@ pub(crate) fn pairing(p: &crate::pairing::Pairing, show_token: bool) {
             status = "warn",
             "no LAN address found: a phone cannot reach this server (bind 0.0.0.0 or a LAN address)"
         );
+    }
+}
+
+/// One warning line when the stages loaded on CUDA and a routed translator is on this machine.
+pub(crate) fn colocated(state: &State, o: &Options) {
+    let cuda = crate::colocated::on_cuda(state.devices.iter().map(|(_, d)| d.as_str()));
+    if let Some(m) = crate::colocated::message(cuda, &o.local_llm) {
+        tracing::warn!(target: CONSOLE, kind = "hint", status = "warn", "{m}");
     }
 }
 

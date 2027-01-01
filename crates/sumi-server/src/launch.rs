@@ -643,6 +643,11 @@ pub fn parse(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Pars
     for f in &resolved.fallbacks {
         tracing::warn!("{f}");
     }
+    let local_llm = engine
+        .translate
+        .as_ref()
+        .map(|t| crate::colocated::local_endpoints(&t.settings))
+        .unwrap_or_default();
     let (cat, src) = engine.catalog();
     let remote = engine.translate.as_ref().and_then(|t| {
         t.settings
@@ -673,6 +678,7 @@ pub fn parse(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Pars
             catalogue: src.to_string(),
             token_file: token_path,
             show_token,
+            local_llm,
         },
     })))
 }

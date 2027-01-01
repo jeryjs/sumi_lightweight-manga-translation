@@ -143,6 +143,8 @@ pub struct State {
     pub quit: bool,
     /// Translator overlay tests this session: profile -> (what was tested, passed)
     pub tested: std::collections::HashMap<String, (u64, bool)>,
+    /// the shared-GPU hint was shown this session (it is shown once)
+    pub gpu_hint_shown: bool,
 }
 
 impl State {
@@ -187,9 +189,30 @@ impl State {
             waker,
             quit: false,
             tested: Default::default(),
+            gpu_hint_shown: false,
         };
         st.refresh_models();
         st
+    }
+
+    /// The shared-GPU hint (once per session) when this engine's stages loaded on CUDA and a
+    /// routed translator endpoint is on this machine; `devices` is `device[..]: detect=cuda ...`.
+    fn gpu_hint(&mut self, devices: &str) {
+        if self.gpu_hint_shown {
+            return;
+        }
+        let cuda = sumi_server::colocated::on_cuda(
+            devices
+                .split_whitespace()
+                .filter_map(|kv| kv.split_once('=').map(|(_, v)| v)),
+        );
+        let local = sumi::config::translate_settings()
+            .map(|t| sumi_server::colocated::local_endpoints(&t))
+            .unwrap_or_default();
+        if let Some(m) = sumi_server::colocated::message(cuda, &local) {
+            self.gpu_hint_shown = true;
+            self.say(Kind::Warn, m);
+        }
     }
 
     /// A transient message (toast); every caller states its kind.
@@ -407,6 +430,7 @@ impl State {
             EngineEvent::Loading => self.say(Kind::Info, "loading models…"),
             EngineEvent::Loaded { secs, devices } => {
                 self.say(Kind::Ok, format!("models loaded in {secs:.1}s"));
+                self.gpu_hint(&devices);
                 self.loaded = Some(devices);
             }
             EngineEvent::Reused { devices } => {
@@ -622,10 +646,15 @@ impl State {
     pub fn on_server(&mut self, m: ServerMsg) -> Option<Tab> {
         match m {
             ServerMsg::Started(Ok(h)) => {
+                let hint = h.hint.clone();
                 let s = self.server.as_mut()?;
                 srv::on_started(s, h);
                 let msg = format!("serving {} ({})", s.url, s.device);
                 self.say(Kind::Ok, msg);
+                if let Some(m) = hint.filter(|_| !self.gpu_hint_shown) {
+                    self.gpu_hint_shown = true;
+                    self.say(Kind::Warn, m);
+                }
                 Some(Tab::Show)
             }
             ServerMsg::Started(Err(e)) => {

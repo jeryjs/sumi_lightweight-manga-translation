@@ -179,9 +179,25 @@ pub fn run(cfg: &Config, tier: Option<&str>, json: bool) -> Result<()> {
         "models": status.iter().map(model_json).collect::<Vec<_>>(),
         "ready": ort.is_some() && missing.is_empty(),
         "missing_required": missing,
+        "shared_gpu_hint": shared_gpu_hint(gpu),
     });
     super::emit(&v);
     Ok(())
+}
+
+/// The shared-GPU hint (T5) when the stages would run on CUDA and a routed translator endpoint
+/// is on this machine; null otherwise (or when the translator config does not resolve).
+fn shared_gpu_hint(gpu: bool) -> Value {
+    let local = config::translate_settings()
+        .map(|t| sumi_server::colocated::local_endpoints(&t))
+        .unwrap_or_default();
+    match sumi_server::colocated::message(gpu, &local) {
+        Some(m) => json!({
+            "message": m,
+            "endpoints": local.iter().map(|(n, u)| json!({"profile": n, "base_url": u})).collect::<Vec<_>>(),
+        }),
+        None => Value::Null,
+    }
 }
 
 /// One model row of `doctor --json` and `models status --json`.
