@@ -316,6 +316,6 @@
   long-press Show original/translated, partial page with stream off, Wi-Fi-only under VPN.
 - GPU-bound, open: R1 real protocol run on GPU, steady-state Gemma latency (one 36 s call), TUI Test line visual;
   webtoon jank and D41 reader profiling (start with logcat 'buildLayer on TranslationMarkView' warning).
-- Owner-to-verify: physical QR scan, 'refused' wording, a11y actions (TalkBack), 'Translate page' wording.
+- Owner-verified 2027-01-01: physical QR scan (fills both fields) and 'refused' wording. a11y actions dropped from testing (owner). 'Translate page' wording: T5 checks it.
 - Follow-ups: long-poll fallback when SSE read times out on slow CPU servers; Compose UI tests for pairing fill and
   a11y actions; `instr=yes`/`vision=yes` in the serve console opts line.
