@@ -632,7 +632,7 @@ impl Inpainter {
         gpu: bool,
         mem_mb: usize,
     ) -> Result<Self> {
-        let (session, device) = rt.session(path, gpu, mem_mb)?;
+        let (session, device) = rt.heavy_session(path, gpu, mem_mb)?;
         Ok(Self {
             rt: rt.clone(),
             primary: Model {
@@ -720,7 +720,7 @@ impl Inpainter {
                     );
                     let (session, device) = self
                         .rt
-                        .session(&p, self.gpu, self.mem_mb)
+                        .heavy_session(&p, self.gpu, self.mem_mb)
                         .context("loading inpaint fallback")?;
                     self.fallback = Some(Model {
                         session,

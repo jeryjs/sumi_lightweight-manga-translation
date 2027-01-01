@@ -207,6 +207,8 @@ fn main() -> Result<()> {
                 .unwrap_or(RuntimeConfig::from_root(&root).translate_mem_mb),
             cuda: !cpu,
             threads: threads.unwrap_or(RuntimeConfig::from_root(&root).threads),
+            // an explicit --threads pins every session, the heavy graphs included
+            heavy_threads: threads.unwrap_or(0),
             ..RuntimeConfig::from_root(&root)
         },
         gpu: !cpu,

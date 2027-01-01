@@ -47,6 +47,10 @@ pub struct RuntimeConfig {
     pub cuda: bool,
     /// CPU intra-op threads per session.
     pub threads: usize,
+    /// CPU intra-op threads for the large per-page graphs (detector, inpaint); 0 = auto:
+    /// the core count capped at [`HEAVY_THREADS_MAX`], never below `threads`. Small graphs
+    /// (OCR crops, translators) get slower past ~8 threads, these keep scaling (E9).
+    pub heavy_threads: usize,
     /// CUDA arena cap (MiB, 0 = none) for sessions sumi-runtime builds: the translators (Fume).
     pub translate_mem_mb: usize,
 }
@@ -74,10 +78,28 @@ impl RuntimeConfig {
             cuda_bin: None,
             cuda: true,
             threads: 8,
+            heavy_threads: 0,
             // I3c: Fume (int8) needs ~1.07 GB with no cap, so 1024 never bound; caps < ~1 GB make
             // the CUDA EP arena fail at init and ORT silently drops Fume to CPU (+~65 ms/page).
             translate_mem_mb: 0,
         }
+    }
+}
+
+/// Upper bound of the auto heavy-graph thread count. cpu-16g on a 24-core Core Ultra 9 275HX,
+/// 15-page corpus: 8 threads 12.4 s/page, 16 threads 10.2 s/page (detect main 3.13 -> 2.31 s,
+/// inpaint 8.3 -> 6.7 s), identical blocks (E9).
+pub const HEAVY_THREADS_MAX: usize = 16;
+
+/// Resolved heavy-graph threads for `cfg` (see [`RuntimeConfig::heavy_threads`]).
+fn heavy_threads(cfg: &RuntimeConfig) -> usize {
+    let threads = cfg.threads.max(1);
+    match cfg.heavy_threads {
+        0 => {
+            let cores = std::thread::available_parallelism().map_or(threads, |n| n.get());
+            cores.min(HEAVY_THREADS_MAX).max(threads)
+        }
+        n => n,
     }
 }
 
@@ -129,6 +151,8 @@ pub struct Runtime {
     env: &'static Environment,
     pub cuda: bool,
     pub threads: usize,
+    /// Threads of detector and inpaint CPU sessions (see [`RuntimeConfig::heavy_threads`]).
+    pub heavy_threads: usize,
     /// CPU sessions trade a little speed for memory: no memory patterns, and no arena for
     /// detector sessions. Set for the phone/low-memory tiers.
     pub low_mem: bool,
@@ -180,6 +204,7 @@ impl Runtime {
             env,
             cuda,
             threads: cfg.threads.max(1),
+            heavy_threads: heavy_threads(cfg),
             low_mem: false,
         })
     }
@@ -187,7 +212,26 @@ impl Runtime {
     /// Build a session. `gpu` = wanted on CUDA; `mem_mb` = arena cap (0 = none).
     /// Falls back to CPU if CUDA is unavailable or fails.
     pub fn session(&self, model: &Path, gpu: bool, mem_mb: usize) -> Result<(Session, Device)> {
-        self.session_with(model, gpu, mem_mb, true)
+        self.session_with(model, gpu, mem_mb, true, self.threads)
+    }
+
+    /// [`Runtime::session`] for a large per-page graph (inpaint): [`Runtime::heavy_threads`].
+    pub fn heavy_session(
+        &self,
+        model: &Path,
+        gpu: bool,
+        mem_mb: usize,
+    ) -> Result<(Session, Device)> {
+        self.session_with(model, gpu, mem_mb, true, self.heavy())
+    }
+
+    /// Heavy-graph threads; the low-memory tiers keep `threads` (phone big.LITTLE cores).
+    fn heavy(&self) -> usize {
+        if self.low_mem {
+            self.threads
+        } else {
+            self.heavy_threads
+        }
     }
 
     /// [`Runtime::session`] for detector graphs. With `low_mem` their CPU session runs without
@@ -199,7 +243,7 @@ impl Runtime {
         gpu: bool,
         mem_mb: usize,
     ) -> Result<(Session, Device)> {
-        self.session_with(model, gpu, mem_mb, false)
+        self.session_with(model, gpu, mem_mb, false, self.heavy())
     }
 
     fn session_with(
@@ -208,11 +252,12 @@ impl Runtime {
         gpu: bool,
         mem_mb: usize,
         arena: bool,
+        threads: usize,
     ) -> Result<(Session, Device)> {
         let base = || -> ort::Result<ort::session::builder::SessionBuilder> {
             Ok(Session::builder(self.env)?
                 .with_optimization_level(GraphOptimizationLevel::All)?
-                .with_intra_threads(self.threads)?
+                .with_intra_threads(threads)?
                 .with_inter_threads(1)?)
         };
         if gpu && self.cuda {

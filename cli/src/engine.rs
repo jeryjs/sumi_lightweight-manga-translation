@@ -164,7 +164,9 @@ pub fn runtime_config(gpu: bool) -> RuntimeConfig {
         rc.cudnn_bin = Some(p.clone());
     }
     if c.runtime.threads > 0 {
+        // an explicit count pins every session, the heavy graphs included
         rc.threads = c.runtime.threads;
+        rc.heavy_threads = c.runtime.threads;
     }
     rc.cuda = gpu;
     rc.translate_mem_mb = c.runtime.gpu_mem_mb as usize;
