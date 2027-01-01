@@ -75,3 +75,9 @@ Repo `Y:/AndroidStudioProjects/TachiyomiSY`, branch `feat/sumi`. Facts verified 
 - `HttpSource.getImage(page)` / `imageRequest(page)` / `headers` provide server-fetch inputs.
 - ExHentai: `app/src/main/java/eu/kanade/tachiyomi/source/online/all/EHentai.kt`.
 - No ExtensionManager.kt in this fork. Strings: moko, `i18n*/src/commonMain/moko-resources/base/strings.xml`.
+
+## Test device notes (T4, 2027-01-01)
+- M52 storage root is the SD card: /mnt/media_rw/5C4C-94AF/TachiyomiSY; `<Source>.translation` dirs sit under downloads/.
+- When the PC hotspot is off, the phone reaches the PC over Tailscale (PC 100.64.1.101, phone 100.64.1.102).
+- Wi-Fi-only rule for the translation worker: Wi-Fi or Ethernet transport, metered and VPN allowed (API 28+;
+  API 26-27 keep UNMETERED).

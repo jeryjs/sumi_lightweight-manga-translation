@@ -308,3 +308,14 @@
 - R1 run (claude-auto): D43 amended reasoning ladder + empty-reply net; CD context_used race fix + concurrency test.
 - T4 run (claude-auto): M52 pass for C1+P11 and untested leftovers (physical QR scan and refused wording left to owner); webtoon jank fix; D41 reader profiling.
 - Next: resume I1 for the 24 dp reader toggle, chapter-list translated badge and status mark.
+
+## Status 2027-01-01 (later)
+- Done: R1 (5fb889d reasoning ladder, f1c6ca6 context_used race), T4 (Tachi 9a797cf599 Wi-Fi-only constraint,
+  12e58b9094 delete-during-translate race). Not pushed.
+- Device-verified on M52 (T4): C1 + P11 pass; pause/reorder, Updates-screen Translate, delete after cascade fix,
+  long-press Show original/translated, partial page with stream off, Wi-Fi-only under VPN.
+- GPU-bound, open: R1 real protocol run on GPU, steady-state Gemma latency (one 36 s call), TUI Test line visual;
+  webtoon jank and D41 reader profiling (start with logcat 'buildLayer on TranslationMarkView' warning).
+- Owner-to-verify: physical QR scan, 'refused' wording, a11y actions (TalkBack), 'Translate page' wording.
+- Follow-ups: long-poll fallback when SSE read times out on slow CPU servers; Compose UI tests for pairing fill and
+  a11y actions; `instr=yes`/`vision=yes` in the serve console opts line.

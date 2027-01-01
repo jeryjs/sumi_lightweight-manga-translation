@@ -115,6 +115,12 @@ A rewrite: sumi now runs on its own engine built around Koharu's models, and add
   `config get/set/unset/validate/paths/set-secret`, one exit-code table, JSON error objects; `sumi tui`/`config` exit
   instead of hanging without a terminal; `sumi help serve` shows the real flags.
 - Fixed: `doctor` and `download-models` ignored the `[models] preset` and always picked the automatic tier.
+- Translators whose reasoning support is unknown now get reasoning turned off first ("none"), stepping down only if the
+  endpoint refuses it; the working level is remembered per profile. Fixes empty replies from local reasoning models
+  such as Gemma 4 behind llama-swap.
+- Fixed: when two pages were requested at once, a job could report a context page the translator never received.
+- Tachi: "Only on Wi-Fi" background translation now works on metered Wi-Fi (phone hotspots) and with a VPN running.
+- Tachi: deleting a chapter while it is being translated no longer leaves a partial translation folder behind.
 - `--lang` / `[translate].source` default to `auto` instead of Japanese.
 - Choose models lists catalogue models only; endpoint settings moved to the Translator screen. Old `[translate]` keys
   still load and are rewritten as a profile on the next save.
