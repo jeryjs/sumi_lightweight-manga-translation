@@ -82,3 +82,5 @@ Repo `Y:/AndroidStudioProjects/TachiyomiSY`, branch `feat/sumi`. Facts verified 
 - Wi-Fi-only rule for the translation worker: Wi-Fi or Ethernet transport, metered and VPN allowed (API 28+;
   API 26-27 keep UNMETERED).
 - The M52 is PIN-locked (ask the owner; never store the PIN). screenrecord fails (err -38). busybox pgrep has no -f.
+- Pager overlay takes the crop origin from SSIV viewToFileRect via the PagerPageHolder pagerShownAsIs hook; webtoon strips are never cropped. After a 45 s SSE read timeout the client long-polls GET /v1/jobs/{id}?wait=30.
+- M52 auto-rotates (uiautomator coords may be landscape); `su -c` with a `|` breaks over adb; a copied sumi.exe needs runtime/, assets/ and [paths].models.
