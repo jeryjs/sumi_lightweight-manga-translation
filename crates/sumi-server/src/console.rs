@@ -144,9 +144,13 @@ pub(crate) fn banner(state: &State, o: &Options, url: &str, ready: Duration) {
 
 /// The pairing QR (D45) right after the banner, then a line pointing at its PNG. A hidden token
 /// prints no QR (the PNG is still written, next to the token file). The QR is an [ART] record:
-/// only the human console draws it; the JSON format and the log file skip it.
-pub(crate) fn pairing(p: &crate::pairing::Pairing, show_token: bool) {
-    if show_token && let Some(qr) = &p.qr {
+/// only the human console draws it; the JSON format and the log file skip it. `art` false: a
+/// host that draws the QR itself (the TUI) gets the lines without the picture.
+pub(crate) fn pairing(p: &crate::pairing::Pairing, show_token: bool, art: bool) {
+    if art
+        && show_token
+        && let Some(qr) = &p.qr
+    {
         tracing::info!(target: CONSOLE, kind = ART, "{qr}");
     }
     let urls = p.urls.join(" ");
@@ -433,6 +437,32 @@ fn stats(state: &State, win: &mut Window, secs: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn records(f: impl FnOnce()) -> Vec<std::sync::Arc<sumi_log::LogRecord>> {
+        use tracing_subscriber::prelude::*;
+        let ring = sumi_log::Ring::new(64);
+        let sub = tracing_subscriber::registry().with(sumi_log::RingLayer::new(ring.clone()));
+        tracing::subscriber::with_default(sub, f);
+        ring.since(0, 64)
+    }
+
+    /// The TUI draws the QR itself (art = false) but still logs the pairing line; a hidden token
+    /// never gets the picture.
+    #[test]
+    fn pairing_art_only_when_asked_and_shown() {
+        let dir = std::env::temp_dir().join(format!("sumi-u8-pair-{}", std::process::id()));
+        let p = crate::pairing::Pairing::new("192.168.1.9:5031".parse().unwrap(), "t", &dir);
+        let kinds = |art, show| {
+            records(|| pairing(&p, show, art))
+                .iter()
+                .map(|r| r.field("kind").unwrap_or("").to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(kinds(true, true), [ART, "pairing"]);
+        assert_eq!(kinds(false, true), ["pairing"]);
+        assert_eq!(kinds(true, false), ["pairing"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn durations_and_stage_order() {

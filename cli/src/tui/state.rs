@@ -76,10 +76,18 @@ impl Download {
                         break;
                     }
                     let w = waker.clone();
-                    if let Err(e) = models::fetch_model(&m, &dir, &c, &mut |ev| {
+                    tracing::info!(target: "sumi::download", model = %m.id, dir = %m.path(&dir).display(), "downloading");
+                    let r = models::fetch_model(&m, &dir, &c, &mut |ev| {
+                        log_download(&ev);
                         w.send(Msg::Download(DlMsg::Ev(ev)));
-                    }) {
-                        waker.send(Msg::Download(DlMsg::Failed(m.id.clone(), format!("{e:#}"))));
+                    });
+                    match r {
+                        Ok(()) => tracing::info!(target: "sumi::download", model = %m.id, "downloaded (sha256 verified)"),
+                        Err(e) => {
+                            let e = format!("{e:#}");
+                            tracing::warn!(target: "sumi::download", model = %m.id, error = %e, "download failed");
+                            waker.send(Msg::Download(DlMsg::Failed(m.id.clone(), e)));
+                        }
                     }
                 }
                 waker.send(Msg::Download(DlMsg::Finished));
@@ -97,6 +105,28 @@ impl Download {
 
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Download progress for the log: one line per file (byte progress stays in the Models overlay).
+fn log_download(ev: &DlEvent) {
+    if let DlEvent::File {
+        key,
+        path,
+        index,
+        count,
+        size,
+    } = ev
+    {
+        tracing::info!(
+            target: "sumi::download",
+            model = %key,
+            file = %path,
+            size = %sumi_runtime::models::human(*size),
+            "file {}/{}",
+            index + 1,
+            count
+        );
     }
 }
 
@@ -126,7 +156,6 @@ pub struct State {
     pub loaded: Option<String>,
     /// the in-process API server (Serve API)
     pub server: Option<ServerUi>,
-    pub serve_port: u16,
     /// jobs of the running server, for the Requests tab
     pub requests: Requests,
     /// cancel flag of a batch running on the server's queue
@@ -182,7 +211,6 @@ impl State {
             batch: None,
             loaded: None,
             server: None,
-            serve_port: sumi_server::DEFAULT_PORT,
             requests: Requests::default(),
             local_cancel: None,
             picking: false,
@@ -216,7 +244,14 @@ impl State {
     }
 
     /// A transient message (toast); every caller states its kind.
+    /// A toast; it is logged too (target `sumi::tui`), so the Logs tab holds every message.
     pub fn say(&mut self, kind: Kind, text: impl Into<String>) {
+        let text = text.into();
+        match kind {
+            Kind::Error => tracing::error!(target: "sumi::tui", "{text}"),
+            Kind::Warn => tracing::warn!(target: "sumi::tui", "{text}"),
+            Kind::Info | Kind::Ok => tracing::info!(target: "sumi::tui", "{text}"),
+        }
         self.toasts.push(kind, text);
     }
 
@@ -612,9 +647,9 @@ impl State {
                     return;
                 }
                 // protocol v1 server (D35); casing and SFX are per-job options in the protocol
+                // no --host / --port: the bind follows env HOST / PORT, then [serve], then
+                // 0.0.0.0:5031, exactly as `sumi serve` (launch::listen)
                 let mut args: Vec<String> = [
-                    "--port",
-                    &self.serve_port.to_string(),
                     "--backend",
                     self.opts.backend.as_str(),
                     "--source-lang",
@@ -640,10 +675,7 @@ impl State {
                     self.loaded = None;
                 }
                 self.requests = Requests::default();
-                self.say(
-                    Kind::Info,
-                    format!("starting the server on port {}…", self.serve_port),
-                );
+                self.say(Kind::Info, "starting the server…");
                 self.server = Some(srv::start(args, self.waker.clone()));
             }
         }
@@ -656,7 +688,7 @@ impl State {
                 let hint = h.hint.clone();
                 let s = self.server.as_mut()?;
                 srv::on_started(s, h);
-                let msg = format!("serving {} ({})", s.url, s.device);
+                let msg = format!("serving {} ({})", s.bind, s.device);
                 self.say(Kind::Ok, msg);
                 if let Some(m) = hint.filter(|_| !self.gpu_hint_shown) {
                     self.gpu_hint_shown = true;
@@ -800,4 +832,37 @@ pub fn open_path(p: &std::path::Path) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
+}
+
+#[cfg(test)]
+mod log_tests {
+    use super::*;
+
+    /// Model downloads reach the log (and so the Logs tab): one line per file.
+    #[test]
+    fn download_files_are_logged() {
+        use tracing_subscriber::prelude::*;
+        let ring = sumi_log::Ring::new(16);
+        let sub = tracing_subscriber::registry().with(sumi_log::RingLayer::new(ring.clone()));
+        tracing::subscriber::with_default(sub, || {
+            log_download(&DlEvent::File {
+                key: "ocr-x".into(),
+                path: "model.onnx".into(),
+                index: 0,
+                count: 2,
+                size: 2_500_000,
+            });
+            log_download(&DlEvent::Bytes {
+                key: "ocr-x".into(),
+                done: 1,
+                total: 2,
+            });
+        });
+        let r = ring.since(0, 16);
+        assert_eq!(r.len(), 1, "byte progress stays out of the log");
+        assert_eq!(r[0].target, "sumi::download");
+        assert_eq!(r[0].message, "file 1/2");
+        assert_eq!(r[0].field("model"), Some("ocr-x"));
+        assert_eq!(r[0].field("size"), Some("2.5 MB"));
+    }
 }

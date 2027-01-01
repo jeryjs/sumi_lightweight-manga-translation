@@ -127,6 +127,7 @@ fn unescape(s: &str) -> Result<String, String> {
 }
 
 /// The pairing code of a running server: payload, console QR and PNG.
+#[derive(Clone)]
 pub struct Pairing {
     /// the urls in the payload (LAN addresses; loopback when none was found)
     pub urls: Vec<String>,

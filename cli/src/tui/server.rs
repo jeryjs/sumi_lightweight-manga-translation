@@ -26,13 +26,10 @@ pub enum ServerMsg {
     Job(JobEvent),
 }
 
-/// A server that just started, with its pairing code (built on the start thread: it writes the
-/// PNG) and whether the token may be shown.
+/// A server that just started (its pairing code was built on the start thread: it writes the PNG).
 #[derive(Debug)]
 pub struct Running {
     pub handle: ServerHandle,
-    pub pairing: sumi_server::pairing::Pairing,
-    pub show_token: bool,
     /// the shared-GPU hint (stages on CUDA + a local LLM endpoint), if it applies
     pub hint: Option<String>,
 }
@@ -54,8 +51,10 @@ pub enum Phase {
 /// The server as the TUI sees it.
 pub struct ServerUi {
     pub phase: Phase,
-    /// connectable URL once running; the configured port while starting
+    /// URL on this machine once running (loopback for a wildcard bind)
     pub url: String,
+    /// the listen address and where host and port came from
+    pub bind: String,
     pub token: String,
     pub device: String,
     /// the pairing QR (D45) once running
@@ -73,6 +72,15 @@ impl ServerUi {
     pub fn state(&self) -> Option<&Arc<sumi_server::State>> {
         self.handle.as_ref().map(|h| &h.state)
     }
+
+    /// The address a phone uses: the first pairing URL when a LAN address was found, else the
+    /// local URL (loopback for a wildcard bind).
+    pub fn phone_url(&self) -> String {
+        match &self.pairing {
+            Some(p) if p.lan => p.urls.first().cloned().unwrap_or_else(|| self.url.clone()),
+            _ => self.url.clone(),
+        }
+    }
 }
 
 /// Start in the background: flags -> resolved config -> load + bind. Reports [`ServerMsg`].
@@ -82,28 +90,18 @@ pub fn start(args: Vec<String>, waker: Waker) -> ServerUi {
         .name("sumi-serve-start".into())
         .spawn(move || {
             let r = (|| -> anyhow::Result<Running> {
-                let label = sumi::config::config_path(None).display().to_string();
+                // the file this TUI runs with (`--config` included), as `sumi serve` does
+                let label = sumi::config::active_path().display().to_string();
                 let host = sumi::engine::serve_host(label)?;
                 let p = sumi_server::launch::prepare(args, &host)?
                     .ok_or_else(|| anyhow::anyhow!("--help is not a server option here"))?;
-                let show_token = p.console.show_token;
                 let local_llm = p.console.local_llm.clone();
                 let handle = sumi_server::launch::start(p)?;
-                let pairing = sumi_server::pairing::Pairing::new(
-                    handle.bind,
-                    &handle.token,
-                    &handle.state.settings.data_dir,
-                );
                 let cuda = sumi_server::colocated::on_cuda(
                     handle.state.devices.iter().map(|(_, d)| d.as_str()),
                 );
                 let hint = sumi_server::colocated::message(cuda, &local_llm);
-                Ok(Running {
-                    handle,
-                    pairing,
-                    show_token,
-                    hint,
-                })
+                Ok(Running { handle, hint })
             })();
             match r {
                 Ok(h) => {
@@ -121,6 +119,7 @@ pub fn start(args: Vec<String>, waker: Waker) -> ServerUi {
     ServerUi {
         phase: Phase::Starting,
         url: String::new(),
+        bind: String::new(),
         token: String::new(),
         device: String::new(),
         pairing: None,
@@ -152,17 +151,13 @@ pub fn shutdown(ui: Option<ServerUi>) {
 
 /// Apply a started message; true when the server is now running.
 pub fn on_started(ui: &mut ServerUi, r: Box<Running>) {
-    let Running {
-        handle: h,
-        pairing,
-        show_token,
-        hint: _,
-    } = *r;
+    let Running { handle: h, hint: _ } = *r;
     ui.url = h.url.clone();
     ui.token = h.token.clone();
     ui.device = h.state.settings.device.clone();
-    ui.pairing = Some(pairing);
-    ui.show_token = show_token;
+    ui.bind = h.bind_desc.clone();
+    ui.pairing = Some(h.pairing.clone());
+    ui.show_token = h.show_token;
     ui.phase = Phase::Running;
     ui.handle = Some(Box::new(h));
 }

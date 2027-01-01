@@ -609,10 +609,11 @@ impl Status {
         let x = btns.x + self.button(f, b, btns.x, btns.y, btns.right());
         // the URL only when it fits whole (the status line and the Requests tab carry it otherwise)
         if let Some(s) = st.server.as_ref().filter(|s| s.running())
-            && x + width(&s.url) <= btns.right()
+            && let url = s.phone_url()
+            && x + width(&url) <= btns.right()
         {
-            let r = Rect::new(x, btns.y, width(&s.url), 1);
-            line(f, r, Line::from(good(s.url.clone())));
+            let r = Rect::new(x, btns.y, width(&url), 1);
+            line(f, r, Line::from(good(url)));
         }
     }
 

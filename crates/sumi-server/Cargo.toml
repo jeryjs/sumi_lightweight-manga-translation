@@ -41,3 +41,4 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
 rqrr = "0.12"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "registry"] }

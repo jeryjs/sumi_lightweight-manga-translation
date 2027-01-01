@@ -133,16 +133,23 @@ pub struct PageInfo {
 /// server); `config_label` names the config file in the bind-address log.
 pub fn serve_host(config_label: String) -> Result<sumi_server::launch::Host> {
     let cfg = config::get();
+    // [serve] is read from the file now: a TUI Settings change applies at the next Serve API
+    let path = config::active_path();
+    let serve = if path.is_file() {
+        config::Config::load(&path)?.serve
+    } else {
+        cfg.serve.clone()
+    };
     Ok(sumi_server::launch::Host {
         root: config::project_root(),
         models_dir: config::models_dir(),
         runtime: runtime_config(cfg.runtime.device != "cpu"),
         translate: config::translate_settings().map_err(|e| format!("{e:#}")),
-        config: Some((config_label, cfg.serve.layer())),
+        config: Some((config_label, serve.layer())),
         tier: models::preset_tier(&cfg.models.preset)?,
         overrides: cfg.models.overrides(),
         gpu: cfg.runtime.device != "cpu",
-        show_token: cfg.serve.show_token.unwrap_or(true),
+        show_token: serve.show_token.unwrap_or(true),
         instructions: config::translate_cfg().instructions,
         vision: config::translate_cfg().vision,
     })

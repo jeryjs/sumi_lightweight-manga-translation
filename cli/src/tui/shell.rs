@@ -274,15 +274,20 @@ impl Shell {
         let compact = r.width < 100;
         let (srv, srv_st, tip) = match st.server.as_ref() {
             Some(s) if s.running() => {
-                let port = s.url.trim_end_matches('/').rsplit(':').next().unwrap_or("");
+                // the address a phone uses (a wildcard bind is not reachable at loopback from it)
+                let url = s.phone_url();
+                let port = url.trim_end_matches('/').rsplit(':').next().unwrap_or("");
                 (
                     if compact {
                         format!("● :{port} ")
                     } else {
-                        format!("● serving {} ", s.url)
+                        format!("● serving {url} ")
                     },
                     Style::default().fg(t::ok()),
-                    format!("API server {} on {} · click: Requests tab", s.url, s.device),
+                    format!(
+                        "API server {} on {} · click: Requests tab",
+                        s.bind, s.device
+                    ),
                 )
             }
             Some(_) => (

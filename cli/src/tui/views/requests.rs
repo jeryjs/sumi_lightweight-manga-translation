@@ -56,6 +56,46 @@ fn state_style(r: &Row) -> Style {
     }
 }
 
+/// Columns kept for the header and list beside the QR.
+const MIN_TEXT: u16 = 34;
+
+/// (columns, rows) of a half-block QR.
+fn qr_size(qr: &str) -> (u16, u16) {
+    let w = qr.lines().next().map_or(0, |l| l.chars().count()) as u16;
+    (w, qr.lines().count() as u16)
+}
+
+/// Word-wrap `text` to `width` columns; a word longer than a row is split.
+fn wrap(text: &str, width: u16) -> Vec<String> {
+    let w = usize::from(width.max(1));
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for word in text.split(' ') {
+        let mut rest: Vec<char> = word.chars().collect();
+        loop {
+            let n = cur.chars().count();
+            let sep = usize::from(n > 0);
+            if n + sep + rest.len() <= w {
+                if sep == 1 {
+                    cur.push(' ');
+                }
+                cur.extend(rest.iter());
+                break;
+            }
+            if n > 0 {
+                out.push(std::mem::take(&mut cur));
+                continue;
+            }
+            out.push(rest[..w].iter().collect());
+            rest.drain(..w);
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
 // durations and stage timings read exactly like `sumi serve`'s console lines
 use sumi_server::console::{dur as ms, stage_times};
 
@@ -87,7 +127,7 @@ impl Requests {
     fn act(&mut self, a: A, st: &mut State) -> Option<Effect> {
         let srv = st.server.as_ref()?;
         match a {
-            A::CopyUrl => clipboard::copy(srv.url.clone(), &st.waker),
+            A::CopyUrl => clipboard::copy(srv.phone_url(), &st.waker),
             A::CopyToken => clipboard::copy(srv.token.clone(), &st.waker),
             A::Reveal => self.reveal = !self.reveal,
             A::Stop => st.toggle_server(),
@@ -102,60 +142,57 @@ impl Requests {
     }
 
     /// The pairing QR to draw (D45): only while the token is revealed (it holds the token), never
-    /// with a hidden token, and only when it fits beside the header text.
+    /// with a hidden token, and only when it fits the view's height beside a text column.
     fn qr<'a>(&self, area: Rect, st: &'a State) -> Option<&'a str> {
         let s = st.server.as_ref()?;
         let qr = s.pairing.as_ref()?.qr.as_deref()?;
-        let w = qr.lines().next().map_or(0, |l| l.chars().count()) as u16;
-        let h = qr.lines().count() as u16;
-        (self.reveal && s.show_token && area.width >= w + 64 && area.height >= h + 8).then_some(qr)
+        let (w, h) = qr_size(qr);
+        (self.reveal && s.show_token && area.width >= w + 1 + MIN_TEXT && area.height >= h)
+            .then_some(qr)
     }
 
-    fn header_height(&self, area: Rect, st: &State) -> u16 {
-        self.qr(area, st)
-            .map_or(3, |q| (q.lines().count() as u16).max(3))
+    /// The pairing line under the address and token (PNG path, or why there is no QR).
+    fn hint(&self, st: &State) -> Option<String> {
+        let s = st.server.as_ref()?;
+        let p = s.pairing.as_ref()?;
+        Some(match (&p.png, s.show_token, self.reveal, p.lan) {
+            (_, _, _, false) => {
+                "no LAN address found: a phone cannot reach this server".to_string()
+            }
+            (Err(e), _, _, _) => format!("pairing QR unavailable: {e}"),
+            (Ok(png), true, true, _) => format!(
+                "pair: scan the QR from the phone's translation settings; not legible? open {}",
+                png.display()
+            ),
+            (Ok(png), true, false, _) => format!(
+                "pair a phone: Reveal shows the QR, or open {}",
+                png.display()
+            ),
+            (Ok(png), false, _, _) => format!(
+                "pairing QR (holds the token, so not shown here): open {}",
+                png.display()
+            ),
+        })
+    }
+
+    /// Address and token rows, then the pairing hint wrapped to the width.
+    fn header_height(&self, width: u16, st: &State) -> u16 {
+        2 + self
+            .hint(st)
+            .map_or(0, |h| wrap(&h, width.saturating_sub(2)).len() as u16)
     }
 
     fn draw_header(&mut self, f: &mut Frame, r: Rect, st: &State) {
         let Some(s) = &st.server else { return };
-        if let Some(qr) = self.qr(r, st) {
-            let w = qr.lines().next().map_or(0, |l| l.chars().count()) as u16;
-            let lines: Vec<Line> = qr
-                .lines()
-                .map(|l| {
-                    Line::styled(
-                        l.to_string(),
-                        Style::default().fg(Color::White).bg(Color::Black),
-                    )
-                })
-                .collect();
-            let h = lines.len() as u16;
-            f.render_widget(
-                Paragraph::new(lines),
-                Rect::new(r.right().saturating_sub(w + 1), r.y, w, h.min(r.height)),
-            );
-        }
-        if let Some(p) = &s.pairing {
-            let hint = match (&p.png, s.show_token && self.reveal, p.lan) {
-                (_, _, false) => {
-                    "no LAN address found: a phone cannot reach this server".to_string()
-                }
-                (Ok(png), true, _) => format!(
-                    "pair: scan the QR from the phone's translation settings; not legible? open {}",
-                    png.display()
-                ),
-                (Ok(png), false, _) => format!(
-                    "pair a phone: Reveal shows the QR, or open {}",
-                    png.display()
-                ),
-                (Err(e), _, _) => format!("pairing QR unavailable: {e}"),
-            };
+        if let Some(hint) = self.hint(st) {
             let w = r.width.saturating_sub(2);
-            line(
-                f,
-                Rect::new(r.x + 1, r.y + 2, w, 1),
-                Line::styled(clip(&hint, w as usize), t::muted()),
-            );
+            for (i, l) in wrap(&hint, w).into_iter().enumerate() {
+                let y = r.y + 2 + i as u16;
+                if y >= r.bottom() {
+                    break;
+                }
+                line(f, Rect::new(r.x + 1, y, w, 1), Line::styled(l, t::muted()));
+            }
         }
         let token = if self.reveal {
             s.token.clone()
@@ -164,7 +201,7 @@ impl Requests {
         };
         let y = r.y;
         let mut x = r.x + 1;
-        let head = format!("● {}  ", s.url);
+        let head = format!("● {}  ", s.phone_url());
         line(
             f,
             Rect::new(x, y, r.width.saturating_sub(2), 1),
@@ -364,8 +401,25 @@ impl Layer for Requests {
 
     fn draw(&mut self, f: &mut Frame, area: Rect, st: &State) {
         self.ui.begin();
+        // the QR (while revealed) takes the right edge at full height; the rest goes left of it
+        let mut area = area;
+        if let Some(qr) = self.qr(area, st) {
+            let (w, h) = qr_size(qr);
+            let lines: Vec<Line> = qr
+                .lines()
+                .map(|l| {
+                    Line::styled(
+                        l.to_string(),
+                        Style::default().fg(Color::White).bg(Color::Black),
+                    )
+                })
+                .collect();
+            let x = area.right().saturating_sub(w);
+            f.render_widget(Paragraph::new(lines), Rect::new(x, area.y, w, h));
+            area.width = area.width.saturating_sub(w + 1);
+        }
         let [head, list, foot] = Layout::vertical([
-            Constraint::Length(self.header_height(area, st)),
+            Constraint::Length(self.header_height(area.width, st)),
             Constraint::Min(0),
             Constraint::Length(1),
         ])

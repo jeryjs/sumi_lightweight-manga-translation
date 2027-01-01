@@ -87,7 +87,7 @@ pub(crate) async fn serve_with(
     println!("LISTENING {url}");
     console::banner(&state, &p.console, &url, started.elapsed());
     let pair = pairing::Pairing::new(addr, &state.settings.token, &state.settings.data_dir);
-    console::pairing(&pair, p.console.show_token);
+    console::pairing(&pair, p.console.show_token, true);
     console::colocated(&state, &p.console);
     let follow = tokio::spawn(console::run(state.clone(), feed, p.console.stats_secs));
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();

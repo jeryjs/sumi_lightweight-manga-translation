@@ -207,6 +207,22 @@ pub fn run(args: impl IntoIterator<Item = String> + Send, host: &Host) -> Result
     }
 }
 
+/// The listen address of `sumi serve` and the TUI's server (S1): host and port each come from
+/// `flags` > env HOST / PORT > the host's config (`[serve]`) > 0.0.0.0:5031.
+pub fn listen(
+    flags: &Layer,
+    host: &Host,
+    env: impl Fn(&str) -> Option<String>,
+) -> Result<bind::Bind> {
+    bind::resolve(
+        flags,
+        env,
+        host.config.as_ref().map(|(p, l)| (p.as_str(), l)),
+        DEFAULT_HOST,
+        DEFAULT_PORT,
+    )
+}
+
 /// A resolved server configuration, ready to [`start`].
 pub struct Prepared {
     pub cfg: ServerConfig,
@@ -219,17 +235,28 @@ pub struct Prepared {
 /// jobs dropped, the running page stopped at its next check, models freed.
 pub struct ServerHandle {
     pub state: std::sync::Arc<crate::State>,
-    /// connectable URL (loopback for a wildcard bind)
+    /// connectable URL on this machine (loopback for a wildcard bind)
     pub url: String,
     pub token: String,
     pub bind: std::net::SocketAddr,
+    /// the listen address and where host and port came from (as in the banner)
+    pub bind_desc: String,
+    /// the pairing QR (D45) for `bind`; its PNG is in the data dir
+    pub pairing: crate::pairing::Pairing,
+    /// the token may be shown (`[serve] show_token`, `--token-hidden`)
+    pub show_token: bool,
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     thread: Option<std::thread::JoinHandle<Result<()>>>,
 }
 
 /// Load the engine, bind and serve on a new thread; returns once listening (or the error).
-/// Blocks for the model load: call it off the UI thread.
+/// Blocks for the model load: call it off the UI thread. The console lines of `sumi serve`
+/// (banner, pairing, requests, stats, shutdown) go to the log as well, so an embedding host's
+/// log view shows them; the QR picture is left to the host.
 pub fn start(p: Prepared) -> Result<ServerHandle> {
+    let started = std::time::Instant::now();
+    let console = p.console.clone();
+    let (bind_desc, show_token) = (console.bind.clone(), console.show_token);
     let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
     let thread = std::thread::Builder::new()
@@ -256,19 +283,42 @@ pub fn start(p: Prepared) -> Result<ServerHandle> {
                     }
                 };
                 let addr = listener.local_addr()?;
-                let _ = ready_tx.send(Ok((state.clone(), addr)));
-                crate::serve_until(state, listener, async {
+                let url = bind::connect_url(addr);
+                // subscribe before anyone can connect, so no request is missed
+                let feed = state.jobs.subscribe();
+                crate::console::banner(&state, &console, &url, started.elapsed());
+                let pair = crate::pairing::Pairing::new(
+                    addr,
+                    &state.settings.token,
+                    &state.settings.data_dir,
+                );
+                crate::console::pairing(&pair, console.show_token, false);
+                crate::console::colocated(&state, &console);
+                let follow =
+                    tokio::spawn(crate::console::run(state.clone(), feed, console.stats_secs));
+                let _ = ready_tx.send(Ok((state.clone(), addr, pair)));
+                let st = state.clone();
+                let r = crate::serve_until(state, listener, async move {
                     let _ = stop_rx.await;
+                    crate::console::stopping(&st, "stop");
                 })
-                .await
+                .await;
+                follow.abort();
+                if r.is_ok() {
+                    crate::console::stopped();
+                }
+                r
             })
         })?;
     match ready_rx.recv() {
-        Ok(Ok((state, bind))) => Ok(ServerHandle {
+        Ok(Ok((state, bind, pairing))) => Ok(ServerHandle {
             url: bind::connect_url(bind),
             token: state.settings.token.clone(),
             state,
             bind,
+            bind_desc,
+            pairing,
+            show_token,
             shutdown: Some(stop_tx),
             thread: Some(thread),
         }),
@@ -521,16 +571,13 @@ pub fn parse(args: impl IntoIterator<Item = String>, host: &Host) -> Result<Pars
     if let Some(r) = early {
         return Ok(r);
     }
-    // S1: host and port each: flag > env HOST / PORT > [serve] in sumi.toml > 0.0.0.0:5031
-    let listen = bind::resolve(
+    let listen = listen(
         &Layer {
             host: flag_host,
             port: flag_port,
         },
+        host,
         bind::process_env,
-        host.config.as_ref().map(|(p, l)| (p.as_str(), l)),
-        DEFAULT_HOST,
-        DEFAULT_PORT,
     )?;
     tracing::info!(bind = %listen, "bind address");
     let bind_desc = listen.to_string();
@@ -815,6 +862,60 @@ pub fn info_models(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn host(cfg: Option<Layer>) -> Host {
+        let root = std::env::temp_dir();
+        Host {
+            runtime: RuntimeConfig::from_root(&root),
+            models_dir: root.join("models"),
+            root,
+            translate: Err("unused".into()),
+            config: cfg.map(|l| ("s.toml".to_string(), l)),
+            tier: None,
+            overrides: Default::default(),
+            gpu: false,
+            show_token: true,
+            instructions: String::new(),
+            vision: false,
+        }
+    }
+
+    /// `sumi serve` and the TUI's server share this: flags > env > [serve] > 0.0.0.0:5031.
+    #[test]
+    fn listen_precedence_is_flags_env_serve_default() {
+        let none = |_: &str| None::<String>;
+        let serve = Layer {
+            host: Some("192.168.1.9".into()),
+            port: Some(6000),
+        };
+        let b = listen(&Layer::default(), &host(None), none).unwrap();
+        assert_eq!(b.addr(), "0.0.0.0:5031");
+        let b = listen(&Layer::default(), &host(Some(serve.clone())), none).unwrap();
+        assert_eq!(
+            b.to_string(),
+            "192.168.1.9:6000 (host: config s.toml, port: config s.toml)"
+        );
+        let env = |k: &str| (k == "PORT").then(|| "7000".to_string());
+        let b = listen(&Layer::default(), &host(Some(serve.clone())), env).unwrap();
+        assert_eq!(b.addr(), "192.168.1.9:7000");
+        let flags = Layer {
+            host: Some("127.0.0.1".into()),
+            port: Some(0),
+        };
+        let b = listen(&flags, &host(Some(serve)), env).unwrap();
+        assert_eq!(b.to_string(), "127.0.0.1:0 (host: --host, port: --port)");
+    }
+
+    /// `sumi serve` argument parsing honours [serve] host/port (no flags, no env).
+    #[test]
+    fn parse_uses_serve_section() {
+        let serve = Layer {
+            host: Some("127.0.0.1".into()),
+            port: Some(6123),
+        };
+        let b = listen(&Layer::default(), &host(Some(serve)), |_| None).unwrap();
+        assert_eq!((b.host.as_str(), b.port), ("127.0.0.1", 6123));
+    }
     use sumi_engine::catalog::{Catalog, Overrides, resolve};
 
     #[test]

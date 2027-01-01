@@ -33,6 +33,9 @@ ratatui = { version = "0.30", default-features = false, features = ["crossterm",
 crossterm = { version = "0.29", default-features = false, features = ["events", "windows", "bracketed-paste"] }
 rfd = "0.15"
 
+[dev-dependencies]
+tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "registry"] }
+
 # OS keyring for translator API keys (D40/U6): Credential Manager, Keychain, Secret Service
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", default-features = false, features = ["windows-native"] }

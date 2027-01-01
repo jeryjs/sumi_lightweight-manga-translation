@@ -33,6 +33,9 @@ enum Field {
     OutMeta,
     Theme,
     LogLevel,
+    ServeHost,
+    ServePort,
+    ServeShowToken,
 }
 
 const FIELDS: &[(Field, &str, &str)] = &[
@@ -47,6 +50,9 @@ const FIELDS: &[(Field, &str, &str)] = &[
     (Field::OutMeta, "output", "meta"),
     (Field::Theme, "ui", "theme"),
     (Field::LogLevel, "log", "level"),
+    (Field::ServeHost, "serve", "host"),
+    (Field::ServePort, "serve", "port"),
+    (Field::ServeShowToken, "serve", "show_token"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -71,6 +77,7 @@ fn choices(f: Field) -> Option<&'static [&'static str]> {
         Field::Source => Some(&["auto", "ja", "zh"]),
         Field::Theme => Some(super::super::theme::THEME_NAMES),
         Field::OutDebug | Field::OutMeta => Some(&["false", "true"]),
+        Field::ServeShowToken => Some(&["true", "false"]),
         Field::LogLevel => Some(&["error", "warn", "info", "debug", "trace"]),
         _ => None,
     }
@@ -82,6 +89,8 @@ fn secret(f: Field) -> bool {
 
 pub struct Settings {
     cfg: Config,
+    /// the config as last loaded or saved: save writes only the keys that differ from it
+    orig: Config,
     path: PathBuf,
     /// text inputs of the text fields, by FIELDS index
     inputs: Vec<Option<TextInput>>,
@@ -102,6 +111,7 @@ impl Settings {
             sumi::config::get().clone()
         };
         let mut s = Self {
+            orig: cfg.clone(),
             cfg,
             path: path.to_path_buf(),
             inputs: Vec::new(),
@@ -129,7 +139,12 @@ impl Settings {
     }
 
     fn text(&self, f: Field) -> String {
-        let c = &self.cfg;
+        text_of(&self.cfg, f)
+    }
+}
+
+fn text_of(c: &Config, f: Field) -> String {
+    {
         match f {
             Field::Root => opt_path(&c.paths.root),
             Field::OrtDylib => opt_path(&c.paths.ort_dylib),
@@ -142,9 +157,85 @@ impl Settings {
             Field::OutDebug => c.output.debug.to_string(),
             Field::OutMeta => c.output.meta.to_string(),
             Field::Theme => c.ui.theme.clone(),
+            Field::ServeHost => c.serve.host.clone().unwrap_or_default(),
+            Field::ServePort => c.serve.port.map(|p| p.to_string()).unwrap_or_default(),
+            Field::ServeShowToken => c.serve.show_token.unwrap_or(true).to_string(),
         }
     }
+}
 
+/// The TOML value of a field in `c` (None = the key is absent: the default applies).
+fn value_of(c: &Config, f: Field) -> Option<toml_edit::Value> {
+    let s = |v: &str| Some(toml_edit::Value::from(v));
+    let path = |p: &Option<PathBuf>| p.as_ref().and_then(|p| s(&p.display().to_string()));
+    match f {
+        Field::Root => path(&c.paths.root),
+        Field::OrtDylib => path(&c.paths.ort_dylib),
+        Field::CudnnBin => path(&c.paths.cudnn_bin),
+        Field::HfToken => c.paths.hf_token.as_deref().and_then(s),
+        Field::Device => s(&c.runtime.device),
+        Field::GpuMem => {
+            let v = c.runtime.gpu_mem_mb;
+            Some(if v.fract() == 0.0 && v.abs() < 1e15 {
+                toml_edit::Value::from(v as i64)
+            } else {
+                toml_edit::Value::from(v)
+            })
+        }
+        Field::Source => s(&c.translate.source),
+        Field::OutDebug => Some(c.output.debug.into()),
+        Field::OutMeta => Some(c.output.meta.into()),
+        Field::Theme => s(&c.ui.theme),
+        Field::LogLevel => c.log.level.as_deref().and_then(s),
+        Field::ServeHost => c.serve.host.as_deref().and_then(s),
+        Field::ServePort => c.serve.port.map(|p| i64::from(p).into()),
+        Field::ServeShowToken => c.serve.show_token.map(Into::into),
+    }
+}
+
+/// Set `[sec] key` to `v` (keeping the old value's comment) or remove it; an emptied table goes.
+fn put(doc: &mut toml_edit::DocumentMut, sec: &str, key: &str, v: Option<toml_edit::Value>) {
+    match v {
+        Some(mut v) => {
+            let item = doc.entry(sec).or_insert(toml_edit::table());
+            if let Some(t) = item.as_table_like_mut() {
+                if let Some(old) = t.get(key).and_then(|i| i.as_value()) {
+                    *v.decor_mut() = old.decor().clone();
+                }
+                t.insert(key, toml_edit::Item::Value(v));
+            }
+        }
+        None => {
+            let empty = match doc.get_mut(sec).and_then(|i| i.as_table_like_mut()) {
+                Some(t) => {
+                    t.remove(key);
+                    t.is_empty()
+                }
+                None => false,
+            };
+            if empty {
+                doc.remove(sec);
+            }
+        }
+    }
+}
+
+/// The keys that differ between `old` and `new`, as (section, key, value).
+fn changes(
+    old: &Config,
+    new: &Config,
+) -> Vec<(&'static str, &'static str, Option<toml_edit::Value>)> {
+    let txt = |v: &Option<toml_edit::Value>| v.as_ref().map(|v| v.to_string().trim().to_string());
+    FIELDS
+        .iter()
+        .filter_map(|(f, sec, key)| {
+            let (a, b) = (value_of(old, *f), value_of(new, *f));
+            (txt(&a) != txt(&b)).then_some((*sec, *key, b))
+        })
+        .collect()
+}
+
+impl Settings {
     fn set(&mut self, f: Field, v: String) {
         let c = &mut self.cfg;
         let p = |v: &String| (!v.trim().is_empty()).then(|| PathBuf::from(v.trim()));
@@ -163,6 +254,9 @@ impl Settings {
                 super::super::theme::set(&v);
                 c.ui.theme = v
             }
+            Field::ServeHost => c.serve.host = (!v.trim().is_empty()).then(|| v.trim().to_string()),
+            Field::ServePort => c.serve.port = v.trim().parse().ok(),
+            Field::ServeShowToken => c.serve.show_token = Some(v == "true"),
         }
         self.dirty = true;
     }
@@ -178,21 +272,32 @@ impl Settings {
         }
     }
 
+    /// Write the changed keys through [`sumi::config::edit_file`] (file lock, comments and
+    /// formatting kept, validated before an atomic replace).
     fn save(&mut self) {
+        if let Some(i) = FIELDS.iter().position(|(f, _, _)| *f == Field::ServePort)
+            && let Some(v) = self.inputs[i].as_ref().map(TextInput::value)
+            && !v.trim().is_empty()
+            && let Err(e) = sumi_runtime::bind::parse_port(v.trim())
+        {
+            self.status = format!("error: serve.port {:?}: {e}", v.trim());
+            return;
+        }
         self.commit();
-        let res = toml::to_string_pretty(&self.cfg)
-            .context("serialising config")
-            .and_then(|s| Config::parse(&s).map(|_| s))
-            .and_then(|s| {
-                let body = format!("# sumi configuration — edited with `sumi config`\n\n{s}");
-                std::fs::write(&self.path, body)
-                    .with_context(|| format!("writing {}", self.path.display()))
-            });
+        let list = changes(&self.orig, &self.cfg);
+        let res = sumi::config::edit_file(&self.path, |doc| {
+            for (sec, key, v) in &list {
+                put(doc, sec, key, v.clone());
+            }
+            Ok(!list.is_empty())
+        })
+        .with_context(|| format!("saving {}", self.path.display()));
         self.status = match res {
-            Ok(()) => {
+            Ok(_) => {
                 self.dirty = false;
+                self.orig = self.cfg.clone();
                 format!(
-                    "saved {} · restart sumi to apply runtime and path changes",
+                    "saved {} · [serve] applies at the next Serve API; restart sumi for runtime and path changes",
                     self.path.display()
                 )
             }
@@ -510,5 +615,83 @@ impl Layer for Settings {
     fn activate(&mut self, _st: &mut State) -> Option<Effect> {
         let a = self.ui.focus?;
         self.act(a)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let d =
+            std::env::temp_dir().join(format!("sumi-u8-settings-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d.join("sumi.toml")
+    }
+
+    fn field(s: &mut Settings, f: Field, v: &str) {
+        let i = FIELDS.iter().position(|(x, _, _)| *x == f).unwrap();
+        match s.inputs[i].as_mut() {
+            Some(ti) => ti.set(v),
+            None => s.set(f, v.to_string()),
+        }
+    }
+
+    /// The Serve section writes [serve] through edit_file: comments and other keys stay, only the
+    /// changed keys are written, a cleared field removes its key.
+    #[test]
+    fn serve_section_saves_only_changes_and_keeps_comments() {
+        let p = scratch("serve");
+        let before = "# my notes\n[runtime]\ndevice = \"cpu\" # keep me\n\n[serve]\nport = 5031 # phone port\n";
+        std::fs::write(&p, before).unwrap();
+        let mut s = Settings::open(&p, true);
+        assert_eq!(s.text(Field::ServePort), "5031");
+        assert_eq!(s.text(Field::ServeShowToken), "true");
+        field(&mut s, Field::ServeHost, "0.0.0.0");
+        field(&mut s, Field::ServePort, "6001");
+        field(&mut s, Field::ServeShowToken, "false");
+        s.save();
+        assert!(!s.status.starts_with("error"), "{}", s.status);
+        let after = std::fs::read_to_string(&p).unwrap();
+        assert!(
+            after.starts_with("# my notes\n[runtime]\ndevice = \"cpu\" # keep me\n"),
+            "{after}"
+        );
+        assert!(after.contains("port = 6001 # phone port"), "{after}");
+        let c = Config::parse(&after).unwrap();
+        assert_eq!(
+            (c.serve.host.as_deref(), c.serve.port, c.serve.show_token),
+            (Some("0.0.0.0"), Some(6001), Some(false))
+        );
+        assert!(
+            !after.contains("[paths]") && !after.contains("[ui]"),
+            "untouched sections not written: {after}"
+        );
+        // cleared port: the key goes, the default applies again
+        field(&mut s, Field::ServePort, "");
+        s.save();
+        let c = Config::load(&p).unwrap();
+        assert_eq!(c.serve.port, None);
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    #[test]
+    fn bad_port_is_refused_and_the_file_untouched() {
+        let p = scratch("badport");
+        std::fs::write(&p, "[serve]\nport = 5031\n").unwrap();
+        let mut s = Settings::open(&p, true);
+        field(&mut s, Field::ServePort, "70000");
+        s.save();
+        assert!(s.status.starts_with("error: serve.port"), "{}", s.status);
+        field(&mut s, Field::ServeHost, "bad host");
+        field(&mut s, Field::ServePort, "5031");
+        s.save();
+        assert!(s.status.starts_with("error"), "{}", s.status);
+        assert_eq!(
+            std::fs::read_to_string(&p).unwrap(),
+            "[serve]\nport = 5031\n"
+        );
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
 }
