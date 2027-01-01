@@ -357,6 +357,8 @@ pub struct Engine {
     pub stage: Option<Stage>,
     /// (stage, device) as loaded
     pub devices: Vec<(&'static str, String)>,
+    /// (stage, reason) for stages that asked for CUDA but run on CPU; empty when none did
+    pub cuda_fallbacks: Vec<(&'static str, String)>,
     /// D33 model tier and why it was chosen
     pub tier: crate::Tier,
     pub tier_reason: String,

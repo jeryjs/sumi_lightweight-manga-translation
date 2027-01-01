@@ -428,8 +428,15 @@ impl State {
         }
         match ev {
             EngineEvent::Loading => self.say(Kind::Info, "loading models…"),
-            EngineEvent::Loaded { secs, devices } => {
+            EngineEvent::Loaded {
+                secs,
+                devices,
+                cuda_warning,
+            } => {
                 self.say(Kind::Ok, format!("models loaded in {secs:.1}s"));
+                if let Some(w) = cuda_warning {
+                    self.say(Kind::Warn, w);
+                }
                 self.gpu_hint(&devices);
                 self.loaded = Some(devices);
             }

@@ -269,6 +269,9 @@ fn main() -> Result<()> {
         let e = Engine::load(&cfg)?;
         let mut d = e.devices.clone();
         d.push(("tier", format!("{} ({})", e.tier.as_str(), e.tier_reason)));
+        for (stage, why) in &e.cuda_fallbacks {
+            d.push(("cuda_fallback", format!("{stage}: {why}")));
+        }
         *d2.lock().unwrap() = d;
         Ok(e)
     })?;

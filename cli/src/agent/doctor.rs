@@ -153,6 +153,17 @@ pub fn run(cfg: &Config, tier: Option<&str>, json: bool) -> Result<()> {
         "arch": std::env::consts::ARCH,
         "cores": p.cores,
         "cuda_runtime": p.cuda,
+        // CUDA asked for (device != cpu) but it cannot load: every stage would run on CPU.
+        // Per-stage session failures only show at engine load (log warning, TUI toast).
+        "cuda_fallback": (cfg.runtime.device != "cpu" && !sumi_runtime::runtime::cuda_ready())
+            .then(|| json!({
+                "stages": ["detect", "ocr", "inpaint", "translate"],
+                "reason": if p.cuda {
+                    "CUDA/cuDNN runtime found but could not be loaded"
+                } else {
+                    "no CUDA runtime found"
+                },
+            })),
         "gpu": if gpu { sumi_server::launch::gpu_name() } else { None },
         "device": {"config": cfg.runtime.device, "suggested": p.device()},
         "vram_total_mib": vram_total,

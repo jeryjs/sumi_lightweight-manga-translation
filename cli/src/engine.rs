@@ -303,6 +303,8 @@ pub enum BatchEvent<'a> {
 pub struct EngineHost {
     queue: GpuQueue,
     devices: Devices,
+    /// "stage: reason" for stages that asked for CUDA but run on CPU
+    cuda_fallbacks: Vec<String>,
     pub load_secs: f64,
     pub pref: DevicePref,
 }
@@ -318,18 +320,27 @@ impl EngineHost {
         let t = Instant::now();
         let devices = Arc::new(Mutex::new(Vec::new()));
         let d2 = devices.clone();
+        let fallbacks = Arc::new(Mutex::new(Vec::new()));
+        let f2 = fallbacks.clone();
         let queue = GpuQueue::start(16, move || {
             // OCR is routed by cfg.translate.lang inside the engine (D24)
             let engine = Engine::load(&cfg)?;
             *d2.lock().unwrap() = engine.devices.clone();
+            *f2.lock().unwrap() = engine
+                .cuda_fallbacks
+                .iter()
+                .map(|(s, why)| format!("{s}: {why}"))
+                .collect::<Vec<_>>();
             Ok(engine)
         })
         .context("loading sumi-engine")?;
         let load_secs = t.elapsed().as_secs_f64();
         let list = devices.lock().unwrap().clone();
+        let cuda_fallbacks = fallbacks.lock().unwrap().clone();
         Ok(Self {
             queue,
             devices: Devices::from_engine(&list),
+            cuda_fallbacks,
             load_secs,
             pref,
         })
@@ -337,6 +348,12 @@ impl EngineHost {
 
     pub fn devices(&self) -> &Devices {
         &self.devices
+    }
+
+    /// One warning line when CUDA was requested but some stage runs on CPU.
+    pub fn cuda_fallback_warning(&self) -> Option<String> {
+        (!self.cuda_fallbacks.is_empty())
+            .then(|| format!("CUDA fallback to CPU: {}", self.cuda_fallbacks.join("; ")))
     }
 
     /// One-line summary of the devices each stage resolved to.

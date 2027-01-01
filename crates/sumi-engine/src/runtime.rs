@@ -153,6 +153,10 @@ pub struct Runtime {
     pub threads: usize,
     /// Threads of detector and inpaint CPU sessions (see [`RuntimeConfig::heavy_threads`]).
     pub heavy_threads: usize,
+    /// CUDA was asked for ([`RuntimeConfig::cuda`]), whether or not it loaded.
+    pub cuda_requested: bool,
+    /// Why sessions that wanted CUDA run on CPU, oldest first; [`Runtime::take_fallback`].
+    fallbacks: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     /// CPU sessions trade a little speed for memory: no memory patterns, and no arena for
     /// detector sessions. Set for the phone/low-memory tiers.
     pub low_mem: bool,
@@ -205,6 +209,8 @@ impl Runtime {
             cuda,
             threads: cfg.threads.max(1),
             heavy_threads: heavy_threads(cfg),
+            cuda_requested: cfg.cuda,
+            fallbacks: Default::default(),
             low_mem: false,
         })
     }
@@ -223,6 +229,19 @@ impl Runtime {
         mem_mb: usize,
     ) -> Result<(Session, Device)> {
         self.session_with(model, gpu, mem_mb, true, self.heavy())
+    }
+
+    fn note_fallback(&self, why: String) {
+        let mut f = self.fallbacks.lock().unwrap_or_else(|e| e.into_inner());
+        f.push(why);
+    }
+
+    /// Reasons recorded since the last call (the stage just loaded), first one only.
+    pub fn take_fallback(&self) -> Option<String> {
+        let mut f = self.fallbacks.lock().unwrap_or_else(|e| e.into_inner());
+        let first = f.first().cloned();
+        f.clear();
+        first
     }
 
     /// Heavy-graph threads; the low-memory tiers keep `threads` (phone big.LITTLE cores).
@@ -260,6 +279,9 @@ impl Runtime {
                 .with_intra_threads(threads)?
                 .with_inter_threads(1)?)
         };
+        if gpu && self.cuda_requested && !self.cuda {
+            self.note_fallback("the CUDA/cuDNN runtime could not be loaded".into());
+        }
         if gpu && self.cuda {
             let mut ep = CUDA::default()
                 .with_arena_extend_strategy(ArenaExtendStrategy::SameAsRequested)
@@ -275,11 +297,14 @@ impl Runtime {
             })();
             match built {
                 Ok(s) => return Ok((s, Device::Cuda)),
-                Err(e) => tracing::warn!(
-                    model = %model.display(),
-                    error = %e,
-                    "CUDA session failed; using CPU"
-                ),
+                Err(e) => {
+                    tracing::warn!(
+                        model = %model.display(),
+                        error = %e,
+                        "CUDA session failed; using CPU"
+                    );
+                    self.note_fallback(format!("CUDA session failed: {e}"));
+                }
             }
         }
         let s = (|| -> ort::Result<Session> {

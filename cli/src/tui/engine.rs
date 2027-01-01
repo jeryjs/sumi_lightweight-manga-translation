@@ -21,6 +21,8 @@ pub enum EngineEvent {
     Loaded {
         secs: f64,
         devices: String,
+        /// CUDA requested but some stage fell back to CPU
+        cuda_warning: Option<String>,
     },
     /// the loaded engine was reused for this batch
     Reused {
@@ -198,6 +200,7 @@ fn batch(
                 send(EngineEvent::Loaded {
                     secs: t.elapsed().as_secs_f64(),
                     devices: h.device_summary(),
+                    cuda_warning: h.cuda_fallback_warning(),
                 });
                 *loaded = Some((key, h));
             }

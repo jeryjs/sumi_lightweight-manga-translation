@@ -447,6 +447,11 @@ impl Engine {
             l.chunk = tier.head_chunk();
             Box::new(l)
         };
+        // E9: every stage that asked for CUDA but runs on CPU, with the first reason
+        let mut fallbacks: Vec<(&'static str, String)> = Vec::new();
+        if let Some(why) = rt.take_fallback() {
+            fallbacks.push(("detect", why));
+        }
         let lang = cfg.translate.as_ref().map_or("ja", |t| t.lang.as_str());
         let ocr: Box<dyn Ocr> = match OcrRoute::for_lang(lang) {
             OcrRoute::Charspot => Box::new(
@@ -468,6 +473,16 @@ impl Engine {
         )
         .context("loading inpainter")?;
         inp.set_mode(inp_mode);
+        let ocr_why = rt.take_fallback();
+        if let Some(why) = ocr_why {
+            // OCR and inpaint load back to back; attribute by the device each ended up on
+            if inp.device() == crate::runtime::Device::Cpu {
+                fallbacks.push(("inpaint", why.clone()));
+            }
+            if ocr.device() == "cpu" && cfg.gpu {
+                fallbacks.push(("ocr", why));
+            }
+        }
         let mut devices = vec![
             ("detect", detect.device().to_string()),
             ("ocr", ocr.device().to_string()),
@@ -482,6 +497,12 @@ impl Engine {
                 };
                 let tr = sumi_translate::Router::new(&t.lang, pref, t.settings.clone())
                     .context("loading translator")?;
+                if cfg.gpu && rt.cuda_requested && tr.device() == "cpu" {
+                    fallbacks.push((
+                        "translate",
+                        "local translator could not start on CUDA (see the log)".into(),
+                    ));
+                }
                 devices.push(("translate", tr.device().to_string()));
                 Some(Box::new(SumiTranslator(tr)))
             }
@@ -502,9 +523,13 @@ impl Engine {
             )),
             stage: None,
             devices,
+            cuda_fallbacks: fallbacks,
             tier,
             tier_reason,
         };
+        for (stage, why) in &engine.cuda_fallbacks {
+            tracing::warn!(stage, reason = %why, "CUDA requested but this stage runs on CPU");
+        }
         if cfg.warm_up {
             engine.warm_up().context("warm-up")?;
         }
