@@ -363,3 +363,13 @@
 - Y1 (after M2) covers M52 and Latitude: inpaint model choice on lite-4g, per-stage threads, serialise translate/inpaint
   on small CPUs, faster Fume option (int8/smaller), measured on both devices.
 - E9/M2 real fixes: find runtime/ort/libonnxruntime.so on Linux without ort_dylib; Linux file names in the message.
+
+## U8 (next free slot, before M2) - TUI server bugs found on the Latitude (owner, 2027-01-01)
+- The TUI's in-process server always binds 127.0.0.1; must follow flags > HOST/PORT env > [serve] > 0.0.0.0:5031 like
+  `sumi serve` (a phone can't reach 127.0.0.1).
+- [serve] host/port in sumi.toml are ignored by the TUI server; verify `sumi serve` honours them too.
+- Settings overlay has no Serve section: add host, port, show_token (written via config::edit_file).
+- Logs tab misses model-download and server logs: every log line (downloads, server console, requests, warnings)
+  must reach the Logs tab (D40). Find every path that bypasses the tracing/sumi-log pipeline.
+- Requests/server view shows only the pairing PNG path, no QR: render the half-block QR there as `sumi serve` does
+  (P11 claimed it; not visually verified in the TUI). Screenshots at 80x24 and 150x42, looked at.
