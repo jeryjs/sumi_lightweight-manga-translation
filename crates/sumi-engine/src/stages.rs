@@ -94,13 +94,15 @@ impl Ocr for Paddle {
     }
 }
 
-/// OCR model family for a source language (D24/D49): ja charspot, zh PP-OCRv4, ko PP-OCRv5
-/// korean; anything else reads with charspot.
+/// OCR model family for a source language (D24/D49): ja charspot, zh PP-OCRv4, ko / es fr pt /
+/// ru PP-OCRv5 korean / latin / eslav; anything else reads with charspot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OcrRoute {
     Charspot,
     Paddle,
     Korean,
+    Latin,
+    Cyrillic,
 }
 
 impl OcrRoute {
@@ -108,6 +110,8 @@ impl OcrRoute {
         match lang.split(['-', '_']).next().unwrap_or("") {
             "zh" => Self::Paddle,
             "ko" => Self::Korean,
+            "es" | "fr" | "pt" => Self::Latin,
+            "ru" => Self::Cyrillic,
             _ => Self::Charspot,
         }
     }
@@ -117,6 +121,8 @@ impl OcrRoute {
             Self::Charspot => "ja",
             Self::Paddle => "zh",
             Self::Korean => "ko",
+            Self::Latin => "es",
+            Self::Cyrillic => "ru",
         }
     }
     /// Catalogue id of the route's model (charspot: the base model).
@@ -125,6 +131,8 @@ impl OcrRoute {
             Self::Charspot => "ocr-charspot-base",
             Self::Paddle => "zh-ocr",
             Self::Korean => "ocr-ppocr-korean",
+            Self::Latin => "ocr-ppocr-latin",
+            Self::Cyrillic => "ocr-ppocr-eslav",
         }
     }
 }
@@ -143,8 +151,9 @@ fn load_ocr(
         OcrRoute::Paddle => {
             Box::new(Paddle::load(rt, dir, false, mem).context("loading Chinese OCR")?)
         }
-        OcrRoute::Korean => Box::new(
-            PpOcr::load(rt, dir, route.model_id(), false, mem).context("loading Korean OCR")?,
+        OcrRoute::Korean | OcrRoute::Latin | OcrRoute::Cyrillic => Box::new(
+            PpOcr::load(rt, dir, route.model_id(), false, mem)
+                .with_context(|| format!("loading {}", route.model_id()))?,
         ),
     })
 }
