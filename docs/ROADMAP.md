@@ -327,3 +327,8 @@
   (janky 2.4-5% translation on vs 4.4-9.9% off); worker priority and prefetch pacing fine. 'Translate page' wording ok.
 - Open small: logcat 'buildLayer on TranslationMarkView' warning; TUI Test effective-reasoning line truncated;
   GPU contention when Sumi stages and a local LLM share the GPU (consider stages-on-CPU hint for shared setups).
+
+## Status 2027-01-01 (S5)
+- Done: S5 (sumi 2e87d1a TUI wrap, 5460c3d shared-GPU hint; Tachi 27726c46d4 buildLayer fix, device-verified 0 warnings).
+- Follow-ups: print the hint in doctor text mode; wrap Test sample lines; bench.sh --clear flag with backup + keyguard check.
+- I1b icon round two running with the owner.

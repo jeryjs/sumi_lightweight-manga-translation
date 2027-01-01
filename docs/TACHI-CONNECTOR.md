@@ -81,3 +81,4 @@ Repo `Y:/AndroidStudioProjects/TachiyomiSY`, branch `feat/sumi`. Facts verified 
 - When the PC hotspot is off, the phone reaches the PC over Tailscale (PC 100.64.1.101, phone 100.64.1.102).
 - Wi-Fi-only rule for the translation worker: Wi-Fi or Ethernet transport, metered and VPN allowed (API 28+;
   API 26-27 keep UNMETERED).
+- The M52 is PIN-locked (ask the owner; never store the PIN). screenrecord fails (err -38). busybox pgrep has no -f.
