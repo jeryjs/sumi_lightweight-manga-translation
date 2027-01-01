@@ -332,3 +332,12 @@
 - Done: S5 (sumi 2e87d1a TUI wrap, 5460c3d shared-GPU hint; Tachi 27726c46d4 buildLayer fix, device-verified 0 warnings).
 - Follow-ups (hint in doctor text mode, Test sample wrap, bench.sh --clear) dropped by owner 2027-01-01.
 - I1b icon round two running with the owner.
+
+## Batch 2027-01-01 evening (owner)
+- Accepted as known limitations (owner): lite-4g cover logo, zh watermark, cpu-16g page02 title / とらドラ SFX, h792 small misses.
+- E9 (claude-auto, now): CPU-only detect regression (~16 s vs ~4 s/page in 0.6.1); small lettering on long lines; warn on
+  silent CUDA->CPU fallback; cancel inside single model calls.
+- LS1 (research, now): language sprint es/ko/ru/pt/fr - what works, what breaks, task split.
+- B1a (research, now): bench corpus curation + judge/sheet design; B1 build follows (claude-auto).
+- Queued: T6 Tachi (overlay with crop borders, worker notification strings, long-poll fallback when SSE read times out)
+  when I1b frees its slot; Y1 mobile-8g speed on the M52 (Yakuyomi ideas) after E9 (same engine code).
