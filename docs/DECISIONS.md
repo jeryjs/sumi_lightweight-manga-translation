@@ -465,3 +465,10 @@ and reader/settings strings say "translation". Code markers stay `// Sumi -->`.
   judge net 48.4% (52.6% over all 41 inputs), targeted +4 but a names/terms regression. Latency +0.44 s / +0.95 s.
 - Exception worth knowing: on pages with OCR errors, flash-lite recovered the right text from the image (judge net
   68.8%, 4 fixes / 0 regressions). No gain on clean OCR. Keep the option, off by default, labelled not recommended.
+
+## D43 amended: reasoning default when capability is unknown (owner, 2027-01-01)
+- Unknown reasoning capability: send reasoning_effort "none" first; on a 400/422 naming reasoning, step down
+  none -> minimal -> low -> field omitted; the working level is persisted per profile (reset on base_url/model change).
+- Known capability: unchanged (lowest listed level; mandatory models untouched). reasoning = "provider" sends nothing.
+- Safety net: an empty reply with finish_reason=length counts as a failed step; at "omitted", retry once with more
+  max_tokens and log a warning. Reason: C2 found Gemma4 (llama-swap lists no efforts) spent every token on hidden reasoning.

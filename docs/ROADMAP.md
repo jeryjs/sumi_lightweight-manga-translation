@@ -303,3 +303,8 @@
 - Open follow-ups: context_used can name a page the prompt never got when two jobs race (CD; record at translate time
   + concurrency test); keyring set-secret round trip and a real non-dry-run download unverified (AG2); switch
   SUMI_GUIDE_URL to the github.io page when it exists.
+
+## 2027-01-01 runs
+- R1 run (claude-auto): D43 amended reasoning ladder + empty-reply net; CD context_used race fix + concurrency test.
+- T4 run (claude-auto): M52 pass for C1+P11 and untested leftovers (physical QR scan and refused wording left to owner); webtoon jank fix; D41 reader profiling.
+- Next: resume I1 for the 24 dp reader toggle, chapter-list translated badge and status mark.
