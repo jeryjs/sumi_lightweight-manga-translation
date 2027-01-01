@@ -347,7 +347,8 @@ pub fn probe_vision(s: &OpenAiSettings) -> VisionProbe {
         ],
         "temperature": 0,
     });
-    if let Some(e) = caps::effort(s.reasoning, &s.caps.reasoning) {
+    let neg = s.negotiated.for_endpoint(&s.base_url, s.model_name());
+    if let Some(e) = caps::plan(s.reasoning, &s.caps.reasoning, &neg).value() {
         payload["reasoning_effort"] = serde_json::json!(e);
     }
     let agent = sumi_runtime::http::agent(Some(s.timeout), None, None);

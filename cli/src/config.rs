@@ -465,6 +465,16 @@ pub fn check_translate(t: &Translate) -> Result<()> {
                 p.reasoning
             );
         }
+        if let Some(l) = p
+            .negotiated
+            .as_ref()
+            .and_then(|n| n.reasoning_level.as_deref())
+            .filter(|l| !sumi_translate::caps::valid_reasoning_level(l))
+        {
+            bail!(
+                "translate.profiles.{n}.negotiated.reasoning_level must be minimal, low or omitted (got {l:?})"
+            );
+        }
         if sumi_translate::VisionPref::parse(&p.vision).is_none() {
             bail!(
                 "translate.profiles.{n}.vision must be auto, yes or no (got {:?})",
@@ -879,6 +889,9 @@ fn negotiated_doc(
             t.insert(k, toml_edit::value(true));
         }
     }
+    if let Some(l) = &n.reasoning_level {
+        t.insert("reasoning_level", toml_edit::value(l.as_str()));
+    }
     if let Some(v) = n.probed_vision {
         t.insert("probed_vision", toml_edit::value(v));
     }
@@ -1039,7 +1052,13 @@ mod tests {
         let mut n = sumi_translate::Negotiated::new("http://h/v1", "m");
         n.no_reasoning = true;
         n.format = 2;
+        n.reasoning_level = Some("low".into());
         assert!(write_negotiated(&p, "ls", &n).unwrap());
+        assert!(
+            std::fs::read_to_string(&p)
+                .unwrap()
+                .contains("reasoning_level = \"low\"")
+        );
         let out = std::fs::read_to_string(&p).unwrap();
         assert!(out.starts_with(text), "{out}");
         let c = Config::parse(&out).unwrap();

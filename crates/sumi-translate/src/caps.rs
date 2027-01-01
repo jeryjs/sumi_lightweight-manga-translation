@@ -181,8 +181,59 @@ pub fn apply_override(mut caps: TranslatorCaps, vision: VisionPref) -> Translato
     caps
 }
 
-/// The `reasoning_effort` value to send, or None (send nothing). Only when reasoning support is
-/// known; never provider-specific objects.
+/// Unknown reasoning capability: the `reasoning_effort` levels tried in order, then the field is
+/// omitted (D43 amended). C2: llama-swap lists no efforts for Gemma4, which then spent every
+/// token on hidden reasoning when nothing was sent.
+pub const UNKNOWN_LADDER: [&str; 3] = ["none", "minimal", "low"];
+/// Last rung of [`UNKNOWN_LADDER`]: no `reasoning_effort` field.
+pub const OMITTED: &str = "omitted";
+
+/// A valid persisted `negotiated.reasoning_level`.
+pub fn valid_reasoning_level(s: &str) -> bool {
+    UNKNOWN_LADDER.contains(&s) || s == OMITTED
+}
+
+/// How `reasoning_effort` is chosen for one request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EffortPlan {
+    /// capability known, or the provider default asked for: this value (None = send nothing)
+    Fixed(Option<String>),
+    /// capability unknown: the current ladder rung (None = omitted, the last rung)
+    Ladder(Option<String>),
+}
+
+impl EffortPlan {
+    pub fn value(&self) -> Option<&str> {
+        match self {
+            Self::Fixed(v) | Self::Ladder(v) => v.as_deref(),
+        }
+    }
+    pub fn is_ladder(&self) -> bool {
+        matches!(self, Self::Ladder(_))
+    }
+}
+
+/// The effort for the next request: `provider` sends nothing; a known capability keeps the
+/// lowest-listed-level policy ([`effort`]) unless the field was rejected; an unknown one walks
+/// [`UNKNOWN_LADDER`] from the persisted rung.
+pub fn plan(pref: ReasoningPref, caps: &ReasoningCaps, neg: &Negotiated) -> EffortPlan {
+    if pref == ReasoningPref::Provider {
+        return EffortPlan::Fixed(None);
+    }
+    match caps.supported.value {
+        Some(true) if neg.no_reasoning => EffortPlan::Fixed(None),
+        Some(true) => EffortPlan::Fixed(effort(pref, caps)),
+        Some(false) => EffortPlan::Fixed(None),
+        None => EffortPlan::Ladder(
+            UNKNOWN_LADDER
+                .get(neg.reasoning_rung())
+                .map(|s| s.to_string()),
+        ),
+    }
+}
+
+/// The `reasoning_effort` value to send when reasoning support is known, or None (send nothing);
+/// never provider-specific objects. Unknown support is handled by [`plan`].
 pub fn effort(pref: ReasoningPref, caps: &ReasoningCaps) -> Option<String> {
     if pref == ReasoningPref::Provider || !caps.supported.is_yes() {
         return None;
@@ -206,12 +257,19 @@ pub fn effort(pref: ReasoningPref, caps: &ReasoningCaps) -> Option<String> {
     pick.map(str::to_string)
 }
 
-/// Human description of the effective reasoning mode (Test, logs, identity).
-pub fn effort_desc(pref: ReasoningPref, caps: &ReasoningCaps) -> String {
-    match effort(pref, caps) {
-        Some(e) => format!("reasoning_effort={e}"),
-        None if pref == ReasoningPref::Provider => "provider default".into(),
-        None => "provider default (reasoning control unknown)".into(),
+/// Human description of the effective reasoning mode (Test, logs, engine identity).
+pub fn effort_desc(pref: ReasoningPref, caps: &ReasoningCaps, neg: &Negotiated) -> String {
+    match plan(pref, caps, neg) {
+        EffortPlan::Fixed(Some(e)) => format!("reasoning_effort={e}"),
+        EffortPlan::Fixed(None) if pref == ReasoningPref::Provider => "provider default".into(),
+        EffortPlan::Fixed(None) if caps.supported.value == Some(false) => {
+            "provider default (no reasoning control)".into()
+        }
+        EffortPlan::Fixed(None) => "provider default (reasoning_effort rejected)".into(),
+        EffortPlan::Ladder(Some(e)) => format!("reasoning_effort={e} (capability unknown)"),
+        EffortPlan::Ladder(None) => {
+            "provider default (capability unknown, reasoning_effort rejected)".into()
+        }
     }
 }
 
@@ -389,9 +447,13 @@ pub struct Negotiated {
     pub format: u8,
     #[serde(default, skip_serializing_if = "is_false")]
     pub no_max_tokens: bool,
-    /// `reasoning_effort` was rejected
+    /// `reasoning_effort` was rejected (capability known)
     #[serde(default, skip_serializing_if = "is_false")]
     pub no_reasoning: bool,
+    /// working rung of [`UNKNOWN_LADDER`] when the capability is unknown: None = "none" (never
+    /// stepped down), else "minimal" | "low" | "omitted"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_level: Option<String>,
     /// an image content part was rejected
     #[serde(default, skip_serializing_if = "is_false")]
     pub no_vision: bool,
@@ -426,7 +488,31 @@ impl Negotiated {
     }
     /// Nothing negotiated down yet.
     pub fn is_fresh(&self) -> bool {
-        self.format == 0 && !self.no_max_tokens && !self.no_reasoning && !self.no_vision
+        self.format == 0
+            && !self.no_max_tokens
+            && !self.no_reasoning
+            && self.reasoning_level.is_none()
+            && !self.no_vision
+    }
+    /// Rung of [`UNKNOWN_LADDER`] (its length = omitted).
+    pub fn reasoning_rung(&self) -> usize {
+        match self.reasoning_level.as_deref() {
+            None => 0,
+            Some(l) => UNKNOWN_LADDER
+                .iter()
+                .position(|x| *x == l)
+                .unwrap_or(UNKNOWN_LADDER.len()),
+        }
+    }
+    /// One rung down the unknown-capability ladder; false = already omitted.
+    pub fn step_reasoning(&mut self) -> bool {
+        let r = self.reasoning_rung();
+        if r >= UNKNOWN_LADDER.len() {
+            return false;
+        }
+        let next = UNKNOWN_LADDER.get(r + 1).copied().unwrap_or(OMITTED);
+        self.reasoning_level = Some(next.to_string());
+        true
     }
     pub fn format_name(&self) -> &'static str {
         match self.format {
@@ -542,6 +628,51 @@ mod tests {
         ));
         assert!(!rejects_image(401, "bad key for image endpoint"));
         assert!(rejects_reasoning(400, "Unknown name \"reasoning_effort\""));
+    }
+
+    #[test]
+    fn unknown_capability_walks_the_ladder() {
+        let unknown = ReasoningCaps::default();
+        let mut n = Negotiated::new("http://h/v1", "m");
+        let p = |n: &Negotiated| plan(ReasoningPref::Lowest, &unknown, n);
+        assert_eq!(p(&n), EffortPlan::Ladder(Some("none".into())));
+        // "off" and the default behave the same when the capability is unknown
+        assert_eq!(plan(ReasoningPref::Off, &unknown, &n), p(&n));
+        assert_eq!(
+            plan(ReasoningPref::Provider, &unknown, &n),
+            EffortPlan::Fixed(None)
+        );
+        let mut seen = vec![];
+        while n.step_reasoning() {
+            seen.push(n.reasoning_level.clone().unwrap());
+            assert!(!n.is_fresh());
+        }
+        assert_eq!(seen, ["minimal", "low", "omitted"]);
+        assert_eq!(p(&n), EffortPlan::Ladder(None));
+        assert!(effort_desc(ReasoningPref::Lowest, &unknown, &n).starts_with("provider default"));
+        assert!(valid_reasoning_level("low") && valid_reasoning_level(OMITTED));
+        assert!(!valid_reasoning_level("high"));
+        // known capability: unchanged policy, ladder state ignored
+        let known = ReasoningCaps {
+            supported: Known::yes(CapSource::Preset),
+            efforts: vec!["minimal".into(), "low".into()],
+            mandatory: false,
+        };
+        assert_eq!(
+            plan(ReasoningPref::Lowest, &known, &n),
+            EffortPlan::Fixed(Some("minimal".into()))
+        );
+        let no = ReasoningCaps {
+            supported: Known::no(CapSource::Metadata),
+            ..Default::default()
+        };
+        assert_eq!(plan(ReasoningPref::Off, &no, &n), EffortPlan::Fixed(None));
+        // reset on endpoint change
+        assert!(
+            n.for_endpoint("http://h/v1", "other")
+                .reasoning_level
+                .is_none()
+        );
     }
 
     #[test]

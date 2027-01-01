@@ -119,10 +119,7 @@ impl OpenAiSettings {
         let n = self
             .negotiated
             .for_endpoint(&self.base_url, self.model_name());
-        if n.no_reasoning {
-            return "provider default (reasoning_effort rejected)".into();
-        }
-        caps::effort_desc(self.reasoning, &self.caps.reasoning)
+        caps::effort_desc(self.reasoning, &self.caps.reasoning, &n)
     }
     /// Page images are sent (accepted and not rejected before).
     pub fn accepts_image(&self) -> bool {
@@ -590,10 +587,7 @@ impl OpenAiCompat {
 
     /// Effective reasoning mode right now.
     pub fn reasoning_mode(&self) -> String {
-        if self.negotiated().no_reasoning {
-            return "provider default (reasoning_effort rejected)".into();
-        }
-        caps::effort_desc(self.reasoning, &self.caps.reasoning)
+        caps::effort_desc(self.reasoning, &self.caps.reasoning, &self.negotiated())
     }
 
     /// POST one chat request for the blocks `ids` -> `lines` at the strictest format the endpoint
@@ -610,6 +604,8 @@ impl OpenAiCompat {
         extras: &PageExtras,
     ) -> Result<String> {
         let url = format!("{}/chat/completions", self.base_url);
+        // the one extra-max_tokens retry once no reasoning step is left (D43 amended)
+        let mut boosted = false;
         loop {
             let neg = self.negotiated();
             let level = neg.format;
@@ -622,11 +618,8 @@ impl OpenAiCompat {
                 .image
                 .as_deref()
                 .filter(|_| self.caps.vision.is_yes() && !neg.no_vision);
-            let effort = if neg.no_reasoning {
-                None
-            } else {
-                caps::effort(self.reasoning, &self.caps.reasoning)
-            };
+            let plan = caps::plan(self.reasoning, &self.caps.reasoning, &neg);
+            let effort = plan.value().map(str::to_string);
             let opts = PromptOptions {
                 instructions: &extras.instructions,
                 image: image.is_some(),
@@ -655,7 +648,8 @@ impl OpenAiCompat {
             if send_max {
                 // ~4 chars a token: room for every capped answer plus the JSON around it
                 let chars: usize = lines.iter().map(|l| cap(l) + 16).sum();
-                payload["max_tokens"] = json!(chars / 3 + 256);
+                let base = chars / 3 + 256;
+                payload["max_tokens"] = json!(if boosted { base * 4 + 2048 } else { base });
             }
             if let Some(f) = response_format(level, ids, lines) {
                 payload["response_format"] = f;
@@ -681,15 +675,41 @@ impl OpenAiCompat {
                     if msg.is_null() {
                         bail!("no message in the response: {}", snip(&body));
                     }
-                    return Ok(msg["content"].as_str().unwrap_or_default().to_string());
+                    let content = msg["content"].as_str().unwrap_or_default().to_string();
+                    let cut = data["choices"][0]["finish_reason"].as_str() == Some("length");
+                    if !(cut && content.trim().is_empty()) {
+                        return Ok(content);
+                    }
+                    // every token went to hidden reasoning: a failed step (D43 amended)
+                    if plan.is_ladder() && effort.is_some() {
+                        tracing::warn!(url = %url, effort = ?effort, "empty reply cut off by max_tokens, stepping reasoning_effort down");
+                        self.step_down(|n| {
+                            n.step_reasoning();
+                        });
+                        continue;
+                    }
+                    if effort.is_none() && send_max && !boosted {
+                        tracing::warn!(url = %url, "empty reply cut off by max_tokens with no reasoning control left, retrying once with more max_tokens");
+                        boosted = true;
+                        continue;
+                    }
+                    tracing::warn!(url = %url, effort = ?effort, "empty reply cut off by max_tokens");
+                    return Ok(content);
                 }
                 400 | 422 if send_max && body.contains("max_tokens") => {
                     tracing::warn!(url = %url, status, "endpoint rejected max_tokens, not sending it");
                     self.step_down(|n| n.no_max_tokens = true);
                 }
                 s if effort.is_some() && caps::rejects_reasoning(s, &body) => {
-                    tracing::warn!(url = %url, status, reply = %snip(&body), "endpoint rejected reasoning_effort, not sending it");
-                    self.step_down(|n| n.no_reasoning = true);
+                    if plan.is_ladder() {
+                        tracing::warn!(url = %url, status, effort = ?effort, reply = %snip(&body), "endpoint rejected reasoning_effort, stepping down");
+                        self.step_down(|n| {
+                            n.step_reasoning();
+                        });
+                    } else {
+                        tracing::warn!(url = %url, status, reply = %snip(&body), "endpoint rejected reasoning_effort, not sending it");
+                        self.step_down(|n| n.no_reasoning = true);
+                    }
                 }
                 s if image.is_some() && caps::rejects_image(s, &body) => {
                     tracing::warn!(url = %url, status, reply = %snip(&body), "endpoint rejected the page image, not sending it");
@@ -921,3 +941,6 @@ mod tests {
         assert!(response_format(PLAIN, &i, &l).is_none());
     }
 }
+
+#[cfg(test)]
+mod ladder_tests;
