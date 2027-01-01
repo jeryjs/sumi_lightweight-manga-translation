@@ -344,3 +344,13 @@
   default, none = off, no pref migration (unshipped); AutoTranslatePolicy honours each mode)
   when I1b frees its slot; Y1 mobile-8g speed on the M52 (Yakuyomi ideas) after E9 (same engine code).
 - I1b done (Tachi d26917d627): translate_circle / translate_circle_outline for translated/failed chapters; reader toggle stays stock Translate; no status mark. Spec .research/i1/final-24dp.md. T6 can start.
+
+## lite-4g models deleted upstream (2027-01-01)
+- neavo deleted LGLayout-20261229 / LGTextMask-20261229 (HF 401 without token, 404 with); fresh lite-4g installs fail.
+  Local copies on the PC match the catalogue hashes.
+- Owner: switch to neavo/LGLayout-20270101-v2 + LGTextMask-20270101-v2 now (not a drop-in: layout gains a 32-prototype
+  mask head and min_long/max_upscale preprocessing; textmask adds is_vertical/sin/cos orientation outputs).
+- M2 (queued first after E9, before L1): wire v2 into the engine + catalogue (urls, sizes, sha256), lite-4g corpus
+  before/after with crops looked at, M52 lite-4g timing; audit every third-party catalogue URL.
+- E9 extras: runtime-missing message names onnxruntime.dll/sumi.exe on Linux (should be libonnxruntime.so/sumi);
+  stale "~16 s/page" CPU hint.
