@@ -258,6 +258,33 @@ pub fn missing_required(opts: &PipelineOptions) -> Vec<String> {
         .collect()
 }
 
+/// Delete a catalogue model's files under `models` (only the catalogued files, then the
+/// folder if it is left empty). Returns the bytes freed.
+pub fn delete_model(m: &Model, models: &Path) -> Result<u64> {
+    let dir = m.path(models);
+    let mut freed = 0;
+    for f in &m.files {
+        let p = dir.join(&f.path);
+        if let Ok(md) = std::fs::metadata(&p) {
+            std::fs::remove_file(&p).with_context(|| format!("deleting {}", p.display()))?;
+            freed += md.len();
+        }
+    }
+    // a file's own sub-folders, then the model folder, only when empty
+    let mut subdirs: Vec<PathBuf> = m
+        .files
+        .iter()
+        .filter_map(|f| dir.join(&f.path).parent().map(Path::to_path_buf))
+        .filter(|p| p != &dir && p.starts_with(&dir))
+        .collect();
+    subdirs.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
+    subdirs.dedup();
+    for d in subdirs.iter().chain(std::iter::once(&dir)) {
+        let _ = std::fs::remove_dir(d);
+    }
+    Ok(freed)
+}
+
 /// How to get a model that has no download URL.
 pub fn export_hint(m: &Model) -> String {
     match &m.export {

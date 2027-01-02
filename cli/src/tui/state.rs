@@ -2,10 +2,11 @@
 //! thread: file pickers, the GPU probe, downloads, the catalogue refresh and clipboard reads
 //! run on their own threads and report back as [`Msg`]s through the [`Waker`].
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use sumi::engine::{PipelineOptions, default_out_dir};
@@ -31,6 +32,17 @@ pub struct PageState {
     pub error: Option<String>,
 }
 
+/// A model row's place in the download queue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DlState {
+    Idle,
+    /// position in the queue, 1 = next
+    Queued(usize),
+    /// percent of the current file
+    Running(u8),
+    Failed(String),
+}
+
 /// The current (or last) batch.
 pub struct Batch {
     pub pages: Vec<PageState>,
@@ -49,62 +61,182 @@ pub enum Pick {
 
 #[derive(Debug)]
 pub enum DlMsg {
+    /// the worker took this item off the queue
+    Started(String),
     Ev(DlEvent),
-    Failed(String, String),
+    /// an item ended: None = ok, Some(error); a cancelled item reports "cancelled"
+    Ended(String, Option<String>),
+    /// the queue ran dry and the worker stopped
     Finished,
 }
 
+/// One queued download: a catalogue model or the platform ONNX Runtime (U9).
+#[derive(Debug, Clone)]
+pub enum DlItem {
+    Model(Box<Model>),
+    Ort,
+}
+
+impl DlItem {
+    pub fn id(&self) -> &str {
+        match self {
+            DlItem::Model(m) => &m.id,
+            DlItem::Ort => sumi_runtime::ortfetch::ID,
+        }
+    }
+}
+
+/// The download queue (U9): Get on several models queues them; one worker thread fetches them in
+/// order. Queued items can be removed; the current one is cancelled with its own flag, so the
+/// rest of the queue continues.
 pub struct Download {
-    cancel: Arc<AtomicBool>,
+    /// the whole queue: stop after the current item, drop the rest
+    cancel_all: Arc<AtomicBool>,
+    /// the item being fetched
+    cancel_item: Arc<Mutex<Arc<AtomicBool>>>,
+    queue: Arc<Mutex<VecDeque<DlItem>>>,
     pub current: String,
     pub file: String,
     pub done: u64,
     pub total: u64,
-    failed: Vec<String>,
+    /// ids that ended with an error this session (shown per row, cleared on a new Get)
+    pub failed: Vec<(String, String)>,
+    /// ids finished ok in this queue run
+    pub ok: Vec<String>,
 }
 
 impl Download {
-    fn spawn(list: Vec<Model>, waker: Waker) -> Self {
-        let cancel = Arc::new(AtomicBool::new(false));
-        let c = cancel.clone();
+    fn spawn(first: Vec<DlItem>, waker: Waker) -> Self {
+        let cancel_all = Arc::new(AtomicBool::new(false));
+        let cancel_item = Arc::new(Mutex::new(Arc::new(AtomicBool::new(false))));
+        let queue = Arc::new(Mutex::new(first.into_iter().collect::<VecDeque<_>>()));
+        let (c_all, c_item, q) = (cancel_all.clone(), cancel_item.clone(), queue.clone());
         let dir = sumi::config::models_dir();
+        let root = sumi::config::project_root();
         std::thread::Builder::new()
             .name("sumi-download".into())
             .spawn(move || {
-                for m in list {
-                    if c.load(Ordering::Relaxed) {
+                loop {
+                    if c_all.load(Ordering::Relaxed) {
                         break;
                     }
+                    let Some(item) = q.lock().expect("download queue").pop_front() else {
+                        break;
+                    };
+                    let flag = Arc::new(AtomicBool::new(false));
+                    *c_item.lock().expect("download flag") = flag.clone();
+                    let id = item.id().to_string();
+                    waker.send(Msg::Download(DlMsg::Started(id.clone())));
                     let w = waker.clone();
-                    tracing::info!(target: "sumi::download", model = %m.id, dir = %m.path(&dir).display(), "downloading");
-                    let r = models::fetch_model(&m, &dir, &c, &mut |ev| {
+                    let mut on = |ev: DlEvent| {
                         log_download(&ev);
                         w.send(Msg::Download(DlMsg::Ev(ev)));
-                    });
-                    match r {
-                        Ok(()) => tracing::info!(target: "sumi::download", model = %m.id, "downloaded (sha256 verified)"),
+                    };
+                    let r = match &item {
+                        DlItem::Model(m) => {
+                            tracing::info!(target: "sumi::download", model = %m.id, dir = %m.path(&dir).display(), "downloading");
+                            models::fetch_model(m, &dir, &flag, &mut on)
+                        }
+                        DlItem::Ort => {
+                            tracing::info!(target: "sumi::download", model = %id, version = sumi_runtime::ortfetch::VERSION, "downloading");
+                            sumi_runtime::ortfetch::fetch_ort(&root, &flag, &mut on).map(|_| ())
+                        }
+                    };
+                    let err = match r {
+                        Ok(()) => {
+                            tracing::info!(target: "sumi::download", model = %id, "downloaded (sha256 verified)");
+                            None
+                        }
+                        Err(_) if flag.load(Ordering::Relaxed) => {
+                            tracing::info!(target: "sumi::download", model = %id, "download cancelled");
+                            Some("cancelled".to_string())
+                        }
                         Err(e) => {
                             let e = format!("{e:#}");
-                            tracing::warn!(target: "sumi::download", model = %m.id, error = %e, "download failed");
-                            waker.send(Msg::Download(DlMsg::Failed(m.id.clone(), e)));
+                            tracing::warn!(target: "sumi::download", model = %id, error = %e, "download failed");
+                            Some(e)
                         }
-                    }
+                    };
+                    waker.send(Msg::Download(DlMsg::Ended(id, err)));
                 }
                 waker.send(Msg::Download(DlMsg::Finished));
             })
             .expect("spawn download thread");
         Self {
-            cancel,
+            cancel_all,
+            cancel_item,
+            queue,
             current: String::new(),
             file: String::new(),
             done: 0,
             total: 0,
             failed: Vec::new(),
+            ok: Vec::new(),
         }
     }
 
+    /// A queue without its worker (tests: queue bookkeeping, row states, drawing).
+    #[cfg(test)]
+    pub fn idle_queue(items: Vec<DlItem>) -> Self {
+        Self {
+            cancel_all: Arc::new(AtomicBool::new(false)),
+            cancel_item: Arc::new(Mutex::new(Arc::new(AtomicBool::new(false)))),
+            queue: Arc::new(Mutex::new(items.into_iter().collect())),
+            current: String::new(),
+            file: String::new(),
+            done: 0,
+            total: 0,
+            failed: Vec::new(),
+            ok: Vec::new(),
+        }
+    }
+
+    /// Stop the current item and drop everything queued.
     pub fn cancel(&self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel_all.store(true, Ordering::Relaxed);
+        self.queue.lock().expect("download queue").clear();
+        self.cancel_item
+            .lock()
+            .expect("download flag")
+            .store(true, Ordering::Relaxed);
+    }
+
+    /// Append items not queued or running yet; returns how many were added.
+    fn push(&self, items: Vec<DlItem>) -> usize {
+        let mut q = self.queue.lock().expect("download queue");
+        let mut n = 0;
+        for it in items {
+            if it.id() != self.current && !q.iter().any(|x| x.id() == it.id()) {
+                q.push_back(it);
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// Ids waiting, in order.
+    pub fn queued(&self) -> Vec<String> {
+        self.queue
+            .lock()
+            .expect("download queue")
+            .iter()
+            .map(|i| i.id().to_string())
+            .collect()
+    }
+
+    /// Cancel one id: the running item stops (the queue goes on), a queued one is removed.
+    fn cancel_one(&self, id: &str) -> bool {
+        if id == self.current {
+            self.cancel_item
+                .lock()
+                .expect("download flag")
+                .store(true, Ordering::Relaxed);
+            return true;
+        }
+        let mut q = self.queue.lock().expect("download queue");
+        let n = q.len();
+        q.retain(|i| i.id() != id);
+        q.len() != n
     }
 }
 
@@ -150,6 +282,8 @@ pub struct State {
     pub ort: Option<PathBuf>,
     pub cuda: bool,
     pub dl: Option<Download>,
+    /// failures of the last download queue (per-row marks until the next Get)
+    pub dl_failed: Vec<(String, String)>,
     engine: Option<EngineWorker>,
     pub batch: Option<Batch>,
     /// device summary of the loaded engine
@@ -207,6 +341,7 @@ impl State {
             ort: None,
             cuda: false,
             dl: None,
+            dl_failed: Vec::new(),
             engine: None,
             batch: None,
             loaded: None,
@@ -542,22 +677,135 @@ impl State {
         }
     }
 
-    /// Download these models (re-exports without a URL are reported, not fetched).
+    /// Download these models (re-exports without a URL are reported, not fetched): starts the
+    /// queue, or appends to the running one.
     pub fn download(&mut self, list: Vec<Model>) {
-        if self.dl.is_some() || self.running() {
-            return;
-        }
         let (get, skip): (Vec<Model>, Vec<Model>) =
             list.into_iter().partition(|m| !m.urls.is_empty());
         if let Some(m) = skip.first() {
             self.say(Kind::Warn, format!("{}: {}", m.id, models::export_hint(m)));
         }
-        if get.is_empty() {
+        self.enqueue(
+            get.into_iter()
+                .map(|m| DlItem::Model(Box::new(m)))
+                .collect(),
+        );
+    }
+
+    /// Fetch ONNX Runtime for this platform into runtime/ort (U9).
+    pub fn download_ort(&mut self) {
+        if sumi_runtime::ortfetch::pin().is_none() {
+            self.say(
+                Kind::Warn,
+                format!(
+                    "no ONNX Runtime download for this platform: {}",
+                    sumi_runtime::runtime::ort_missing_hint()
+                ),
+            );
             return;
         }
-        let ids: Vec<&str> = get.iter().map(|m| m.id.as_str()).collect();
-        self.say(Kind::Info, format!("downloading {}…", ids.join(", ")));
-        self.dl = Some(Download::spawn(get, self.waker.clone()));
+        self.enqueue(vec![DlItem::Ort]);
+    }
+
+    fn enqueue(&mut self, items: Vec<DlItem>) {
+        if items.is_empty() {
+            return;
+        }
+        if self.running() {
+            self.say(Kind::Warn, "a job is running: download after it finishes");
+            return;
+        }
+        let ids: Vec<String> = items.iter().map(|i| i.id().to_string()).collect();
+        match &mut self.dl {
+            Some(d) => {
+                d.failed.retain(|(k, _)| !ids.contains(k));
+                let n = d.push(items);
+                if n > 0 {
+                    self.say(Kind::Info, format!("queued {}", ids.join(", ")));
+                }
+            }
+            None => {
+                self.say(Kind::Info, format!("downloading {}…", ids.join(", ")));
+                let mut d = Download::spawn(items, self.waker.clone());
+                d.failed = std::mem::take(&mut self.dl_failed);
+                d.failed.retain(|(k, _)| !ids.contains(k));
+                self.dl = Some(d);
+            }
+        }
+    }
+
+    /// Stop one queued or running download (the rest of the queue continues).
+    pub fn cancel_one(&mut self, id: &str) {
+        if let Some(d) = &self.dl
+            && d.cancel_one(id)
+        {
+            self.say(Kind::Warn, format!("{id}: cancelled"));
+        }
+    }
+
+    /// Where a model stands in the download queue, for its row.
+    pub fn dl_state(&self, id: &str) -> DlState {
+        if let Some(d) = &self.dl {
+            if d.current == id {
+                return DlState::Running(
+                    (d.done * 100).checked_div(d.total).unwrap_or(0).min(100) as u8
+                );
+            }
+            if let Some(i) = d.queued().iter().position(|k| k == id) {
+                return DlState::Queued(i + 1);
+            }
+        }
+        let failed = self.dl.as_ref().map_or(&self.dl_failed, |d| &d.failed);
+        match failed.iter().find(|(k, _)| k == id) {
+            Some((_, e)) => DlState::Failed(e.clone()),
+            None => DlState::Idle,
+        }
+    }
+
+    /// Whether model `id` can be deleted now, or why not.
+    pub fn delete_block(&self, id: &str) -> Option<&'static str> {
+        if matches!(self.dl_state(id), DlState::Running(_) | DlState::Queued(_)) {
+            return Some("in the download queue");
+        }
+        if self.running() && self.in_use(id) {
+            return Some("in use by the running job");
+        }
+        if self.server.as_ref().is_some_and(|s| s.running()) && self.in_use(id) {
+            return Some("in use by the API server");
+        }
+        None
+    }
+
+    /// The model is part of the current selection (needed now).
+    fn in_use(&self, id: &str) -> bool {
+        self.models
+            .iter()
+            .any(|m| m.model.id == id && m.need == Need::Required)
+    }
+
+    /// Delete an installed model's files (and its folder when nothing else is left in it). The
+    /// idle engine is unloaded first so no file is held open.
+    pub fn delete_model(&mut self, id: &str) {
+        if let Some(why) = self.delete_block(id) {
+            self.say(Kind::Warn, format!("{id}: not deleted, {why}"));
+            return;
+        }
+        let Some(m) = self.models.iter().find(|m| m.model.id == id).cloned() else {
+            return;
+        };
+        if let Some(e) = &self.engine {
+            e.unload();
+            self.loaded = None;
+        }
+        let r = models::delete_model(&m.model, &sumi::config::models_dir());
+        self.refresh_models();
+        match r {
+            Ok(freed) => {
+                tracing::info!(target: "sumi::download", model = %id, freed = %models::human(freed), "deleted");
+                self.say(Kind::Ok, format!("deleted {id} ({})", models::human(freed)));
+            }
+            Err(e) => self.say(Kind::Error, format!("{id}: {e:#}")),
+        }
     }
 
     /// Missing models that are needed for the current settings.
@@ -579,14 +827,15 @@ impl State {
     pub fn on_download(&mut self, m: DlMsg) {
         let Some(d) = &mut self.dl else { return };
         match m {
+            DlMsg::Started(id) => {
+                d.current = id;
+                d.file.clear();
+                d.done = 0;
+                d.total = 0;
+            }
             DlMsg::Ev(DlEvent::File {
-                key,
-                path,
-                index,
-                count,
-                ..
+                path, index, count, ..
             }) => {
-                d.current = key;
                 d.file = format!("{path} ({}/{count})", index + 1);
             }
             DlMsg::Ev(DlEvent::Bytes { done, total, .. }) => {
@@ -594,18 +843,34 @@ impl State {
                 d.total = total;
             }
             DlMsg::Ev(DlEvent::Done { .. }) => {}
-            DlMsg::Failed(key, e) => d.failed.push(format!("{key}: {e}")),
+            DlMsg::Ended(id, err) => {
+                d.current.clear();
+                match err {
+                    None => d.ok.push(id),
+                    Some(e) if e == "cancelled" => {}
+                    Some(e) => d.failed.push((id, e)),
+                }
+                // installed state per row follows each item, not only the end of the queue
+                self.refresh_models();
+            }
             DlMsg::Finished => {
-                let failed = std::mem::take(&mut d.failed);
-                let cancelled = d.cancel.load(Ordering::Relaxed);
-                self.dl = None;
+                let cancelled = d.cancel_all.load(Ordering::Relaxed);
+                let Some(d) = self.dl.take() else { return };
+                self.dl_failed = d.failed;
                 self.refresh_models();
                 let (k, m) = if cancelled {
-                    (Kind::Warn, "download cancelled".to_string())
-                } else if !failed.is_empty() {
+                    (Kind::Warn, "downloads cancelled".to_string())
+                } else if !self.dl_failed.is_empty() {
                     (
                         Kind::Error,
-                        format!("download failed: {}", failed.join("; ")),
+                        format!(
+                            "download failed: {}",
+                            self.dl_failed
+                                .iter()
+                                .map(|(k, e)| format!("{k}: {e}"))
+                                .collect::<Vec<_>>()
+                                .join("; ")
+                        ),
                     )
                 } else if let Some(b) = self.blocker() {
                     (Kind::Warn, b)
@@ -620,7 +885,7 @@ impl State {
     pub fn cancel_download(&mut self) {
         if let Some(d) = &self.dl {
             d.cancel();
-            self.say(Kind::Warn, "cancelling download…");
+            self.say(Kind::Warn, "cancelling downloads…");
         }
     }
 
@@ -864,5 +1129,105 @@ mod log_tests {
         assert_eq!(r[0].message, "file 1/2");
         assert_eq!(r[0].field("model"), Some("ocr-x"));
         assert_eq!(r[0].field("size"), Some("2.5 MB"));
+    }
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use super::*;
+
+    fn model(id: &str) -> Model {
+        sumi_engine::catalog::Catalog::embedded()
+            .get(id)
+            .cloned()
+            .expect("catalogue id")
+    }
+
+    fn item(id: &str) -> DlItem {
+        DlItem::Model(Box::new(model(id)))
+    }
+
+    #[test]
+    fn push_skips_running_and_queued_ids() {
+        let mut d = Download::idle_queue(vec![item("inpaint-nano")]);
+        d.current = "translate".into();
+        let n = d.push(vec![
+            item("inpaint-nano"),
+            item("translate"),
+            item("lglayout"),
+            DlItem::Ort,
+        ]);
+        assert_eq!(n, 2);
+        assert_eq!(d.queued(), ["inpaint-nano", "lglayout", "onnxruntime"]);
+    }
+
+    #[test]
+    fn cancel_one_removes_queued_or_flags_the_current() {
+        let mut d = Download::idle_queue(vec![item("inpaint-nano"), item("lglayout")]);
+        d.current = "translate".into();
+        assert!(d.cancel_one("lglayout"));
+        assert_eq!(d.queued(), ["inpaint-nano"]);
+        // the current item gets its own flag; the queue and the whole-queue flag stay
+        assert!(d.cancel_one("translate"));
+        assert!(d.cancel_item.lock().unwrap().load(Ordering::Relaxed));
+        assert!(!d.cancel_all.load(Ordering::Relaxed));
+        assert_eq!(d.queued(), ["inpaint-nano"]);
+        assert!(!d.cancel_one("not-there"));
+        d.cancel();
+        assert!(d.queued().is_empty() && d.cancel_all.load(Ordering::Relaxed));
+    }
+
+    fn state() -> State {
+        let (w, _rx) = super::super::shell::channel_pair();
+        State::new(
+            PipelineOptions::default(),
+            DevicePref::Cpu,
+            None,
+            Vec::new(),
+            w,
+        )
+    }
+
+    #[test]
+    fn rows_show_queue_state_and_deletes_are_guarded() {
+        let mut st = state();
+        let mut d = Download::idle_queue(vec![item("lglayout")]);
+        d.current = "inpaint-nano".into();
+        d.done = 50;
+        d.total = 200;
+        d.failed.push(("translate".into(), "HTTP 404".into()));
+        st.dl = Some(d);
+        assert_eq!(st.dl_state("inpaint-nano"), DlState::Running(25));
+        assert_eq!(st.dl_state("lglayout"), DlState::Queued(1));
+        assert_eq!(st.dl_state("translate"), DlState::Failed("HTTP 404".into()));
+        assert_eq!(st.dl_state("ocr-hayai"), DlState::Idle);
+        assert!(st.delete_block("lglayout").is_some());
+        assert!(st.delete_block("inpaint-nano").is_some());
+        assert_eq!(st.delete_block("ocr-hayai"), None);
+    }
+
+    #[test]
+    fn delete_removes_only_catalogued_files() {
+        let root = std::env::temp_dir().join(format!("sumi-del-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let m = model("inpaint-nano");
+        let dir = m.path(&root);
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in &m.files {
+            let p = dir.join(&f.path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, b"1234").unwrap();
+        }
+        let freed = models::delete_model(&m, &root).unwrap();
+        assert_eq!(freed, 4 * m.files.len() as u64);
+        assert!(!dir.exists(), "empty model folder removed");
+        // a user file in the folder survives, and so does the folder
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(&m.files[0].path), b"x").unwrap();
+        std::fs::write(dir.join("notes.txt"), b"mine").unwrap();
+        models::delete_model(&m, &root).unwrap();
+        assert!(dir.join("notes.txt").is_file());
+        assert!(!dir.join(&m.files[0].path).exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
