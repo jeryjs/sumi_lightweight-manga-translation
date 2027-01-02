@@ -415,3 +415,4 @@
 - TUI Models > Manage: queue downloads (click Get on many, they download in order) and delete installed models.
 - lite-4g/mobile-8g: translate model not required; default translator external/online (D50).
 - Future: target languages beyond English (English default).
+- U9 task 7 (owner): Choose models > Translate section per language: one row per source (ja, zh, ko, es/fr/pt, ru, Other) with a dropdown of local models serving that language + endpoint profiles; same data as [translate.route]; shows the D50 online default on lite-4g/mobile-8g. Replaces the single Translate pick (misleading).
