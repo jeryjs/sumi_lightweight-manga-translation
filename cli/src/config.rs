@@ -817,6 +817,8 @@ pub fn runtime_settings() -> sumi_runtime::runtime::RuntimeSettings {
         cudnn_bin: c.paths.cudnn_bin.clone(),
         gpu_mem_mb: c.runtime.gpu_mem_mb,
         threads: c.runtime.threads,
+        // same rule as the engine's sessions (RuntimeConfig::from_root)
+        no_intra_spin: sumi_runtime::hardware::cpu().small(),
     }
 }
 

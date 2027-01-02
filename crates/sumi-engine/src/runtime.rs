@@ -51,6 +51,14 @@ pub struct RuntimeConfig {
     /// the core count capped at [`HEAVY_THREADS_MAX`], never below `threads`. Small graphs
     /// (OCR crops, translators) get slower past ~8 threads, these keep scaling (E9).
     pub heavy_threads: usize,
+    /// ORT intra-op worker threads spin while waiting for work. Faster on an idle machine,
+    /// but idle spinning pools steal cores from the other sessions running at the same time.
+    pub intra_spin: bool,
+    /// Run translate and inpaint one after the other instead of side by side (small CPUs,
+    /// where both fight for the same cores).
+    pub serial_translate: bool,
+    /// CPU threads of the local translator sessions (Fume); 0 = its built-in default.
+    pub translate_threads: usize,
     /// CUDA arena cap (MiB, 0 = none) for sessions sumi-runtime builds: the translators (Fume).
     pub translate_mem_mb: usize,
 }
@@ -77,8 +85,13 @@ impl RuntimeConfig {
             extra_dll_dirs: extra,
             cuda_bin: None,
             cuda: true,
-            threads: 8,
+            // Y1: the fastest cluster's cores, at most 8 (big.LITTLE phones: the big cores only)
+            threads: sumi_runtime::hardware::cpu().default_threads(8),
             heavy_threads: 0,
+            // Y1: small CPUs (<= 4 logical cores) sleep idle workers and translate before inpaint
+            intra_spin: !sumi_runtime::hardware::cpu().small(),
+            serial_translate: sumi_runtime::hardware::cpu().small(),
+            translate_threads: 0,
             // I3c: Fume (int8) needs ~1.07 GB with no cap, so 1024 never bound; caps < ~1 GB make
             // the CUDA EP arena fail at init and ORT silently drops Fume to CPU (+~65 ms/page).
             translate_mem_mb: 0,
@@ -200,6 +213,10 @@ pub struct Runtime {
     pub threads: usize,
     /// Threads of detector and inpaint CPU sessions (see [`RuntimeConfig::heavy_threads`]).
     pub heavy_threads: usize,
+    /// See [`RuntimeConfig::intra_spin`].
+    pub intra_spin: bool,
+    /// See [`RuntimeConfig::serial_translate`].
+    pub serial_translate: bool,
     /// Run options every session of this engine runs with (cancel inside a call).
     pub interrupt: std::sync::Arc<Interrupt>,
     /// CUDA was asked for ([`RuntimeConfig::cuda`]), whether or not it loaded.
@@ -230,6 +247,8 @@ impl Runtime {
             ort_dylib: Some(cfg.ort_dylib.clone()),
             cudnn_bin: cfg.cudnn_bin.clone(),
             gpu_mem_mb: cfg.translate_mem_mb as f64,
+            threads: cfg.translate_threads,
+            no_intra_spin: !cfg.intra_spin,
             ..Default::default()
         };
         sumi_runtime::runtime::set_settings_source(move || shared.clone());
@@ -262,6 +281,8 @@ impl Runtime {
             cuda,
             threads: cfg.threads.max(1),
             heavy_threads: heavy_threads(cfg),
+            intra_spin: cfg.intra_spin,
+            serial_translate: cfg.serial_translate,
             interrupt: std::sync::Arc::new(Interrupt::new()?),
             cuda_requested: cfg.cuda,
             fallbacks: Default::default(),
@@ -331,6 +352,7 @@ impl Runtime {
             Ok(Session::builder(self.env)?
                 .with_optimization_level(GraphOptimizationLevel::All)?
                 .with_intra_threads(threads)?
+                .with_intra_op_spinning(self.intra_spin)?
                 .with_inter_threads(1)?)
         };
         if gpu && self.cuda_requested && !self.cuda {

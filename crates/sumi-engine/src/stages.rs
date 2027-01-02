@@ -587,6 +587,7 @@ impl Engine {
             cuda_fallbacks: fallbacks,
             tier,
             tier_reason,
+            serial_translate: rt.serial_translate,
         };
         for (stage, why) in &engine.cuda_fallbacks {
             tracing::warn!(stage, reason = %why, "CUDA requested but this stage runs on CPU");

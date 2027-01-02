@@ -148,6 +148,8 @@ fn main() -> Result<()> {
     );
     let (mut warm, mut translate_mem, mut ahead) = (true, None, false);
     let (mut tier, mut cpu, mut threads) = (None, false, None::<usize>);
+    // unset = the machine's default (RuntimeConfig::from_root: small CPUs differ)
+    let (mut spin, mut serial_translate, mut translate_threads) = (None, None, 0usize);
     let mut pages: Vec<PathBuf> = Vec::new();
     while let Some(a) = args.next() {
         let mut val = || args.next().context("missing value");
@@ -187,6 +189,11 @@ fn main() -> Result<()> {
             "--tier" => tier = sumi_engine::Tier::parse(&val()?).map_err(anyhow::Error::msg)?,
             "--cpu" => cpu = true,
             "--threads" => threads = Some(val()?.parse()?),
+            "--spin" => spin = Some(true),
+            "--no-spin" => spin = Some(false),
+            "--serial-translate" => serial_translate = Some(true),
+            "--parallel-translate" => serial_translate = Some(false),
+            "--translate-threads" => translate_threads = val()?.parse()?,
             "--translate-mem" => translate_mem = Some(val()?.parse()?),
             _ => pages.push(PathBuf::from(a)),
         }
@@ -201,6 +208,14 @@ fn main() -> Result<()> {
         bail!("--ahead submits every page up front: no previous-page context");
     }
     std::fs::create_dir_all(&out)?;
+    let hw = sumi_runtime::hardware::cpu();
+    eprintln!(
+        "cores={} perf_cores={} default_threads={} small_cpu={}",
+        hw.cores,
+        hw.perf_cores,
+        RuntimeConfig::from_root(&root).threads,
+        hw.small()
+    );
     let cfg = EngineConfig {
         runtime: RuntimeConfig {
             translate_mem_mb: translate_mem
@@ -209,6 +224,10 @@ fn main() -> Result<()> {
             threads: threads.unwrap_or(RuntimeConfig::from_root(&root).threads),
             // an explicit --threads pins every session, the heavy graphs included
             heavy_threads: threads.unwrap_or(0),
+            intra_spin: spin.unwrap_or(RuntimeConfig::from_root(&root).intra_spin),
+            serial_translate: serial_translate
+                .unwrap_or(RuntimeConfig::from_root(&root).serial_translate),
+            translate_threads,
             ..RuntimeConfig::from_root(&root)
         },
         gpu: !cpu,

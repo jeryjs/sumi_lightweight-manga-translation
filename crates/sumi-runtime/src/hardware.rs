@@ -14,7 +14,7 @@ pub struct Profile {
 impl Profile {
     fn detect() -> Self {
         Self {
-            cores: std::thread::available_parallelism().map_or(4, |n| n.get()),
+            cores: cpu().cores,
             cuda: crate::runtime::cuda_runtime_present(),
         }
     }
@@ -42,8 +42,69 @@ impl Profile {
 
 static PROFILE: OnceLock<Profile> = OnceLock::new();
 
+/// Cores + CUDA. Reads the runtime settings (cuDNN path), so a settings source must never
+/// call this; use [`cpu`] there.
 pub fn profile() -> &'static Profile {
     PROFILE.get_or_init(Profile::detect)
+}
+
+/// CPU shape only. Reads nothing but the OS, so it is safe inside a runtime settings source
+/// (calling [`profile`] there deadlocks: its CUDA probe reads the settings).
+#[derive(Debug, Clone)]
+pub struct Cpu {
+    pub cores: usize,
+    /// Cores in the fastest cluster (big.LITTLE phones: the big cores); = `cores` when
+    /// every core is alike or the clusters can't be read.
+    pub perf_cores: usize,
+}
+
+/// Cores whose cpufreq max is within 10% of the highest (Linux/Android sysfs), so Intel
+/// favoured-core turbo bins count as one cluster; None if unreadable.
+fn fastest_cluster(cores: usize) -> Option<usize> {
+    let maxes: Vec<u64> = (0..cores)
+        .map(|c| {
+            std::fs::read_to_string(format!(
+                "/sys/devices/system/cpu/cpu{c}/cpufreq/cpuinfo_max_freq"
+            ))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+        })
+        .collect::<Option<_>>()?;
+    let top = *maxes.iter().max()?;
+    Some(maxes.iter().filter(|&&m| m * 10 >= top * 9).count())
+}
+
+impl Cpu {
+    fn detect() -> Self {
+        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+        Self {
+            cores,
+            perf_cores: fastest_cluster(cores).unwrap_or(cores),
+        }
+    }
+
+    /// At most 4 logical cores (e.g. a 2-core/4-thread laptop). Measured on an i5-3230M, lite-4g,
+    /// 15 pages (Y1): idle ORT workers spinning and translate running beside inpaint fight for
+    /// the same cores (23.5 s/page); spinning off + translate before inpaint 17.7 s/page,
+    /// identical blocks. On the 8-core Galaxy M52 spinning off is slower (17.1 -> 32.4 s).
+    pub fn small(&self) -> bool {
+        self.cores <= 4
+    }
+
+    /// Default CPU threads per session: the fastest cluster's cores, at most `cap`. On the
+    /// Galaxy M52 (4 big + 4 little cores) 8 threads made every stage wait for the little
+    /// cores: mobile-8g 25.2 s/page vs 17.1 s with 4 (Y1, 15 pages).
+    pub fn default_threads(&self, cap: usize) -> usize {
+        self.perf_cores.clamp(1, cap.max(1))
+    }
+}
+
+static CPU: OnceLock<Cpu> = OnceLock::new();
+
+pub fn cpu() -> &'static Cpu {
+    CPU.get_or_init(Cpu::detect)
 }
 
 #[cfg(test)]
@@ -66,5 +127,27 @@ mod tests {
         assert_eq!(g.device(), "auto");
         assert!(g.layout_mask());
         assert_eq!(g.threads(8), 8);
+    }
+
+    #[test]
+    fn thread_defaults_follow_the_fast_cores() {
+        let laptop = Cpu {
+            cores: 4,
+            perf_cores: 4,
+        };
+        assert!(laptop.small());
+        assert_eq!(laptop.default_threads(8), 4);
+        let phone = Cpu {
+            cores: 8,
+            perf_cores: 4,
+        };
+        assert!(!phone.small());
+        assert_eq!(phone.default_threads(8), 4);
+        let desktop = Cpu {
+            cores: 24,
+            perf_cores: 24,
+        };
+        assert!(!desktop.small());
+        assert_eq!(desktop.default_threads(8), 8);
     }
 }

@@ -44,6 +44,8 @@ pub struct RuntimeSettings {
     pub gpu_mem_mb: f64,
     /// CPU threads per session; 0 = the stage's default capped at the core count.
     pub threads: usize,
+    /// Turn off ORT intra-op spinning (idle workers sleep instead of busy-waiting).
+    pub no_intra_spin: bool,
 }
 
 type SettingsSource = Box<dyn Fn() -> RuntimeSettings + Send + Sync>;
@@ -532,6 +534,7 @@ fn cpu_builder(
     Ok(Session::builder(env)?
         .with_optimization_level(GraphOptimizationLevel::All)?
         .with_intra_threads(threads)?
+        .with_intra_op_spinning(!settings().no_intra_spin)?
         .with_inter_threads(1)?)
 }
 

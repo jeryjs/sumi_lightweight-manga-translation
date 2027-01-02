@@ -388,6 +388,8 @@ pub struct Engine {
     /// D33 model tier and why it was chosen
     pub tier: crate::Tier,
     pub tier_reason: String,
+    /// translate before inpaint instead of side by side ([`crate::RuntimeConfig::serial_translate`])
+    pub serial_translate: bool,
 }
 
 fn ms(t: Instant) -> f64 {
@@ -1054,13 +1056,20 @@ impl Engine {
                 source_lang: lang.to_string(),
             };
             let extras = &extras;
+            let serial = self.serial_translate;
             let (tres, ires) = std::thread::scope(|s| {
-                let h = s.spawn(move || {
+                let mut h = Some(s.spawn(move || {
                     let _job = span.enter();
                     let t = Instant::now();
                     let r = translate_blocks(tr, lang, lines, dl, previous, extras, si, sl);
                     (r, ms(t))
-                });
+                }));
+                // small CPUs: translate first, then inpaint gets every core
+                let early = if serial {
+                    h.take().map(|h| h.join())
+                } else {
+                    None
+                };
                 let ires = do_inp.then(|| {
                     let t = Instant::now();
                     let mut hs = holes(&layout, &cand);
@@ -1068,7 +1077,11 @@ impl Engine {
                     let r = inp.inpaint(page, &hs).map(|c| (c, hs));
                     (r, ms(t))
                 });
-                (h.join(), ires)
+                let tres = match early {
+                    Some(r) => r,
+                    None => h.take().expect("translate thread spawned").join(),
+                };
+                (tres, ires)
             });
             let ((tr_res, missed), tr_ms) =
                 tres.map_err(|_| anyhow::anyhow!("translate thread panicked"))?;
