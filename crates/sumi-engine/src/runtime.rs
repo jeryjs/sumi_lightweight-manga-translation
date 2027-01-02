@@ -234,7 +234,11 @@ impl Runtime {
         };
         sumi_runtime::runtime::set_settings_source(move || shared.clone());
         if !cfg.ort_dylib.is_file() {
-            bail!("onnxruntime not found at {}", cfg.ort_dylib.display());
+            bail!(
+                "ONNX Runtime not found at {}: {}",
+                cfg.ort_dylib.display(),
+                sumi_runtime::runtime::ort_missing_hint()
+            );
         }
         let cuda_bin = cfg.cuda_bin.clone().or_else(find_cuda_bin);
         for d in cfg.extra_dll_dirs.iter().chain(cuda_bin.iter()) {

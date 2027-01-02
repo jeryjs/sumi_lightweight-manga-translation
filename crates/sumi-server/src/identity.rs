@@ -340,6 +340,15 @@ mod tests {
         d
     }
 
+    /// The ORT library path the identity hashes on this platform (onnxruntime.dll / libonnxruntime.so).
+    const ORT: &str = if cfg!(windows) {
+        "runtime/ort/onnxruntime.dll"
+    } else if cfg!(target_os = "macos") {
+        "runtime/ort/libonnxruntime.dylib"
+    } else {
+        "runtime/ort/libonnxruntime.so"
+    };
+
     fn write(p: &Path, b: &[u8]) {
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, b).unwrap();
@@ -348,7 +357,7 @@ mod tests {
     /// A fake model tree with every file the config references.
     fn setup(root: &Path) -> EngineConfig {
         for (f, b) in [
-            ("runtime/ort/onnxruntime.dll", "ort"),
+            (ORT, "ort"),
             ("models/layout-highres/main.onnx", "layout"),
             ("models/layout-highres/head.onnx", "head"),
             ("models/ocr/model.onnx", "ocr"),
@@ -418,7 +427,7 @@ mod tests {
             "models/ocr/vocab.json",
             "models/lama.onnx",
             "models/fume-translate/int8/encoder.int8.onnx",
-            "runtime/ort/onnxruntime.dll",
+            ORT,
             "fonts/a.ttf",
         ] {
             let p = root.join(f);
