@@ -494,3 +494,11 @@ and reader/settings strings say "translation". Code markers stay `// Sumi -->`.
 - lite-4g detector = neavo LGLayout/LGTextMask 20270101-v2 (20261229 deleted upstream). textmask orient output unused by design
   (Koharu typography decides vertical); confidence_weighted_argmax overlap implemented. Known v2 limit: wide-neck conjoined
   bubbles can merge (ch101_p018).
+
+## D50 L1 outcomes and low-resource translation (owner, 2027-01-02)
+- Latency first: no extra Korean re-read on every kana page; auto Korean misses pages without mixed kana, a given ko
+  (Tachi source hint) covers them.
+- Target: English only for now (unsupported targets get 400). Other targets are a future goal; English stays default.
+- NLLB-600M not shipped. On lite-4g and mobile-8g the default translator is external/online; local Fume is opt-in
+  there, so no heavy translate model is required on those tiers.
+- Owner also pushes the branches; the orchestrator fetches before pushing.

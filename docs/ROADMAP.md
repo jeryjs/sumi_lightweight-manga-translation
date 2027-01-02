@@ -406,3 +406,12 @@
   third-party); catalogue URL audit in CI/release; v2 timing on M52/Latitude (Y1); lglayout ram_mib still v1 figure;
   Linux .so.N lookup unverified on real Linux (Latitude).
 - L1 started.
+
+## U9 (queued, owner 2027-01-02)
+- Linux keyring: switch to async-secret-service (zbus, pure Rust, no libdbus build dep); headless without a secret
+  service -> clear error pointing to --env, never hang. Add a Linux build job to CI.
+- download-models / TUI fetch ONNX Runtime for the platform into runtime/ort (JU and Latitude had to do it by hand).
+- Tier pick on JU (4 vCPU, 8 GB, no GPU) reported as cpu-16g somewhere: find the path and fix the RAM check.
+- TUI Models > Manage: queue downloads (click Get on many, they download in order) and delete installed models.
+- lite-4g/mobile-8g: translate model not required; default translator external/online (D50).
+- Future: target languages beyond English (English default).
