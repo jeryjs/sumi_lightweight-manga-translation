@@ -22,3 +22,20 @@ jobs:
       - run: cargo clippy --release --workspace --all-targets -- -D warnings
       - run: cargo test --release --workspace
       - run: python protocol/tests/test_protocol.py
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: Swatinem/rust-cache@v2
+      # rfd's portal dialogs need wayland-client headers; the keyring talks to the Secret Service
+      # over zbus (pure Rust), so no libdbus-1-dev
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwayland-dev pkg-config
+      - name: no libdbus in the Linux build
+        run: |
+          out=$(cargo tree -i libdbus-sys --target x86_64-unknown-linux-gnu 2>&1 || true)
+          if echo "$out" | grep -q "^libdbus-sys"; then echo "$out"; exit 1; fi
+      - run: cargo clippy --release --workspace --all-targets --locked -- -D warnings
+      - run: cargo build --release --locked --workspace
+      - run: cargo test --release --locked --workspace
+      - run: python3 protocol/tests/test_protocol.py
