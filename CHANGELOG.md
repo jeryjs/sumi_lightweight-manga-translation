@@ -148,6 +148,10 @@ A rewrite: sumi now runs on its own engine built around Koharu's models, and add
 - `sumi download-models` fetches ONNX Runtime 1.32.0 for the platform into runtime/ort (sha256 checked); doctor shows it.
 - Automatic tier also checks total RAM: 8 GB machines get mobile-8g, 4 GB machines lite-4g.
 - TUI Models > Manage: Get queues downloads (progress, cancel one or all); installed models can be deleted.
+- Faster on small CPUs: with 4 or fewer CPU threads, translate runs before inpaint and idle workers sleep instead of
+  spinning (lite-4g on an i5-3230M: 23.5 -> 17.7 s/page, same output).
+- Phones with big and little cores default to one thread per big core, parked cores included (Galaxy M52 mobile-8g:
+  17.1 -> 15.7 s/page; the old 8-thread default was 25 s). `[runtime].threads` still pins every session.
 - New `sumi bench` (run / score / diff / sheet / label / baseline): runs a corpus through the engine, scores lettering,
   negatives, residue, timings and a position-swapped LLM judge, diffs runs and draws comparison sheets; same agent
   contract as the rest of the CLI (--json, JSON errors, exit codes). `scripts/corpus-cmp.py` is the corpus gate.

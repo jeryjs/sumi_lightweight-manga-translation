@@ -502,3 +502,8 @@ and reader/settings strings say "translation". Code markers stay `// Sumi -->`.
 - NLLB-600M not shipped. On lite-4g and mobile-8g the default translator is external/online; local Fume is opt-in
   there, so no heavy translate model is required on those tiers.
 - Owner also pushes the branches; the orchestrator fetches before pushing.
+
+## CPU defaults (Y1, 2027-01-02)
+- Default threads = fastest-cluster cores (all cpuN in sysfs, parked included), capped at 8. CPUs with <= 4 logical cores:
+  intra-op spinning off + translate before inpaint. Spinning off is harmful on real big cores (M52 32.4 vs 18.8 s), so
+  it is never a blanket change.

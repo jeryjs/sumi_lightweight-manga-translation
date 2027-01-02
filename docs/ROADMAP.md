@@ -425,3 +425,7 @@
   PageInfo should expose font size + bubble rect for exact fit metrics; permanent judge profile (Qwen4);
   streams.rs ctrl-break test flaky under background terminals (skip without a console).
   Bench surfaced: dense signage 0 blocks at cpu-16g; 4-koma lettering at 5 px.
+- Done: Y1 (fb0c112, b94ac99); full report + M52 update read. Latitude lite-4g 17.7 s, M52 mobile-8g 15.7 s (both
+  identical output). Open: both still above 10-15 s target on lite (next lever = model: h672 export / fp16 ARM, not threads);
+  serialise translate only for local Fume (online translators lose overlap); E9 16-thread spinning on PC unmeasured;
+  lglayout/lgtextmask ram_mib still v1; Intel hybrid 10% cluster rule untested; nice-only background priority in Tachi.
