@@ -72,6 +72,7 @@ pub fn auto_pick() -> (Tier, String) {
                 None
             },
             sumi_engine::tier::free_ram_mib(),
+            sumi_engine::tier::total_ram_mib(),
         )
     })
     .clone()
