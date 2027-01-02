@@ -322,6 +322,33 @@ impl Translate {
         r
     }
 
+    /// Routes on a tier: on lite-4g / mobile-8g (`low`) a language without an explicit route
+    /// goes to the first endpoint profile (D50: the external translator is the default there,
+    /// local Fume is opt-in by routing to "local"). Other tiers: [Self::routes].
+    pub fn routes_for(&self, low: bool) -> sumi_translate::Routes {
+        let mut r = self.routes();
+        if low
+            && r.default.is_none()
+            && let Some(name) = self.profiles.keys().next()
+        {
+            r.default = Some(sumi_translate::Target::Profile(name.clone()));
+        }
+        r
+    }
+
+    /// Some route names "local" explicitly (the opt-in to the offline translator on low tiers).
+    pub fn local_opt_in(&self) -> bool {
+        [&self.route.ja, &self.route.zh, &self.route.default]
+            .into_iter()
+            .flatten()
+            .any(|v| {
+                matches!(
+                    sumi_translate::Target::parse(v),
+                    sumi_translate::Target::Local
+                )
+            })
+    }
+
     /// The target a language is routed to, as written ("local" or a profile name).
     pub fn target(&self, lang: &str) -> String {
         self.routes().target(lang).as_str().to_string()
@@ -908,8 +935,17 @@ pub fn translate_settings() -> Result<sumi_translate::TranslateSettings> {
     translate_settings_of(&translate_cfg())
 }
 
+/// [translate_settings] on a tier (see [Translate::routes_for]).
+pub fn translate_settings_for(low: bool) -> Result<sumi_translate::TranslateSettings> {
+    translate_settings_with(&translate_cfg(), low)
+}
+
 pub fn translate_settings_of(t: &Translate) -> Result<sumi_translate::TranslateSettings> {
-    let routes = t.routes();
+    translate_settings_with(t, false)
+}
+
+fn translate_settings_with(t: &Translate, low: bool) -> Result<sumi_translate::TranslateSettings> {
+    let routes = t.routes_for(low);
     let mut profiles = BTreeMap::new();
     for target in routes.targets() {
         if let sumi_translate::Target::Profile(name) = target {
@@ -939,6 +975,30 @@ pub fn install_runtime_settings() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn low_tiers_default_to_the_endpoint() {
+        let c = Config::parse(
+            "[translate.profiles.gem]\npreset = \"gemini\"\nbase_url = \"http://h/v1\"\nmodel = \"m\"\n",
+        )
+        .unwrap();
+        let t = &c.translate;
+        assert_eq!(t.routes_for(false).target("ja").as_str(), "local");
+        assert_eq!(t.routes_for(true).target("ja").as_str(), "gem");
+        assert!(!t.local_opt_in());
+        // an explicit local route is the opt-in and wins on every tier
+        let c = Config::parse(
+            "[translate.route]\nja = \"local\"\n[translate.profiles.gem]\npreset = \"gemini\"\nbase_url = \"http://h/v1\"\nmodel = \"m\"\n",
+        )
+        .unwrap();
+        assert_eq!(c.translate.routes_for(true).target("ja").as_str(), "local");
+        assert_eq!(c.translate.routes_for(true).target("ko").as_str(), "gem");
+        assert!(c.translate.local_opt_in());
+        // no profile: nothing to default to
+        let c = Config::parse("").unwrap();
+        assert_eq!(c.translate.routes_for(true).target("ja").as_str(), "local");
+        assert!(translate_settings_with(&c.translate, true).is_ok());
+    }
 
     #[test]
     fn defaults_are_offline_auto() {

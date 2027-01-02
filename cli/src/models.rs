@@ -153,11 +153,30 @@ impl ModelStatus {
     }
 }
 
+/// How the translate stage is served: an endpoint, the local model required, or (lite-4g /
+/// mobile-8g without an explicit "local" route, D50) the local model optional.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalTr {
+    Endpoint,
+    Required,
+    OptIn,
+}
+
+impl LocalTr {
+    pub fn of(local: bool, low: bool, opt_in: bool) -> Self {
+        match (local, low && !opt_in) {
+            (false, _) => LocalTr::Endpoint,
+            (true, true) => LocalTr::OptIn,
+            (true, false) => LocalTr::Required,
+        }
+    }
+}
+
 fn need_for(
     m: &Model,
     r: Option<&Resolved>,
     opts: &PipelineOptions,
-    local: bool,
+    local: LocalTr,
 ) -> (Need, String) {
     let Some(r) = r else {
         return (Need::Unused, "model selection invalid".into());
@@ -168,7 +187,16 @@ fn need_for(
         .find(|(_, id)| **id == m.id)
         .map(|(s, _)| *s);
     match active {
-        Some(Stage::Translate) if !local => (Need::Unused, "API translator in use".into()),
+        Some(Stage::Translate) if local == LocalTr::Endpoint => {
+            (Need::Unused, "API translator in use".into())
+        }
+        Some(Stage::Translate) if local == LocalTr::OptIn => (
+            Need::Optional,
+            format!(
+                "offline translator, opt-in on {}: the default is an endpoint profile",
+                r.preset.as_str()
+            ),
+        ),
         Some(st) => (
             Need::Required,
             format!("{} for {}", st.as_str(), r.preset.as_str()),
@@ -211,7 +239,11 @@ fn need_for(
 /// Every catalogue model with its need under `opts` and whether it is installed.
 pub fn status(opts: &PipelineOptions) -> Vec<ModelStatus> {
     let (cat, _) = catalog();
-    let local = crate::engine::local_translate(opts);
+    let local = LocalTr::of(
+        crate::engine::local_translate(opts),
+        crate::engine::low_tier(opts),
+        crate::engine::local_opt_in(opts),
+    );
     status_in(
         &cat,
         &crate::config::models_dir(),
@@ -227,7 +259,7 @@ pub fn status_in(
     models: &std::path::Path,
     ov: &Overrides,
     opts: &PipelineOptions,
-    local_translate: bool,
+    local_translate: LocalTr,
 ) -> Vec<ModelStatus> {
     let r = catalog::resolve(cat, preset(opts).0, ov, &opts.lang).ok();
     cat.models
@@ -247,14 +279,17 @@ pub fn status_in(
 
 /// Ids of required models that are not installed.
 pub fn missing_required(opts: &PipelineOptions) -> Vec<String> {
-    let st = status(opts);
+    missing_required_in(&status(opts))
+}
+
+fn missing_required_in(st: &[ModelStatus]) -> Vec<String> {
     let small_ocr = st
         .iter()
         .any(|m| m.model.id == "ocr-charspot-small" && m.present);
-    st.into_iter()
+    st.iter()
         .filter(|m| m.need == Need::Required && !m.present)
         .filter(|m| !(m.model.id == "ocr-charspot-base" && small_ocr))
-        .map(|m| m.model.id)
+        .map(|m| m.model.id.clone())
         .collect()
 }
 
@@ -283,6 +318,27 @@ pub fn delete_model(m: &Model, models: &Path) -> Result<u64> {
         let _ = std::fs::remove_dir(d);
     }
     Ok(freed)
+}
+
+/// Why nothing can translate (lite-4g / mobile-8g with no endpoint profile and the opt-in local
+/// model not installed, D50); None when a translator is available.
+pub fn translator_gap(opts: &PipelineOptions) -> Option<String> {
+    let st = status(opts);
+    gap_in(&st, &opts.tier)
+}
+
+fn gap_in(st: &[ModelStatus], tier: &str) -> Option<String> {
+    let m = st.iter().find(|m| {
+        m.model.stage == Stage::Translate && m.need == Need::Optional && m.why.contains("opt-in")
+    })?;
+    (!m.present).then(|| {
+        format!(
+            "no translator: on {} the default is an endpoint (add one in the TUI Translator, t), \
+             or install the offline one: sumi download-models {}",
+            if tier.is_empty() { "this tier" } else { tier },
+            m.model.id
+        )
+    })
 }
 
 /// How to get a model that has no download URL.
@@ -374,7 +430,49 @@ mod tests {
 
     fn st_with(opts: &PipelineOptions, local: bool) -> Vec<ModelStatus> {
         let none = std::env::temp_dir().join("sumi-no-models");
-        status_in(&Catalog::embedded(), &none, &Overrides::new(), opts, local)
+        let l = if local {
+            LocalTr::Required
+        } else {
+            LocalTr::Endpoint
+        };
+        status_in(&Catalog::embedded(), &none, &Overrides::new(), opts, l)
+    }
+
+    #[test]
+    fn low_tiers_make_the_local_translator_opt_in() {
+        let none = std::env::temp_dir().join("sumi-no-models");
+        for tier in ["lite-4g", "mobile-8g", "gpu-8g", "cpu-16g"] {
+            let opts = PipelineOptions {
+                tier: tier.into(),
+                ..Default::default()
+            };
+            let low = crate::models::preset(&opts).0.low_mem();
+            let l = LocalTr::of(true, low, false);
+            let st = status_in(&Catalog::embedded(), &none, &Overrides::new(), &opts, l);
+            let tr = st.iter().find(|m| m.model.id == "translate").unwrap();
+            if low {
+                assert_eq!(tr.need, Need::Optional, "{tier}: {}", tr.why);
+                assert!(
+                    gap_in(&st, tier)
+                        .unwrap()
+                        .contains("download-models translate")
+                );
+                assert!(!missing_required_in(&st).contains(&"translate".to_string()));
+            } else {
+                assert_eq!(tr.need, Need::Required, "{tier}");
+                assert_eq!(gap_in(&st, tier), None);
+            }
+            // an explicit local route (opt-in) makes it required again
+            let st = status_in(
+                &Catalog::embedded(),
+                &none,
+                &Overrides::new(),
+                &opts,
+                LocalTr::of(true, low, true),
+            );
+            let tr = st.iter().find(|m| m.model.id == "translate").unwrap();
+            assert_eq!(tr.need, Need::Required, "{tier} opt-in");
+        }
     }
 
     fn need_of(opts: &PipelineOptions, id: &str) -> Need {

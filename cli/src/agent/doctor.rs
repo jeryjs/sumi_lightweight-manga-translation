@@ -203,8 +203,9 @@ pub fn run(cfg: &Config, tier: Option<&str>, json: bool) -> Result<()> {
         },
         "translators": trs.iter().map(|t| t.2.clone()).collect::<Vec<_>>(),
         "models": status.iter().map(model_json).collect::<Vec<_>>(),
-        "ready": ort.is_some() && missing.is_empty(),
+        "ready": ort.is_some() && missing.is_empty() && models::translator_gap(&opts).is_none(),
         "missing_required": missing,
+        "translator_missing": models::translator_gap(&opts),
         "shared_gpu_hint": shared_gpu_hint(gpu),
     });
     super::emit(&v);

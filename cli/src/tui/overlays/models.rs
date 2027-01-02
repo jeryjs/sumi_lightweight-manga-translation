@@ -621,7 +621,7 @@ mod tests {
             &none,
             &sumi_engine::catalog::Overrides::new(),
             &PipelineOptions::default(),
-            true,
+            sumi::models::LocalTr::Required,
         );
     }
 

@@ -451,6 +451,9 @@ fn load(opts: &PipelineOptions, pref: DevicePref) -> Result<EngineHost> {
         miss.join(", "),
         sumi::config::models_dir().display()
     );
+    if let Some(g) = models::translator_gap(opts) {
+        anyhow::bail!("{g}");
+    }
     for w in models::warnings(opts) {
         tracing::warn!("{w}");
     }

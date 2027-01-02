@@ -436,7 +436,19 @@ impl State {
             .iter()
             .filter(|m| m.need == Need::Required && !m.present)
             .count();
-        (miss > 0).then(|| format!("{miss} required model(s) missing · press m"))
+        if miss > 0 {
+            return Some(format!("{miss} required model(s) missing · press m"));
+        }
+        // D50: lite-4g / mobile-8g with no endpoint and no opt-in local model
+        self.models
+            .iter()
+            .any(|m| {
+                m.model.stage == sumi_engine::catalog::Stage::Translate
+                    && m.need == Need::Optional
+                    && m.why.contains("opt-in")
+                    && !m.present
+            })
+            .then(|| "no translator: add an endpoint (t) or get the offline one (m)".into())
     }
 
     pub fn add_inputs(&mut self, paths: Vec<PathBuf>) {

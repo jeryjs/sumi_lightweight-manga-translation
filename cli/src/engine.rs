@@ -144,7 +144,13 @@ pub fn serve_host(config_label: String) -> Result<sumi_server::launch::Host> {
         root: config::project_root(),
         models_dir: config::models_dir(),
         runtime: runtime_config(cfg.runtime.device != "cpu"),
-        translate: config::translate_settings().map_err(|e| format!("{e:#}")),
+        // D50: the tier serve will load decides the default route (same pick as the engine's)
+        translate: config::translate_settings_for(
+            models::preset_tier(&cfg.models.preset)?
+                .unwrap_or_else(|| models::auto_pick().0)
+                .low_mem(),
+        )
+        .map_err(|e| format!("{e:#}")),
         config: Some((config_label, serve.layer())),
         tier: models::preset_tier(&cfg.models.preset)?,
         overrides: cfg.models.overrides(),
@@ -185,8 +191,18 @@ pub fn routes(opts: &PipelineOptions) -> sumi_translate::Routes {
     if opts.backend == "local" {
         sumi_translate::Routes::all(sumi_translate::Target::Local)
     } else {
-        config::translate_cfg().routes()
+        config::translate_cfg().routes_for(low_tier(opts))
     }
+}
+
+/// lite-4g / mobile-8g: the external translator is the default, local Fume is opt-in (D50).
+pub fn low_tier(opts: &PipelineOptions) -> bool {
+    crate::models::preset(opts).0.low_mem()
+}
+
+/// The offline translator was chosen explicitly (`--backend local` or a route to "local").
+pub fn local_opt_in(opts: &PipelineOptions) -> bool {
+    opts.backend == "local" || config::translate_cfg().local_opt_in()
 }
 
 /// The engine language is translated by a local catalogue model (not an endpoint).
@@ -208,7 +224,7 @@ pub fn translate_settings(opts: &PipelineOptions) -> Result<sumi_translate::Tran
             config::models_dir(),
         ))
     } else {
-        config::translate_settings()
+        config::translate_settings_for(low_tier(opts))
     }
 }
 
