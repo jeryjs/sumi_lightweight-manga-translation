@@ -5,4 +5,5 @@ pub mod bind;
 pub mod hardware;
 pub mod http;
 pub mod models;
+pub mod ortfetch;
 pub mod runtime;

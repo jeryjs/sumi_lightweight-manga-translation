@@ -11,6 +11,15 @@ anyhow = "1"
 tracing = "0.1"
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "cuda", "preload-dylibs", "api-31"] }
 sha2 = "0.10"
+# ONNX Runtime fetch (ortfetch): .tgz on Linux/macOS, .zip on Windows; flate2 with its default
+# pure-Rust backend inflates both
+flate2 = "1"
+
+[target.'cfg(not(windows))'.dependencies]
+tar = { version = "0.4", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 ureq = { version = "3", default-features = false, features = ["native-tls"] }

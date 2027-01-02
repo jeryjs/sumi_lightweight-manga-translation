@@ -147,7 +147,8 @@ enum Command {
     /// Download models from the catalogue into `models/` (sha256-verified, present files skipped)
     #[command(after_help = EXIT_CODES)]
     DownloadModels {
-        /// only fetch these catalogue ids (default: every model the settings need and miss)
+        /// only fetch these catalogue ids, or `onnxruntime` (default: every model the settings
+        /// need and miss, plus ONNX Runtime when it is not found)
         #[arg(conflicts_with = "all")]
         keys: Vec<String>,
         /// every downloadable catalogue model that is not installed
@@ -440,7 +441,7 @@ fn check_top_level(cli: &Cli) -> Result<()> {
 fn load(opts: &PipelineOptions, pref: DevicePref) -> Result<EngineHost> {
     anyhow::ensure!(
         sumi_runtime::runtime::ort_dll_path().is_some(),
-        "ONNX Runtime not found: {}",
+        "ONNX Runtime not found: {} (or run: sumi download-models onnxruntime)",
         sumi_runtime::runtime::ort_missing_hint()
     );
     let miss = models::missing_required(opts);

@@ -81,8 +81,18 @@ pub fn download(
 ) -> Result<()> {
     let (_, src) = models::catalog();
     let st = models::status(opts);
+    let ort_id = sumi_runtime::ortfetch::ID;
+    let root = crate::config::project_root();
+    // ONNX Runtime: a pseudo id next to the catalogue models (U9); fetched when missing
+    let ort_pin = sumi_runtime::ortfetch::pin();
+    let ort_missing = sumi_runtime::runtime::ort_dll_path().is_none();
+    let want_ort = match &pick {
+        Pick::Needed | Pick::All => ort_missing && ort_pin.is_some(),
+        Pick::Ids(ids) => ids.iter().any(|k| k == ort_id),
+    };
     if let Pick::Ids(ids) = &pick {
-        check_ids(&st, ids)?;
+        let models: Vec<String> = ids.iter().filter(|k| *k != ort_id).cloned().collect();
+        check_ids(&st, &models)?;
     }
     let (tier, why) = super::doctor::effective(opts, from);
     let chosen: Vec<&ModelStatus> = st
@@ -94,8 +104,12 @@ pub fn download(
         })
         .collect();
     let dir = crate::config::models_dir();
-    let ids: Vec<&str> = chosen.iter().map(|m| m.model.id.as_str()).collect();
-    let bytes: u64 = chosen.iter().map(|m| m.model.bytes()).sum();
+    let mut ids: Vec<&str> = chosen.iter().map(|m| m.model.id.as_str()).collect();
+    let mut bytes: u64 = chosen.iter().map(|m| m.model.bytes()).sum();
+    if want_ort {
+        ids.insert(0, ort_id);
+        bytes += ort_pin.map_or(0, |p| p.bytes);
+    }
     if json {
         emit(
             &json!({"event": "plan", "tier": tier.as_str(), "tier_reason": why,
@@ -105,6 +119,14 @@ pub fn download(
         println!("models -> {} (catalogue: {src})", dir.display());
         println!("tier {} ({why})", tier.as_str());
         if dry_run {
+            if want_ort {
+                println!(
+                    "[plan] {ort_id} {} ({}) -> {}",
+                    sumi_runtime::ortfetch::VERSION,
+                    human(ort_pin.map_or(0, |p| p.bytes)),
+                    sumi_runtime::ortfetch::dir(&root).display()
+                );
+            }
             for m in &chosen {
                 println!(
                     "[plan] {} ({}) -> {}",
@@ -115,7 +137,7 @@ pub fn download(
             }
             println!(
                 "{} models, {} (dry run: nothing downloaded)",
-                chosen.len(),
+                ids.len(),
                 human(bytes)
             );
         }
@@ -124,6 +146,25 @@ pub fn download(
     if !dry_run {
         let cancel = AtomicBool::new(false);
         let tty = std::io::stderr().is_terminal();
+        if want_ort {
+            let dest = sumi_runtime::ortfetch::dir(&root);
+            if json {
+                emit(&json!({"event": "start", "id": ort_id, "dir": dest,
+                    "bytes": ort_pin.map_or(0, |p| p.bytes),
+                    "version": sumi_runtime::ortfetch::VERSION}));
+            } else {
+                println!(
+                    "[download] {ort_id} {} -> {}",
+                    sumi_runtime::ortfetch::VERSION,
+                    dest.display()
+                );
+            }
+            let mut last = Instant::now() - Duration::from_secs(1);
+            let r = sumi_runtime::ortfetch::fetch_ort(&root, &cancel, &mut |ev| {
+                report(ort_id, ev, json, tty, &mut last)
+            });
+            finish(ort_id, r.map(|_| ()), json, &mut done, &mut failed);
+        }
         for m in &chosen {
             let id = m.model.id.as_str();
             if !m.downloadable() {
@@ -142,59 +183,10 @@ pub fn download(
                 println!("[download] {id} -> {}", m.dir.display());
             }
             let mut last = Instant::now() - Duration::from_secs(1);
-            let r = models::fetch_model(&m.model, &dir, &cancel, &mut |ev| match ev {
-                DlEvent::File {
-                    path,
-                    index,
-                    count,
-                    size,
-                    ..
-                } => {
-                    if json {
-                        emit(&json!({"event": "file", "id": id, "path": path,
-                            "index": index, "count": count, "bytes": size}));
-                    } else {
-                        println!("  {path} ({})", human(size));
-                    }
-                }
-                DlEvent::Bytes { done, total, .. }
-                    if done >= total || last.elapsed() >= Duration::from_millis(500) =>
-                {
-                    last = Instant::now();
-                    if json {
-                        emit(&json!({"event": "progress", "id": id, "done": done, "total": total}));
-                    }
-                    if tty {
-                        let mut e = std::io::stderr().lock();
-                        let _ = write!(e, "\r    {} / {}        ", human(done), human(total));
-                        if done >= total {
-                            let _ = writeln!(e);
-                        }
-                        let _ = e.flush();
-                    }
-                }
-                _ => {}
+            let r = models::fetch_model(&m.model, &dir, &cancel, &mut |ev| {
+                report(id, ev, json, tty, &mut last)
             });
-            match r {
-                Ok(()) => {
-                    if json {
-                        emit(&json!({"event": "done", "id": id, "sha256_verified": true}));
-                    } else {
-                        println!("[download] {id}: done (sha256 verified)");
-                    }
-                    done.push(id);
-                }
-                Err(e) => {
-                    let msg = format!("{e:#}");
-                    if json {
-                        emit(&json!({"event": "failed", "id": id,
-                            "error": {"code": "download_failed", "message": msg}}));
-                    } else {
-                        eprintln!("[failed] {id}: {msg}");
-                    }
-                    failed.push(id);
-                }
-            }
+            finish(id, r, json, &mut done, &mut failed);
         }
     }
     if !failed.is_empty() {
@@ -208,7 +200,7 @@ pub fn download(
             "missing_required": missing});
         if !failed.is_empty() {
             v["error"] = json!({"code": "partial",
-                "message": format!("{} of {} models failed", failed.len(), chosen.len())});
+                "message": format!("{} of {} models failed", failed.len(), ids.len())});
         }
         emit(&v);
     } else if !dry_run {
@@ -221,10 +213,77 @@ pub fn download(
             eprintln!(
                 "{} of {} models failed: {}",
                 failed.len(),
-                chosen.len(),
+                ids.len(),
                 failed.join(", ")
             );
         }
     }
     Ok(())
+}
+
+/// One download event as NDJSON (`--json`) or a line, with a throttled progress bar on a terminal.
+fn report(id: &str, ev: DlEvent, json: bool, tty: bool, last: &mut Instant) {
+    match ev {
+        DlEvent::File {
+            path,
+            index,
+            count,
+            size,
+            ..
+        } => {
+            if json {
+                emit(&json!({"event": "file", "id": id, "path": path,
+                    "index": index, "count": count, "bytes": size}));
+            } else {
+                println!("  {path} ({})", human(size));
+            }
+        }
+        DlEvent::Bytes { done, total, .. }
+            if done >= total || last.elapsed() >= Duration::from_millis(500) =>
+        {
+            *last = Instant::now();
+            if json {
+                emit(&json!({"event": "progress", "id": id, "done": done, "total": total}));
+            }
+            if tty {
+                let mut e = std::io::stderr().lock();
+                let _ = write!(e, "\r    {} / {}        ", human(done), human(total));
+                if done >= total {
+                    let _ = writeln!(e);
+                }
+                let _ = e.flush();
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The `done` / `failed` line of one item.
+fn finish<'a>(
+    id: &'a str,
+    r: Result<()>,
+    json: bool,
+    done: &mut Vec<&'a str>,
+    failed: &mut Vec<&'a str>,
+) {
+    match r {
+        Ok(()) => {
+            if json {
+                emit(&json!({"event": "done", "id": id, "sha256_verified": true}));
+            } else {
+                println!("[download] {id}: done (sha256 verified)");
+            }
+            done.push(id);
+        }
+        Err(e) => {
+            let msg = format!("{e:#}");
+            if json {
+                emit(&json!({"event": "failed", "id": id,
+                    "error": {"code": "download_failed", "message": msg}}));
+            } else {
+                eprintln!("[failed] {id}: {msg}");
+            }
+            failed.push(id);
+        }
+    }
 }

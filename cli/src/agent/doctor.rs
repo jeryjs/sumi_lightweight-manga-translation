@@ -130,7 +130,17 @@ pub fn run(cfg: &Config, tier: Option<&str>, json: bool) -> Result<()> {
                 m.need.label()
             );
         }
-        println!("ort        {}", ok(ort.is_some()));
+        match &ort {
+            Some(p) => println!("ort        ok ({})", p.display()),
+            None if sumi_runtime::ortfetch::pin().is_some() => println!(
+                "ort        MISSING: run `sumi download-models onnxruntime` (ONNX Runtime {})",
+                sumi_runtime::ortfetch::VERSION
+            ),
+            None => println!(
+                "ort        MISSING: {}",
+                sumi_runtime::runtime::ort_missing_hint()
+            ),
+        }
         return Ok(());
     }
     let gpu = cfg.runtime.device != "cpu" && p.cuda;
@@ -185,7 +195,12 @@ pub fn run(cfg: &Config, tier: Option<&str>, json: bool) -> Result<()> {
             "models": config::models_dir(),
             "logs": config::log_dir(),
         },
-        "ort": {"found": ort.is_some(), "path": ort},
+        "ort": {
+            "found": ort.is_some(),
+            "path": ort,
+            "fetch_version": sumi_runtime::ortfetch::VERSION,
+            "fetchable": sumi_runtime::ortfetch::pin().is_some(),
+        },
         "translators": trs.iter().map(|t| t.2.clone()).collect::<Vec<_>>(),
         "models": status.iter().map(model_json).collect::<Vec<_>>(),
         "ready": ort.is_some() && missing.is_empty(),
