@@ -4,7 +4,8 @@
 //!
 //! Lettering is measured from pixels (the engine API exposes neither font sizes nor bubble
 //! masks): ink = final differs from the plate; a block's lettered line heights are the ink row
-//! runs in its rect grown by 25%. Upper-case lettering makes a run close to the cap height.
+//! runs in its lettering region ([`lettering_region`]); overflow = ink outside every region.
+//! Upper-case lettering makes a run close to the cap height.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -225,6 +226,15 @@ fn fill_rect(mask: &mut [bool], w: u32, h: u32, r: Rect) {
     }
 }
 
+/// Where a block's lettering may land: a square centred on its rect with side 1.1x the long
+/// side. The engine letters into the whole bubble or caption box, which for a vertical source
+/// column is much wider than the column's rect (seen on maxed_out_p02).
+pub fn lettering_region(r: Rect) -> Rect {
+    let side = (r[2].max(r[3]) as f64 * 1.1) as i32 + 12;
+    let (cx, cy) = (r[0] + r[2] / 2, r[1] + r[3] / 2);
+    [cx - side / 2, cy - side / 2, side, side]
+}
+
 fn no_ws(s: &str) -> Vec<char> {
     s.chars().filter(|c| !c.is_whitespace()).collect()
 }
@@ -271,7 +281,7 @@ pub fn page(
     let mut inside = vec![false; ink.len()];
     let mut min_lines = Vec::new();
     for b in bl.iter().filter(|b| !b.translation.trim().is_empty()) {
-        let g = m::grow(b.rect, 0.25, 6);
+        let g = lettering_region(b.rect);
         fill_rect(&mut inside, w, h, g);
         if b.kind == "sfx" {
             continue;
