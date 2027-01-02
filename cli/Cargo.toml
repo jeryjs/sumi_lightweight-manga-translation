@@ -44,5 +44,5 @@ keyring = { version = "3", default-features = false, features = ["windows-native
 keyring = { version = "3", default-features = false, features = ["apple-native"] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
-keyring = { version = "3", default-features = false, features = ["sync-secret-service", "crypto-rust"] }
+keyring = { version = "3", default-features = false, features = ["async-secret-service", "async-io", "crypto-rust"] }
 
