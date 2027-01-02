@@ -17,3 +17,6 @@ Thumbs.db
 
 # logs (sumi.log)
 /cli/data/
+
+# sumi bench runs, labels, sheets (corpus pages stay local)
+/.bench/

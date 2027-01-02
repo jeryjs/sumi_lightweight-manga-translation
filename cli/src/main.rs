@@ -6,6 +6,7 @@
 //!   sumi doctor [--json] [--tier T]
 //!   sumi download-models [ID...|--all] [--tier T] [--dry-run] [--json]
 //!   sumi models status [--json] [--tier T]
+//!   sumi bench run|score|diff|sheet|label|baseline   corpus benchmark (`sumi help bench`)
 //!
 //! PIPELINE FLAGS: --backend config|local, --lang auto|ja|zh, --device auto|cuda|cpu, --tier,
 //!   --no-sfx, --no-uppercase, --debug, --meta
@@ -23,6 +24,7 @@ use anyhow::{Result, anyhow};
 use clap::{ArgGroup, Args, Parser, Subcommand};
 
 use sumi::agent::{self, EXIT_CODES, config_cmd, doctor, exit, models_cmd, usage};
+use sumi::bench::BenchCmd;
 use sumi::config::{self, Config};
 use sumi::engine::{BatchEvent, EngineHost, PageInfo, PipelineOptions, default_out_dir};
 use sumi::models;
@@ -170,6 +172,12 @@ enum Command {
     Models {
         #[command(subcommand)]
         action: ModelsCmd,
+    },
+    /// Corpus benchmark: run a suite, score it, diff two runs, draw comparison sheets, label pages
+    #[command(after_help = EXIT_CODES)]
+    Bench {
+        #[command(subcommand)]
+        action: BenchCmd,
     },
 }
 
@@ -391,6 +399,7 @@ fn check_top_level(cli: &Cli) -> Result<()> {
         Command::Serve { .. } => "serve",
         Command::DownloadModels { .. } => "download-models",
         Command::Models { .. } => "models",
+        Command::Bench { .. } => "bench",
     };
     if !cli.inputs.is_empty() || cli.out.is_some() {
         return Err(usage(format!(
@@ -421,6 +430,9 @@ fn check_top_level(cli: &Cli) -> Result<()> {
             Command::Serve { .. } => {
                 "sumi serve has no --json; use sumi serve --log-format json".to_string()
             }
+            Command::Bench { .. } => {
+                "put --json after the bench action: sumi bench run --json ...".to_string()
+            }
             _ => format!("--json is not available for sumi {name} (interactive)"),
         }));
     }
@@ -432,6 +444,9 @@ fn check_top_level(cli: &Cli) -> Result<()> {
         return Err(usage(match cmd {
             Command::Serve { .. } => "put --tier after serve: sumi serve --tier TIER".to_string(),
             Command::Tui { .. } => "put --tier after tui: sumi tui --tier TIER".to_string(),
+            Command::Bench { .. } => {
+                "put --tier after the bench action: sumi bench run --tier TIER".to_string()
+            }
             _ => format!("--tier is not used by sumi {name}"),
         }));
     }
@@ -525,6 +540,7 @@ fn wants_json(cli: &Cli) -> bool {
                 | ConfigCmd::Paths { json }
                 | ConfigCmd::SetSecret { json, .. } => *json,
             },
+            Some(Command::Bench { action }) => action.json(),
             _ => false,
         }
 }
@@ -651,6 +667,7 @@ fn run() -> Result<()> {
                 }
             };
         }
+        Some(Command::Bench { action }) => return sumi::bench::dispatch(&action),
         None => {}
     }
 
