@@ -24,6 +24,7 @@ use super::super::shell::{Effect, Layer, Msg, centered, overlay_box};
 use super::super::state::State;
 use super::super::theme as t;
 use super::super::widgets::{Btn, Flow, Scroll, ScrollOp, Ui, clip, line, row_bg, tail};
+use super::menu::{Do, Entry, Menu};
 use super::models::Models;
 use super::translator::{self, Translator};
 
@@ -35,12 +36,25 @@ enum A {
     Tab(usize),
     Preset(usize),
     Row(usize),
+    /// a per-language translate route row (dropdown)
+    Lang(usize),
     Translator,
     Confirm,
     Refresh,
     Close,
     Body,
 }
+
+/// Translate section rows: (label, [translate.route] keys written, language the local models
+/// must serve; None = every page language without its own route).
+const LANG_ROWS: [(&str, &[&str], Option<&str>); 6] = [
+    ("Japanese", &["ja"], Some("ja")),
+    ("Chinese", &["zh"], Some("zh")),
+    ("Korean", &["ko"], Some("ko")),
+    ("es / fr / pt", &["es", "fr", "pt"], Some("es")),
+    ("Russian", &["ru"], Some("ru")),
+    ("Other", &["default"], None),
+];
 
 pub struct Select {
     cat: Catalog,
@@ -58,6 +72,12 @@ pub struct Select {
     scroll: Scroll,
     /// virtual row of each model row (last draw), to keep the cursor visible
     row_vy: Vec<u16>,
+    /// screen position of each language row's dropdown (last draw), for the menu
+    lang_at: Vec<(u16, u16)>,
+    /// [translate] as the rows show it (read at open and after each save)
+    tcfg: sumi::config::Translate,
+    /// open dropdown: (language row, value per menu entry; None = unset)
+    menu: Option<(usize, Vec<Option<String>>)>,
     ui: Ui<A>,
     area: Rect,
 }
@@ -78,6 +98,9 @@ impl Select {
             manage: Models::default(),
             scroll: Scroll::default(),
             row_vy: Vec::new(),
+            lang_at: Vec::new(),
+            tcfg: sumi::config::translate_cfg(),
+            menu: None,
             ui: Ui::default(),
             area: Rect::default(),
         };
@@ -124,9 +147,11 @@ impl Select {
         v
     }
 
+    /// Model rows of the Choose tab. Translate has per-language route rows instead (U9).
     fn rows(&self) -> Vec<(Stage, String)> {
         STAGES
             .iter()
+            .filter(|&&st| st != Stage::Translate)
             .flat_map(|&st| self.options(st).into_iter().map(move |id| (st, id)))
             .collect()
     }
@@ -309,6 +334,7 @@ impl Select {
             A::Preset(i) => self.set_preset(i),
             A::Row(i) => self.pick(i),
             A::Translator => return Some(Effect::Open(Box::new(Translator::open(st)))),
+            A::Lang(li) => return self.open_lang(li),
             A::Refresh => self.refresh(st),
             A::Confirm => return self.confirm(st),
             A::Close => return Some(Effect::Close),
@@ -321,6 +347,90 @@ impl Select {
             A::Body => return None,
         }
         Some(Effect::Redraw)
+    }
+}
+
+impl Select {
+    /// What a language row shows: the value written (all keys equal) or "mixed", None = unset.
+    fn lang_value(t: &sumi::config::Translate, li: usize) -> Result<Option<String>, ()> {
+        let keys = LANG_ROWS[li].1;
+        let first = t.route.get(keys[0]).map(str::to_string);
+        if keys
+            .iter()
+            .all(|k| t.route.get(k).map(str::to_string) == first)
+        {
+            Ok(first)
+        } else {
+            Err(())
+        }
+    }
+
+    /// Local catalogue translators serving a row's language (ja: Fume, zh: zh-translate).
+    fn local_models(&self, li: usize) -> Vec<String> {
+        self.cat
+            .models
+            .iter()
+            .filter(|m| m.stage == Stage::Translate && m.wired())
+            .filter(|m| LANG_ROWS[li].2.is_none_or(|l| m.serves_lang(l)))
+            .map(|m| m.id.clone())
+            .collect()
+    }
+
+    /// Label of a route value on a row.
+    fn value_label(&self, li: usize, v: Option<&str>) -> String {
+        match v {
+            None if LANG_ROWS[li].2.is_none() => "automatic".into(),
+            None => "as Other".into(),
+            Some("local") => match self.local_models(li).first() {
+                Some(id) if LANG_ROWS[li].2.is_some() => format!("local · {id}"),
+                _ => "local".into(),
+            },
+            Some(p) => p.to_string(),
+        }
+    }
+
+    /// The dropdown of a language row: unset, the local models serving it, every profile.
+    fn open_lang(&mut self, li: usize) -> Option<Effect> {
+        let t = self.tcfg.clone();
+        let mut vals: Vec<Option<String>> = vec![None];
+        let mut items = vec![Entry::new(
+            if LANG_ROWS[li].2.is_none() {
+                "automatic (endpoint on lite-4g/mobile-8g, else local)".to_string()
+            } else {
+                "as Other".to_string()
+            },
+            Do::Local(0),
+        )];
+        let locals = self.local_models(li);
+        if LANG_ROWS[li].2.is_none() || !locals.is_empty() {
+            vals.push(Some("local".into()));
+            items.push(Entry::new(
+                if LANG_ROWS[li].2.is_none() {
+                    "local (the engine language's model)".to_string()
+                } else {
+                    format!("local · {}", locals.join(", "))
+                },
+                Do::Local(1),
+            ));
+        }
+        for (name, p) in &t.profiles {
+            items.push(Entry::new(
+                format!("{name} · {} @ {}", p.model, p.base_url),
+                Do::Local(vals.len()),
+            ));
+            vals.push(Some(name.clone()));
+        }
+        let at = self
+            .lang_at
+            .get(li)
+            .copied()
+            .unwrap_or((self.area.x, self.area.y));
+        self.menu = Some((li, vals));
+        Some(Effect::Open(Box::new(Menu::new(
+            at,
+            format!("Translate {}", LANG_ROWS[li].0),
+            items,
+        ))))
     }
 }
 
@@ -535,6 +645,69 @@ impl Layer for Select {
                 self.ui.hit(row, A::Row(i));
                 i += 1;
             }
+            // one route row per source language ([translate.route]); on lite-4g/mobile-8g an
+            // unset row shows the D50 default (the first endpoint profile)
+            if stg == Stage::Translate {
+                let tcfg = self.tcfg.clone();
+                let low = self.tier().low_mem();
+                let eff = tcfg.routes_for(low);
+                self.lang_at.clear();
+                for (li, row) in LANG_ROWS.iter().enumerate() {
+                    let vy = fl.vy();
+                    let val = Self::lang_value(&tcfg, li);
+                    let shown = match &val {
+                        Ok(v) => self.value_label(li, v.as_deref()),
+                        Err(()) => "mixed".into(),
+                    };
+                    let key = row.1[0];
+                    let effective = match eff.target(if key == "default" { "xx" } else { key }) {
+                        sumi_translate::Target::Profile(p) => format!("→ {p} (online)"),
+                        sumi_translate::Target::Local => "→ offline".to_string(),
+                    };
+                    let note = match (&val, low) {
+                        (Ok(None), true) if effective.contains("online") => {
+                            format!("{effective} · {} default", self.tier().as_str())
+                        }
+                        (Ok(None), true) => format!(
+                            "→ offline is opt-in on {}: add an endpoint (T)",
+                            self.tier().as_str()
+                        ),
+                        (Ok(None), false) => effective,
+                        _ => String::new(),
+                    };
+                    let label = format!("{shown} ▾");
+                    let b = Btn::new(&label, A::Lang(li)).vy(vy);
+                    match fl.next(1) {
+                        Some(r) => {
+                            line(
+                                f,
+                                Rect::new(r.x + 3, r.y, 14, 1),
+                                Line::styled(row.0, Style::default().fg(t::text())),
+                            );
+                            let bx = r.x + 18;
+                            self.lang_at.push((bx, r.y + 1));
+                            let w = b.draw(f, &mut self.ui, bx, r.y);
+                            let x = bx + w + 2;
+                            line(
+                                f,
+                                Rect::new(x, r.y, r.right().saturating_sub(x), 1),
+                                Line::styled(
+                                    clip(&note, r.right().saturating_sub(x) as usize),
+                                    if note.contains("opt-in") {
+                                        Style::default().fg(t::warn())
+                                    } else {
+                                        t::muted()
+                                    },
+                                ),
+                            );
+                        }
+                        None => {
+                            self.lang_at.push((self.area.x, self.area.y));
+                            b.hidden(&mut self.ui);
+                        }
+                    }
+                }
+            }
             // the translator in effect: opens the Translator overlay (endpoints, routes, keys)
             if stg == Stage::Translate {
                 let (desc, warn) = translator::summary(st);
@@ -733,7 +906,13 @@ impl Layer for Select {
         }
         match self.ui.focus {
             Some(
-                a @ (A::Tab(_) | A::Preset(_) | A::Translator | A::Confirm | A::Refresh | A::Close),
+                a @ (A::Tab(_)
+                | A::Preset(_)
+                | A::Lang(_)
+                | A::Translator
+                | A::Confirm
+                | A::Refresh
+                | A::Close),
             ) => self.act(a, st),
             _ => {
                 let c = self.cur;
@@ -741,6 +920,25 @@ impl Layer for Select {
                 Some(Effect::Redraw)
             }
         }
+    }
+
+    fn on_menu(&mut self, k: usize, st: &mut State) -> Option<Effect> {
+        let (li, vals) = self.menu.take()?;
+        let v = vals.get(k)?.clone();
+        self.status = match sumi::config::save_route(LANG_ROWS[li].1, v.as_deref()) {
+            Ok(p) => {
+                self.tcfg = sumi::config::translate_cfg();
+                st.refresh_models();
+                format!(
+                    "{}: {} (saved to {})",
+                    LANG_ROWS[li].0,
+                    self.value_label(li, v.as_deref()),
+                    p.display()
+                )
+            }
+            Err(e) => format!("could not save: {e:#}"),
+        };
+        Some(Effect::Redraw)
     }
 
     fn on_catalog(&mut self, r: &Result<String, String>, _st: &mut State) {
@@ -754,5 +952,115 @@ impl Layer for Select {
             }
             Err(e) => self.status = format!("refresh failed, current list kept: {e}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use sumi::engine::PipelineOptions;
+    use sumi_runtime::runtime::DevicePref;
+
+    fn dump(buf: &ratatui::buffer::Buffer) -> String {
+        let a = buf.area;
+        (a.y..a.bottom())
+            .map(|y| {
+                (a.x..a.right())
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn with_profile() -> sumi::config::Translate {
+        sumi::config::Config::parse(
+            "[translate.route]\nja = \"local\"\n[translate.profiles.gem]\npreset = \"gemini\"\nbase_url = \"http://h/v1\"\nmodel = \"flash\"\n",
+        )
+        .unwrap()
+        .translate
+    }
+
+    /// One Translate row per source language, with the D50 online default on lite-4g, offscreen
+    /// at 80x24 and 150x42; `SUMI_SNAPSHOT_DIR` saves the frames.
+    #[test]
+    fn translate_rows_per_language_render_offscreen() {
+        let (w, _rx) = super::super::super::shell::channel_pair();
+        let st = State::new(
+            PipelineOptions::default(),
+            DevicePref::Cpu,
+            None,
+            Vec::new(),
+            w,
+        );
+        for preset in ["gpu-8g", "lite-4g"] {
+            let mut s = Select::open(&st);
+            s.set_preset(PRESETS.iter().position(|p| *p == preset).unwrap());
+            s.tcfg = with_profile();
+            // the translate model rows are gone from the model list
+            assert!(s.rows().iter().all(|(stg, _)| *stg != Stage::Translate));
+            for (cw, ch) in [(80u16, 24u16), (150, 42)] {
+                let mut term = Terminal::new(TestBackend::new(cw, ch)).unwrap();
+                // scroll to the end (the Translate section): the first frame measures the content
+                s.scroll = Scroll::default();
+                term.draw(|f| s.draw(f, f.area(), &st)).unwrap();
+                s.scroll.by(500);
+                term.draw(|f| s.draw(f, f.area(), &st)).unwrap();
+                let text = dump(term.backend().buffer());
+                if let Ok(dir) = std::env::var("SUMI_SNAPSHOT_DIR") {
+                    std::fs::write(format!("{dir}/choose-{preset}-{cw}x{ch}.txt"), &text).unwrap();
+                }
+                for row in [
+                    "Japanese",
+                    "Chinese",
+                    "Korean",
+                    "es / fr / pt",
+                    "Russian",
+                    "Other",
+                ] {
+                    assert!(
+                        text.contains(row),
+                        "{preset} {cw}x{ch} missing {row}:\n{text}"
+                    );
+                }
+                assert!(text.contains("local · translate"), "{text}");
+                if preset == "lite-4g" {
+                    assert!(text.contains("→ gem (online) · lite-4g default"), "{text}");
+                } else {
+                    // the catalogue notes mention "lite-4g default"; the route note is what must not show
+                    assert!(!text.contains("(online) · "), "{text}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dropdown_lists_local_models_of_the_language_and_profiles() {
+        let (w, _rx) = super::super::super::shell::channel_pair();
+        let st = State::new(
+            PipelineOptions::default(),
+            DevicePref::Cpu,
+            None,
+            Vec::new(),
+            w,
+        );
+        let mut s = Select::open(&st);
+        s.tcfg = with_profile();
+        assert_eq!(s.local_models(0), ["translate"]);
+        assert_eq!(s.local_models(1), ["zh-translate"]);
+        assert!(s.local_models(2).is_empty(), "no local Korean translator");
+        s.open_lang(0);
+        let (li, vals) = s.menu.clone().unwrap();
+        assert_eq!(li, 0);
+        assert_eq!(vals, [None, Some("local".into()), Some("gem".into())]);
+        // Korean: no local model to offer
+        s.open_lang(2);
+        assert_eq!(s.menu.clone().unwrap().1, [None, Some("gem".into())]);
+        assert_eq!(s.value_label(5, None), "automatic");
+        assert_eq!(s.value_label(2, None), "as Other");
     }
 }

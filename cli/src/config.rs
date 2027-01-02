@@ -254,7 +254,47 @@ pub struct Route {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub zh: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub ko: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub es: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fr: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ru: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub default: Option<String>,
+}
+
+impl Route {
+    /// Page languages with their own route key (`default` serves the rest).
+    pub const LANGS: [&'static str; 7] = ["ja", "zh", "ko", "es", "fr", "pt", "ru"];
+
+    /// The route of a key ("ja" … "ru" or "default") as written.
+    pub fn get(&self, key: &str) -> Option<&str> {
+        match key {
+            "ja" => self.ja.as_deref(),
+            "zh" => self.zh.as_deref(),
+            "ko" => self.ko.as_deref(),
+            "es" => self.es.as_deref(),
+            "fr" => self.fr.as_deref(),
+            "pt" => self.pt.as_deref(),
+            "ru" => self.ru.as_deref(),
+            "default" => self.default.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Every (key, value) that is set.
+    pub fn entries(&self) -> Vec<(&'static str, &str)> {
+        Self::LANGS
+            .iter()
+            .copied()
+            .chain(["default"])
+            .filter_map(|k| self.get(k).map(|v| (k, v)))
+            .collect()
+    }
 }
 
 /// `[translate.profiles.<name>]`: one OpenAI-compatible endpoint. The key comes from exactly
@@ -313,8 +353,8 @@ impl Translate {
     pub fn routes(&self) -> sumi_translate::Routes {
         use sumi_translate::Target;
         let mut r = sumi_translate::Routes::default();
-        for (l, v) in [("ja", &self.route.ja), ("zh", &self.route.zh)] {
-            if let Some(v) = v {
+        for l in Route::LANGS {
+            if let Some(v) = self.route.get(l) {
                 r.by_lang.insert(l.to_string(), Target::parse(v));
             }
         }
@@ -338,15 +378,12 @@ impl Translate {
 
     /// Some route names "local" explicitly (the opt-in to the offline translator on low tiers).
     pub fn local_opt_in(&self) -> bool {
-        [&self.route.ja, &self.route.zh, &self.route.default]
-            .into_iter()
-            .flatten()
-            .any(|v| {
-                matches!(
-                    sumi_translate::Target::parse(v),
-                    sumi_translate::Target::Local
-                )
-            })
+        self.route.entries().into_iter().any(|(_, v)| {
+            matches!(
+                sumi_translate::Target::parse(v),
+                sumi_translate::Target::Local
+            )
+        })
     }
 
     /// The target a language is routed to, as written ("local" or a profile name).
@@ -454,15 +491,8 @@ impl Config {
 /// Validate `[translate]`: routes name existing profiles, profile names, presets and one key
 /// source per profile.
 pub fn check_translate(t: &Translate) -> Result<()> {
-    for (name, target) in [
-        ("ja", &t.route.ja),
-        ("zh", &t.route.zh),
-        ("default", &t.route.default),
-    ] {
-        if let Some(target) = target
-            && target != "local"
-            && !t.profiles.contains_key(target)
-        {
+    for (name, target) in t.route.entries() {
+        if target != "local" && !t.profiles.contains_key(target) {
             bail!("translate.route.{name} = {target:?}: no [translate.profiles.{target}]");
         }
     }
@@ -707,6 +737,44 @@ pub fn save_models(models: Models) -> Result<PathBuf> {
     let path = rewrite(|c| c.models = m)?;
     select(|s| s.0 = models);
     Ok(path)
+}
+
+/// Set (`Some`) or clear (`None` = follow `default`) `[translate.route].<key>` for each key in
+/// the active config through [edit_file] (comments kept, schema and routes validated), then apply
+/// the file's `[translate]` now (TUI Choose models, one row per language).
+pub fn save_route(keys: &[&str], target: Option<&str>) -> Result<PathBuf> {
+    let path = active_path();
+    save_route_in(&path, keys, target)?;
+    let t = Config::load(&path)?.translate;
+    select(|s| s.1 = t);
+    Ok(path)
+}
+
+pub fn save_route_in(path: &Path, keys: &[&str], target: Option<&str>) -> Result<bool> {
+    edit_file(path, |doc| {
+        let mut changed = false;
+        for k in keys {
+            match target {
+                Some(v) => {
+                    let route = &mut doc["translate"]["route"];
+                    if route.get(k).and_then(|i| i.as_str()) != Some(v) {
+                        route[k] = toml_edit::value(v);
+                        changed = true;
+                    }
+                }
+                None => {
+                    let gone = doc
+                        .get_mut("translate")
+                        .and_then(|t| t.get_mut("route"))
+                        .and_then(|r| r.as_table_like_mut())
+                        .and_then(|r| r.remove(k))
+                        .is_some();
+                    changed |= gone;
+                }
+            }
+        }
+        Ok(changed)
+    })
 }
 
 /// Persist [translate] (routes, profiles; no keyring secrets) and apply it now.
@@ -975,6 +1043,39 @@ pub fn install_runtime_settings() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn route_rows_write_the_file_and_keep_comments() {
+        let dir = std::env::temp_dir().join(format!("sumi-route-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("sumi.toml");
+        std::fs::write(
+            &p,
+            "# mine\n[translate.route]\nja = \"local\" # keep\n\n[translate.profiles.gem]\npreset = \"gemini\"\nbase_url = \"http://h/v1\"\nmodel = \"m\"\n",
+        )
+        .unwrap();
+        assert!(save_route_in(&p, &["es", "fr", "pt"], Some("gem")).unwrap());
+        assert!(save_route_in(&p, &["ko"], Some("gem")).unwrap());
+        assert!(
+            !save_route_in(&p, &["ko"], Some("gem")).unwrap(),
+            "no change"
+        );
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(text.contains("# mine") && text.contains("# keep"), "{text}");
+        let c = Config::load(&p).unwrap();
+        for l in ["es", "fr", "pt", "ko"] {
+            assert_eq!(c.translate.target(l), "gem", "{l}");
+        }
+        assert_eq!(c.translate.target("ru"), "local");
+        assert!(save_route_in(&p, &["es", "fr", "pt"], None).unwrap());
+        assert_eq!(Config::load(&p).unwrap().translate.target("es"), "local");
+        // a route to a profile that does not exist is refused, the file untouched
+        let before = std::fs::read_to_string(&p).unwrap();
+        assert!(save_route_in(&p, &["ru"], Some("nope")).is_err());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn low_tiers_default_to_the_endpoint() {
