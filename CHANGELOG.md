@@ -138,6 +138,11 @@ A rewrite: sumi now runs on its own engine built around Koharu's models, and add
 - The Logs tab shows the server console lines, model downloads and every TUI notification; the pairing QR shows at 80x24.
 - lite-4g uses LGLayout / LGTextMask 20270101-v2 (the old ones were deleted upstream); existing installs download ~70 MB once.
 - Linux: runtime/ort/libonnxruntime.so(.N) is found without paths.ort_dylib; messages name the platform file names.
+- Korean, Spanish, French, Portuguese and Russian pages can be translated (`--lang ko|es|fr|pt|ru`, `[translate] source`,
+  `--source-lang`, protocol `source_lang`); three small PP-OCRv5 OCR models download as needed.
+- Fixed: Korean pages were read as stray kana and lettered with invented English; stray-kana pages are now left alone.
+- Non-Japanese pages are sent to the translator left to right; prompts name the real source language.
+- The server offers English as the only target for now; other targets are rejected instead of silently giving English.
 - A one-time hint when Sumi's stages on CUDA share the GPU with a local LLM endpoint (serve, TUI, `doctor --json`
   `shared_gpu_hint`), since that slows the LLM 2-7x.
 - TUI translator Test shows the full effective reasoning line.
