@@ -416,3 +416,6 @@
 - lite-4g/mobile-8g: translate model not required; default translator external/online (D50).
 - Future: target languages beyond English (English default).
 - U9 task 7 (owner): Choose models > Translate section per language: one row per source (ja, zh, ko, es/fr/pt, ru, Other) with a dropdown of local models serving that language + endpoint profiles; same data as [translate.route]; shows the D50 online default on lite-4g/mobile-8g. Replaces the single Translate pick (misleading).
+- Done: U9 (28bd54a..99dff1d); full report read; orchestrator gates green incl. full test + real protocol 39/39.
+  Open: live TUI queue/delete/ORT fetch, hung keyring service, JU box, Linux CI on GitHub; D50 default = first profile
+  alphabetically; Linux test builds need -j 1-2 on 4 GB boxes; .gitattributes eol=lf; CI ORT dry-run fetch.

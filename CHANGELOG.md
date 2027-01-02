@@ -143,6 +143,15 @@ A rewrite: sumi now runs on its own engine built around Koharu's models, and add
 - Fixed: Korean pages were read as stray kana and lettered with invented English; stray-kana pages are now left alone.
 - Non-Japanese pages are sent to the translator left to right; prompts name the real source language.
 - The server offers English as the only target for now; other targets are rejected instead of silently giving English.
+- Linux builds no longer need libdbus-1-dev (keyring over zbus); without a Secret Service, `set-secret --keyring` fails
+  at once and points to `--env`.
+- `sumi download-models` fetches ONNX Runtime 1.32.0 for the platform into runtime/ort (sha256 checked); doctor shows it.
+- Automatic tier also checks total RAM: 8 GB machines get mobile-8g, 4 GB machines lite-4g.
+- TUI Models > Manage: Get queues downloads (progress, cancel one or all); installed models can be deleted.
+- lite-4g/mobile-8g no longer require the offline translator: pages go to the first endpoint profile unless a language
+  is routed to local.
+- TUI Choose models: one Translate row per source language (ja, zh, ko, es/fr/pt, ru, Other) saving `[translate.route]`,
+  which now accepts ko, es, fr, pt, ru.
 - A one-time hint when Sumi's stages on CUDA share the GPU with a local LLM endpoint (serve, TUI, `doctor --json`
   `shared_gpu_hint`), since that slows the LLM 2-7x.
 - TUI translator Test shows the full effective reasoning line.
