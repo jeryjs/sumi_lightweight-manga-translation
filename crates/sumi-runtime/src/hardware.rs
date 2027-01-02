@@ -59,19 +59,26 @@ pub struct Cpu {
 }
 
 /// Cores whose cpufreq max is within 10% of the highest (Linux/Android sysfs), so Intel
-/// favoured-core turbo bins count as one cluster; None if unreadable.
-fn fastest_cluster(cores: usize) -> Option<usize> {
-    let maxes: Vec<u64> = (0..cores)
-        .map(|c| {
-            std::fs::read_to_string(format!(
-                "/sys/devices/system/cpu/cpu{c}/cpufreq/cpuinfo_max_freq"
-            ))
-            .ok()?
-            .trim()
-            .parse()
-            .ok()
-        })
-        .collect::<Option<_>>()?;
+/// favoured-core turbo bins count as one cluster; None if unreadable. Reads every cpuN
+/// directory, online or not: Android takes cores offline at runtime (the Galaxy M52 showed 6
+/// of 8 online), and counting only the first `available_parallelism` cores then missed big
+/// cores (2 threads instead of 4).
+fn fastest_cluster() -> Option<usize> {
+    let mut maxes = Vec::new();
+    for e in std::fs::read_dir("/sys/devices/system/cpu").ok()?.flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        let Some(n) = name.strip_prefix("cpu") else {
+            continue;
+        };
+        if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let f = std::fs::read_to_string(e.path().join("cpufreq/cpuinfo_max_freq")).ok();
+        if let Some(v) = f.and_then(|t| t.trim().parse::<u64>().ok()) {
+            maxes.push(v);
+        }
+    }
     let top = *maxes.iter().max()?;
     Some(maxes.iter().filter(|&&m| m * 10 >= top * 9).count())
 }
@@ -81,7 +88,7 @@ impl Cpu {
         let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
         Self {
             cores,
-            perf_cores: fastest_cluster(cores).unwrap_or(cores),
+            perf_cores: fastest_cluster().unwrap_or(cores),
         }
     }
 

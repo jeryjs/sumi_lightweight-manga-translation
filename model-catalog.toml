@@ -121,9 +121,9 @@ files = [
 ]
 export = { script = "scripts/export-tier.py", side = 792, source_sha256 = "03de2f77281974f5084cdd8652ace2b55dc15ac0378aed66654e62537cdda255" }
 [[model.budget]]
-device = "Galaxy M52 (SD778G, 8 GB), 4 threads"
-page_ms = 16400
-peak_mib = 1898
+device = "Galaxy M52 (SD778G, 8 GB), default threads (4 big cores)"
+page_ms = 15700
+peak_mib = 1897
 
 [[model]]
 id = "detect-ogkalu"
