@@ -419,3 +419,9 @@
 - Done: U9 (28bd54a..99dff1d); full report read; orchestrator gates green incl. full test + real protocol 39/39.
   Open: live TUI queue/delete/ORT fetch, hung keyring service, JU box, Linux CI on GitHub; D50 default = first profile
   alphabetically; Linux test builds need -j 1-2 on 4 GB boxes; .gitattributes eol=lf; CI ORT dry-run fetch.
+- Done: B1 (9a2e863, a7e7846); full report read; orchestrator gates on a clean export green (real protocol 39/39 once
+  the export had cli/runtime, models and assets linked). Corpus gate is now scripts/corpus-cmp.py.
+  Open: owner labels for B1-5 (`sumi bench label full-gpu8 --pick`, 24 pages); `sumi bench baseline set full-gpu8`;
+  PageInfo should expose font size + bubble rect for exact fit metrics; permanent judge profile (Qwen4);
+  streams.rs ctrl-break test flaky under background terminals (skip without a console).
+  Bench surfaced: dense signage 0 blocks at cpu-16g; 4-koma lettering at 5 px.
