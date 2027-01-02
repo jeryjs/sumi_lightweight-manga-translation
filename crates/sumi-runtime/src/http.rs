@@ -6,14 +6,14 @@
 
 use std::time::Duration;
 
-use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+use ureq::tls::{TlsConfig, TlsProvider};
 
 /// TLS settings every Sumi agent uses (the provider compiled for this platform).
 pub fn tls_config() -> TlsConfig {
     #[cfg(any(windows, target_os = "macos"))]
     return TlsConfig::builder()
         .provider(TlsProvider::NativeTls)
-        .root_certs(RootCerts::PlatformVerifier)
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
         .build();
     #[cfg(not(any(windows, target_os = "macos")))]
     TlsConfig::builder().provider(TlsProvider::Rustls).build()
